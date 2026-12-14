@@ -1,0 +1,97 @@
+import Foundation
+import Testing
+@testable import TandemCore
+
+@MainActor
+private final class Fixture: Planner, Executor {
+    var script: [Action]
+    var actions = [Action]()
+    var calls = [Action]()
+    var results = [ActionResult]()
+    var reason = ""
+    var target = "Delete"
+    var settings = Settings()
+
+    init(_ script: [Action]) { self.script = script }
+    func next() async throws -> Action {
+        guard !script.isEmpty else { throw AgentError.invalidResponse }
+        return script.removeFirst()
+    }
+    func observe(_ result: ActionResult) { results.append(result) }
+    func context(for action: Action) -> String { target }
+    func execute(_ action: Action) async throws -> ActionResult {
+        actions.append(action)
+        if case .wait(let ms) = action { try await Task.sleep(for: .milliseconds(ms)) }
+        return ActionResult("ok")
+    }
+
+    func run(approval: @escaping Approval = { _, _ in false }) async -> Bool {
+        await AgentLoop.run(planner: self, executor: self, settings: settings, onEvent: { event in
+            if case .call(let action) = event { self.calls.append(action) }
+            if case .stopped(let message) = event { self.reason = message }
+        }, confirm: approval)
+    }
+}
+
+struct LoopTests {
+    @Test @MainActor func testMaxSteps() async {
+        let fixture = Fixture([.listApps, .getUITree, .done("ok")])
+        fixture.settings.maxSteps = 1
+        let finished = await fixture.run()
+        #expect(!finished)
+        #expect(fixture.actions == [.listApps])
+        #expect(fixture.results.count == 1)
+        #expect(fixture.reason == "Step limit reached.")
+    }
+
+    @Test @MainActor func testStop() async {
+        let fixture = Fixture([.wait(milliseconds: 5000), .listApps])
+        let task = Task { await fixture.run() }
+        while fixture.actions.isEmpty { await Task.yield() }
+        task.cancel()
+        let finished = await task.value
+        #expect(!finished)
+        #expect(fixture.calls == [.wait(milliseconds: 5000)])
+        #expect(fixture.reason == "Cancelled.")
+    }
+
+    @Test @MainActor func testConfirmationGateAndTrail() async {
+        let fixture = Fixture([.press("e1"), .keyCombo("cmd+delete"), .done("ok")])
+        var count = 0
+        let finished = await fixture.run { _, _ in
+            count += 1
+            return count == 1
+        }
+        #expect(count == 2)
+        #expect(!finished)
+        #expect(fixture.actions == [.press("e1")])
+        #expect(fixture.calls == [.press("e1"), .keyCombo("cmd+delete")])
+        #expect(fixture.reason == "Approval declined.")
+    }
+
+    @Test @MainActor func testChangedTargetStopsAfterApproval() async {
+        let fixture = Fixture([.press("e1")])
+        _ = await fixture.run { _, _ in fixture.target = "Other"; return true }
+        #expect(fixture.actions.isEmpty)
+        #expect(fixture.reason == "Target changed during approval.")
+    }
+
+    @Test @MainActor func testTimeout() async {
+        let fixture = Fixture([.wait(milliseconds: 5000), .done("late")])
+        fixture.settings.timeoutSeconds = 1
+        _ = await fixture.run()
+        #expect(fixture.reason == "Timed out.")
+        #expect(fixture.calls.count == 1)
+    }
+
+    @Test @MainActor func testDoneAndDisabledVision() async {
+        let fixture = Fixture([.done("ok")])
+        let finished = await fixture.run()
+        #expect(finished)
+        #expect(fixture.calls == [.done("ok")])
+        #expect(fixture.actions.isEmpty)
+        let blind = Fixture([.screenshot])
+        _ = await blind.run { _, _ in true }
+        #expect(blind.actions.isEmpty)
+    }
+}

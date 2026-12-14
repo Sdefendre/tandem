@@ -1,0 +1,81 @@
+import Foundation
+import Testing
+@testable import TandemCore
+
+struct CoreTests {
+    @Test func testDangerousActionsRequireReview() {
+        for label in ["Send", "Delete…", "Buy", "Pay", "Purchase", "Place order", "Empty Trash", "Checkout", "OK"] {
+            #expect(Policy.reason(for: .press("e1"), context: label) != nil)
+        }
+        for script in ["delete folder", "send message", "quit saving no", "run script something"] {
+            #expect(Policy.reason(for: .runAppleScript(script), context: "Finder") != nil)
+        }
+        for shortcut in ["cmd+delete", "command+backspace", "return", "CMD+SHIFT+D", "cmd+enter", "cmd+v"] {
+            #expect(Policy.reason(for: .keyCombo(shortcut), context: "Mail") != nil)
+        }
+        for action: Action in [.clickAt(x: 1, y: 2), .setValue(id: "e1", value: ""),
+                               .typeText("Hello\n"), .screenshot] {
+            #expect(Policy.reason(for: action, context: "TextEdit (21)") != nil)
+        }
+        #expect(Policy.reason(for: .getUITree, context: "Mail") == nil)
+        #expect(Policy.reason(for: .typeText("notes"), context: "TextEdit (21)") == nil)
+        #expect(Policy.reason(for: .keyCombo("cmd+n"), context: "TextEdit") == nil)
+    }
+
+    @Test func testToolSchemasMatchDecoders() throws {
+        let examples: [(String, String, Action)] = [
+            ("list_apps", "{}", .listApps),
+            ("open_app", #"{"name":"Finder"}"#, .openApp("Finder")),
+            ("get_ui_tree", "{}", .getUITree),
+            ("press", #"{"id":"e2"}"#, .press("e2")),
+            ("set_value", #"{"id":"e2","value":"café"}"#, .setValue(id: "e2", value: "café")),
+            ("type_text", #"{"text":"hi"}"#, .typeText("hi")),
+            ("key_combo", #"{"keys":"cmd+n"}"#, .keyCombo("cmd+n")),
+            ("click_at", #"{"x":16,"y":42}"#, .clickAt(x: 16, y: 42)),
+            ("screenshot", "{}", .screenshot),
+            ("run_applescript", #"{"script":"return 2"}"#, .runAppleScript("return 2")),
+            ("wait", #"{"milliseconds":50}"#, .wait(milliseconds: 50)),
+            ("done", #"{"message":"ok"}"#, .done("ok"))
+        ]
+        #expect(Set(Tool.all.map(\.name)) == Set(examples.map { $0.0 }))
+        #expect(JSONSerialization.isValidJSONObject(Tool.all.map(\.schema)))
+        for (name, json, expected) in examples {
+            #expect(try Tool.decode(name: name, arguments: json) == expected)
+            #expect(expected.name == name)
+        }
+    }
+
+    @Test func testInvalidCalls() {
+        for (name, args) in [("unknown", "{}"), ("press", "{"), ("press", "{}"),
+                             ("press", #"{"id":3}"#), ("get_ui_tree", #"{"extra":0}"#),
+                             ("wait", #"{"milliseconds":true}"#), ("wait", #"{"milliseconds":-1}"#),
+                             ("wait", #"{"milliseconds":5001}"#), ("click_at", #"{"x":1.5,"y":1}"#)] {
+            #expect(throws: (any Error).self) { try Tool.decode(name: name, arguments: args) }
+        }
+    }
+
+    @Test func testEndpoints() throws {
+        #expect(try ChatPlanner.endpoint("http://localhost:11434/v1/").absoluteString == "http://localhost:11434/v1/chat/completions")
+        for url in ["http://example.org", "https://user@example.org", "file:///tmp", "https://example.org/?q=x"] {
+            #expect(throws: (any Error).self) { try ChatPlanner.endpoint(url) }
+        }
+    }
+
+    @Test func testTreePrunesAndSerializes() {
+        struct Node {
+            let attributes: UIAttributes
+            var children: [Node] = []
+        }
+        let leaf = Node(attributes: UIAttributes(role: "AXButton", title: "Save"))
+        let root = Node(attributes: UIAttributes(role: "AXWindow", title: "Editor"), children: [
+            Node(attributes: UIAttributes(role: "AXGroup"), children: [leaf]),
+            Node(attributes: UIAttributes(role: "AXTextField", value: "private", secure: true), children: [leaf]),
+            Node(attributes: UIAttributes(role: "AXStaticText", value: "a\nb"))
+        ])
+        let tree = UITree(root: root, attributes: \.attributes, children: \.children)
+        #expect(tree.text == "[e1] AXWindow \"Editor\"\n  [e2] AXButton \"Save\"\n [e3] AXStaticText \"a\\nb\"")
+        #expect(tree.elements["e2"]?.attributes.title == "Save")
+        #expect(UITree(root: root, depthLimit: 0, attributes: \.attributes, children: \.children).lines.count == 1)
+        #expect(UITree(root: root, countLimit: 2, attributes: \.attributes, children: \.children).lines.count == 1)
+    }
+}
