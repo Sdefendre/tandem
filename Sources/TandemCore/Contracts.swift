@@ -7,6 +7,13 @@ public struct Settings: Codable, Sendable, Equatable {
     public var maxSteps = 16
     public var timeoutSeconds = 120
     public var vision = false
+    public var allowedTools: Set<String>?
+
+    func permits(_ name: String) -> Bool {
+        if name == "done" { return true }
+        if name == "screenshot" && !vision { return false }
+        return allowedTools?.contains(name) ?? true
+    }
 
     public init() {}
 }

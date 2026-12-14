@@ -21,7 +21,7 @@ enum AgentLoop {
                         onEvent(.finished(message))
                         return true
                     }
-                    if action == .screenshot && !settings.vision {
+                    guard settings.permits(action.name) else {
                         throw AgentError.invalidCall
                     }
                     let target = executor.context(for: action)

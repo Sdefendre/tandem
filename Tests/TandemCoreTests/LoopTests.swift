@@ -34,6 +34,14 @@ private final class Fixture: Planner, Executor {
 }
 
 struct LoopTests {
+    @Test @MainActor func testUnadvertisedActionCannotExecute() async {
+        let fixture = Fixture([.runAppleScript("return 1")])
+        fixture.settings.allowedTools = ["list_apps"]
+        _ = await fixture.run { _, _ in true }
+        #expect(fixture.actions.isEmpty)
+        #expect(fixture.calls.count == 1)
+    }
+
     @Test @MainActor func testMaxSteps() async {
         let fixture = Fixture([.listApps, .getUITree, .done("ok")])
         fixture.settings.maxSteps = 1

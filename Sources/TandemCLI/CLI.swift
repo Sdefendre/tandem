@@ -7,7 +7,7 @@ struct CLI {
     static let usage = """
     tandem --permissions
     tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision]
-           [--max-steps N] [--timeout SECONDS] [--instructions TEXT] "goal"
+           [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
     JSONL on stdout. Use a terminal for interactive review. No blanket approval.
     """
 
@@ -25,7 +25,13 @@ struct CLI {
 
     @MainActor static func record(_ event: AgentEvent) {
         switch event {
-        case .call(let action): log(["event": "call", "tool": action.name])
+        case .call(let action):
+            var fields = ["event": "call", "tool": action.name]
+            if case .openFolder(let folder) = action,
+               ["downloads", "~/downloads", "desktop", "documents", "home"].contains(folder.lowercased()) {
+                fields["folder"] = folder.lowercased()
+            }
+            log(fields)
         case .confirmation(let action, _): log(["event": "confirmation", "tool": action.name])
         case .result(let tool, let ok):
             var fields = ["event": "result", "tool": tool, "status": ok ? "ok" : "failed"]
@@ -70,6 +76,7 @@ struct CLI {
             case "--base-url": config.baseURL = value
             case "--model": config.model = value
             case "--instructions": config.instructions = value
+            case "--tools": config.allowedTools = Set(value.split(separator: ",").map(String.init))
             case "--key-env":
                 guard let raw = getenv(value), raw.pointee != 0 else { say("Key variable is unset."); exit(2) }
                 key = String(cString: raw)
