@@ -47,7 +47,21 @@ struct UITree<Node> {
     }
 }
 
+// AX objects are immutable references. A traversal owns its references
+// exclusively until it returns a completed snapshot to the main actor.
+struct WindowReference: @unchecked Sendable {
+    let element: AXUIElement
+}
+
+struct AXSnapshot: @unchecked Sendable {
+    let tree: UITree<AXUIElement>
+}
+
 enum AXReader {
+    nonisolated static func snapshot(_ window: WindowReference) async -> AXSnapshot {
+        AXSnapshot(tree: UITree(root: window.element, attributes: attributes, children: children))
+    }
+
     static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }

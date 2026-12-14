@@ -8,6 +8,7 @@ final class MacExecutor: Executor {
     private var tree: UITree<AXUIElement>?
     private var window: AXUIElement?
     private var owner: pid_t?
+    private var inspected: pid_t?
     private var front: NSRunningApplication? { workspace.frontmostApplication }
 
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
@@ -42,11 +43,16 @@ final class MacExecutor: Executor {
         case .wait(let ms):
             try await Task.sleep(for: .milliseconds(ms))
             return ActionResult("Waited.")
-        case .screenshot: return try await Input.capture()
+        case .screenshot:
+            guard let inspected, inspected == front?.processIdentifier else {
+                return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
+            }
+            return try await Input.capture()
         case .done: throw AgentError.invalidCall
         default: break
         }
 
+        if action == .getUITree { inspected = front?.processIdentifier }
         guard AXIsProcessTrusted() else { return failure("Accessibility required. AXIsProcessTrusted() = false.") }
         guard let pid = front?.processIdentifier, pid != ProcessInfo.processInfo.processIdentifier else {
             return failure("Activate another app first.")
@@ -57,7 +63,9 @@ final class MacExecutor: Executor {
         if case .getUITree = action {
             tree = nil
             guard let current else { return failure("No accessible front window.") }
-            let snapshot = UITree(root: current, attributes: AXReader.attributes, children: AXReader.children)
+            let snapshot = await AXReader.snapshot(WindowReference(element: current)).tree
+            try Task.checkCancellation()
+            guard front?.processIdentifier == pid else { return failure("Focus changed during inspection.") }
             tree = snapshot
             owner = pid
             window = current
