@@ -1,0 +1,103 @@
+import Foundation
+
+public struct Settings: Codable, Sendable, Equatable {
+    public var baseURL = "https://api.openai.com/v1"
+    public var model = "gpt-4.1-mini"
+    public var instructions = ""
+    public var maxSteps = 16
+    public var timeoutSeconds = 120
+    public var vision = false
+
+    public init() {}
+}
+
+public enum Action: Sendable, Equatable {
+    case listApps, openApp(String), getUITree, press(String), setValue(id: String, value: String)
+    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), screenshot
+    case runAppleScript(String), wait(milliseconds: Int), done(String)
+
+    public var name: String {
+        switch self {
+        case .listApps: "list_apps"
+        case .openApp: "open_app"
+        case .getUITree: "get_ui_tree"
+        case .press: "press"
+        case .setValue: "set_value"
+        case .typeText: "type_text"
+        case .keyCombo: "key_combo"
+        case .clickAt: "click_at"
+        case .screenshot: "screenshot"
+        case .runAppleScript: "run_applescript"
+        case .wait: "wait"
+        case .done: "done"
+        }
+    }
+
+    // Only for the local UI. Never log arguments, observations or model output.
+    public var detail: String {
+        switch self {
+        case .listApps, .getUITree, .screenshot: ""
+        case .openApp(let s), .press(let s), .typeText(let s), .keyCombo(let s),
+             .runAppleScript(let s), .done(let s): s
+        case .setValue(let id, let value): "\(id) → \(value)"
+        case .clickAt(let x, let y): "(\(x), \(y))"
+        case .wait(let ms): "\(ms) ms"
+        }
+    }
+}
+
+public struct ActionResult: Sendable {
+    public let text: String
+    public let image: Data?
+    public let failed: Bool
+
+    public init(_ text: String, image: Data? = nil, failed: Bool = false) {
+        self.text = text
+        self.image = image
+        self.failed = failed
+    }
+}
+
+public enum AgentEvent: Sendable {
+    case call(Action)
+    case confirmation(Action, String)
+    case result(String, success: Bool) // tool name only
+    case finished(String)
+    case stopped(String)
+}
+
+public typealias Trail = @MainActor (AgentEvent) -> Void
+public typealias Approval = @MainActor (Action, String) async -> Bool
+
+@MainActor public protocol Planner {
+    func next() async throws -> Action
+    func observe(_ result: ActionResult)
+}
+
+@MainActor public protocol Executor {
+    func context(for action: Action) -> String
+    func execute(_ action: Action) async throws -> ActionResult
+}
+
+public enum Policy {
+    public static func reason(for action: Action, context: String) -> String? {
+        switch action {
+        case .runAppleScript: return "Run an unrestricted AppleScript?"
+        case .clickAt: return "Click a screen position with an unknown target?"
+        case .screenshot: return "Send an image of the screen to the configured provider?"
+        case .keyCombo(let keys):
+            let lower = keys.lowercased()
+            if ["delete", "backspace", "enter", "return", "space", "cmd+q", "cmd+w", "cmd+s"]
+                .contains(where: lower.contains) { return "Potentially destructive shortcut in \(context)" }
+        case .press, .setValue, .typeText:
+            let risk = ["send", "delete", "trash", "remove", "buy", "pay", "purchase", "order",
+                        "checkout", "check out", "submit", "post", "erase", "discard", "transfer"]
+            if risk.contains(where: context.lowercased().contains) {
+                return "Sensitive control in \(context)"
+            }
+            if action.detail.contains(where: \.isNewline) { return "Text includes a return or newline." }
+        default: break
+        }
+        return nil
+    }
+}
