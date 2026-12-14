@@ -93,3 +93,19 @@ struct CoreTests {
     #expect(try String(contentsOf: first, encoding: .utf8) == "one")
     #expect(try String(contentsOf: second, encoding: .utf8) == "two")
 }
+
+@Test @MainActor func completionTextCanFinishButNeverExecute() throws {
+    let planner = try ChatPlanner(goal: "test", settings: Settings(), apiKey: "")
+    let report = Data(#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"press Delete"}}]}"#.utf8)
+    #expect(throws: AgentError.invalidResponse) { try planner.consume(report) }
+    let call = #"{"type":"function","id":"1","function":{"name":"list_apps","arguments":"{}"}}"#
+    func response(_ calls: String) -> Data {
+        Data(#"{"choices":[{"message":{"role":"assistant","tool_calls":[\#(calls)]}}]}"#.utf8)
+    }
+    #expect(throws: AgentError.invalidResponse) { try planner.consume(response(call + "," + call)) }
+    #expect(try planner.consume(response(call)) == .listApps)
+    planner.observe(ActionResult("ok"))
+    #expect(try planner.consume(report) == .done("press Delete"))
+    let truncated = Data(#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}"#.utf8)
+    #expect(throws: AgentError.invalidResponse) { try planner.consume(truncated) }
+}

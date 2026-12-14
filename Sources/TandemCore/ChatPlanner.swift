@@ -54,19 +54,34 @@ final class ChatPlanner: Planner {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": settings.model, "messages": messages, "tool_choice": "required",
+            "model": settings.model, "messages": messages, "tool_choice": callID.isEmpty ? "required" : "auto",
             "parallel_tool_calls": false, "tools": tools.map(\.schema)
-        ])
+        ], options: .sortedKeys)
         let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
         guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
-        guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = json["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any],
-              let calls = message["tool_calls"] as? [[String: Any]], calls.count == 1,
-              let id = calls[0]["id"] as? String,
+        guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil else { throw AgentError.invalidResponse }
+        return try consume(data)
+    }
+
+    func consume(_ data: Data) throws -> Action {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = json["choices"] as? [[String: Any]], choices.count == 1,
+              let message = choices[0]["message"] as? [String: Any],
+              message["role"] as? String == "assistant" else { throw AgentError.invalidResponse }
+        let calls = message["tool_calls"] as? [[String: Any]] ?? []
+        if calls.isEmpty, !callID.isEmpty, choices[0]["finish_reason"] as? String == "stop",
+           let report = message["content"] as? String, !report.isEmpty {
+            // Text after a tool result can only finish a run, never trigger another action.
+            if report.hasPrefix("done\n"),
+               let final = try? Tool.decode(name: "done", arguments: String(report.dropFirst(5))) {
+                return final
+            }
+            return .done(String(report.prefix(4096)))
+        }
+        guard calls.count == 1, calls[0]["type"] as? String == "function",
+              let id = calls[0]["id"] as? String, !id.isEmpty,
               let function = calls[0]["function"] as? [String: Any],
               let name = function["name"] as? String, let arguments = function["arguments"] as? String
         else { throw AgentError.invalidResponse }
