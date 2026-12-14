@@ -1,0 +1,81 @@
+import ApplicationServices
+import Foundation
+
+struct UIAttributes: Equatable {
+    var role: String
+    var title = ""
+    var value = ""
+    var secure = false
+    var focused = false
+}
+
+// Share traversal and pruning between real AX elements and small in-memory fixtures.
+struct UITree<Node> {
+    var elements = [String: Node]()
+    var descriptions = [String: UIAttributes]()
+    var lines = [String]()
+    var text: String { lines.joined(separator: "\n") }
+
+    init(root: Node, depthLimit: Int = 10, countLimit: Int = 160,
+         attributes: (Node) -> UIAttributes, children: (Node) -> [Node]) {
+        var budget = countLimit
+        func visit(_ node: Node, _ depth: Int) {
+            guard budget > 0, depth <= depthLimit, !Task.isCancelled else { return }
+            budget -= 1
+            let info = attributes(node)
+            guard !info.secure else { return }
+            let grouping = ["AXGroup", "AXUnknown", "AXSplitGroup", "AXScrollArea"].contains(info.role)
+            if !grouping || info.focused || !info.title.isEmpty || !info.value.isEmpty {
+                let id = "e\(lines.count + 1)"
+                elements[id] = node
+                descriptions[id] = info
+                var line = String(repeating: " ", count: depth) + "[\(id)] " + info.role
+                if info.focused { line += " focused" }
+                for field in [info.title, info.value] where !field.isEmpty {
+                    line += " " + String(field.prefix(240)).debugDescription
+                }
+                lines.append(line)
+            }
+            if depth < depthLimit {
+                for child in children(node) {
+                    if budget <= 0 { break }
+                    visit(child, depth + 1)
+                }
+            }
+        }
+        visit(root, 0)
+    }
+}
+
+enum AXReader {
+    static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
+        return value
+    }
+
+    static func element(_ root: AXUIElement, _ attribute: String) -> AXUIElement? {
+        guard let object = read(root, attribute), CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
+        return (object as! AXUIElement)
+    }
+
+    static func attributes(_ node: AXUIElement) -> UIAttributes {
+        let role = read(node, kAXRoleAttribute) as? String ?? "AXUnknown"
+        if read(node, kAXSubroleAttribute) as? String == "AXSecureTextField" || role == "AXSecureTextField" {
+            return UIAttributes(role: role, secure: true)
+        }
+        let title = read(node, kAXTitleAttribute) as? String ?? ""
+        let description = read(node, kAXDescriptionAttribute) as? String ?? ""
+        let raw = read(node, kAXValueAttribute)
+        return UIAttributes(role: role, title: title.isEmpty ? description : title,
+                            value: raw as? String ?? (raw as? NSNumber)?.stringValue ?? "",
+                            focused: read(node, kAXFocusedAttribute) as? Bool ?? false)
+    }
+
+    static func children(_ node: AXUIElement) -> [AXUIElement] {
+        var array: CFArray?
+        guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 80, &array) == .success
+        else { return [] }
+        return array as? [AXUIElement] ?? []
+    }
+}
