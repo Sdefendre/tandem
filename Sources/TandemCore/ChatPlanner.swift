@@ -54,7 +54,8 @@ final class ChatPlanner: Planner {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": settings.model, "messages": messages, "tools": tools.map(\.schema)
+            "model": settings.model, "messages": messages, "tool_choice": "required",
+            "parallel_tool_calls": false, "tools": tools.map(\.schema)
         ])
         let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
         try Task.checkCancellation()
