@@ -30,6 +30,7 @@ final class AppModel {
     var hotKeyError: String?
     private(set) var trail: [TrailEntry] = []
     private(set) var isRunning = false
+    private(set) var acting = false
     private(set) var isStopping = false
     private(set) var pending: PendingApproval?
     private(set) var isListening = false
@@ -100,6 +101,13 @@ final class AppModel {
         panelStorage?.orderOut(nil)
     }
 
+    func resizePanel(height: CGFloat) {
+        guard let panel = panelStorage else { return }
+        let frame = panel.frame
+        panel.setFrame(CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height),
+                       display: true)
+    }
+
     private func positionPanel() {
         let mouse = NSEvent.mouseLocation
         guard let area = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame
@@ -144,6 +152,7 @@ final class AppModel {
         captureTarget()
         goal = ""
         trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
+        lastEscape = 0
         isRunning = true
         isStopping = false
         panel.allowsKey = false
@@ -154,6 +163,7 @@ final class AppModel {
             } else {
                 _ = await Agent.run(
                     goal: text, settings: settings, apiKey: apiKey,
+                    highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason in await self.requestApproval(action, reason) })
             }
@@ -163,6 +173,7 @@ final class AppModel {
 
     func stop() {
         guard isRunning, !isStopping else { return }
+        Callout.shared.hide()
         isStopping = true
         append(.info, "Stop requested")
         resolveApproval(false)
@@ -187,6 +198,7 @@ final class AppModel {
     private func runEnded() {
         resolveApproval(false)
         runTask = nil
+        acting = false
         isRunning = false
         isStopping = false
         panelStorage?.allowsKey = true
@@ -194,9 +206,13 @@ final class AppModel {
 
     private func record(_ event: AgentEvent) {
         switch event {
-        case .call(let action): append(.call, action.name, action.detail)
+        case .call(let action):
+            acting = true
+            if action.name != "done" { append(.call, action.name, action.detail) }
         case .confirmation(let action, let reason): append(.approval, "Needs approval: \(action.name)", reason)
-        case .result(let name, let success): append(success ? .success : .failure, "\(name) \(success ? "succeeded" : "failed")")
+        case .result(let name, let success):
+            acting = false
+            append(success ? .success : .failure, "\(name) \(success ? "succeeded" : "failed")")
         case .finished(let summary): append(.finished, "Finished", summary)
         case .stopped(let reason): append(.stopped, "Stopped", reason)
         }
@@ -283,6 +299,9 @@ final class AppModel {
         }
         let transcriber = AppleSpeechTranscriber()
         let prefix = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        transcriber.onFinish = { [weak self, weak transcriber] in
+            if self?.transcriber === transcriber { self?.stopListening() }
+        }
         self.transcriber = transcriber
         isListening = true
         notice = nil

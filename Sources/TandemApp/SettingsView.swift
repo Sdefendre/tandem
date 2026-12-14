@@ -83,9 +83,9 @@ struct SettingsView: View {
                     }
                 }
                 Section("Agent") {
-                    Toggle("Vision: allow screenshots (each one asks first)", isOn: $form.draft.vision)
-                    Stepper("Max steps: \(form.draft.maxSteps)", value: $form.draft.maxSteps, in: 1...100)
-                    Stepper("Request timeout: \(form.draft.timeoutSeconds) s",
+                    Toggle("Allow screenshots for vision models with approval", isOn: $form.draft.vision)
+                    Stepper("Max steps \(form.draft.maxSteps)", value: $form.draft.maxSteps, in: 1...100)
+                    Stepper("Run timeout \(form.draft.timeoutSeconds) s",
                             value: $form.draft.timeoutSeconds, in: 10...600, step: 10)
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Custom instructions")

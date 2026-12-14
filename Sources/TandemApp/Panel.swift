@@ -8,21 +8,19 @@ final class FloatingPanel: NSPanel {
     var allowsKey = true
 
     init(rootView: some View) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 600, height: 520),
-                   styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 76),
+                   styleMask: [.nonactivatingPanel, .borderless],
                    backing: .buffered, defer: false)
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = true
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
         becomesKeyOnlyIfNeeded = true
         isReleasedWhenClosed = false
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            standardWindowButton(button)?.isHidden = true
-        }
         contentView = FirstMouseHostingView(rootView: rootView)
     }
 
@@ -39,90 +37,118 @@ struct PanelView: View {
     @Bindable var model: AppModel
     @FocusState private var fieldFocused: Bool
 
+    private var state: String {
+        if model.isListening { return "Listening" }
+        if model.isStopping { return "Stopping" }
+        if model.pending != nil { return "Review" }
+        if model.isRunning { return model.acting ? "Working" : "Thinking" }
+        if model.trail.last?.kind == .finished { return "Done" }
+        if model.trail.last?.kind == .stopped { return "Stopped" }
+        return "Tandem"
+    }
+
+    private var height: CGFloat {
+        if model.isListening { return 76 }
+        if model.pending != nil { return 544 }
+        return 76 + (model.trail.isEmpty ? 0 : 198) + (model.notice == nil ? 0 : 68)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            if model.isRunning { runningBar } else { inputRow }
-            if let notice = model.notice {
-                Label(notice, systemImage: "info.circle").font(.callout).foregroundStyle(.orange)
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Signal(animated: model.isListening || model.isRunning)
+                Text(state).font(.system(size: 15, weight: .semibold, design: .rounded))
+                if model.isRunning || model.isListening {
+                    Spacer()
+                    if model.isRunning {
+                        Text("Esc twice to stop").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button {
+                        if model.isListening { model.stopListening() } else { model.stop() }
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .frame(width: 98, height: 40)
+                            .background(Color(red: 0.82, green: 0.14, blue: 0.19), in: Capsule())
+                    }.buttonStyle(.plain).disabled(model.isStopping)
+                } else {
+                    input
+                }
             }
-            if let request = model.pending {
-                ApprovalCard(request: request, model: model)
+            .padding(.leading, 18).padding(.trailing, 11)
+            .frame(height: 60)
+            .background(Color(red: 0.085, green: 0.095, blue: 0.115), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.14)))
+            .environment(\.colorScheme, .dark)
+            .foregroundStyle(.white)
+            if !model.isListening && (!model.trail.isEmpty || model.notice != nil) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let notice = model.notice {
+                        Label(notice, systemImage: "info.circle").font(.callout).lineLimit(2)
+                    }
+                    if let request = model.pending {
+                        ApprovalCard(request: request, model: model)
+                    }
+                    if !model.trail.isEmpty {
+                        Text("Action trail").font(.headline).padding(.leading, 4)
+                        TrailView(entries: model.trail)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).stroke(.primary.opacity(0.12)))
             }
-            TrailView(entries: model.trail)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 16)
-        .frame(width: 600, height: 520, alignment: .top)
+        .padding(8)
+        .frame(width: 560, height: height, alignment: .top)
         .onAppear { fieldFocused = true }
+        .onChange(of: height) { _, value in model.resizePanel(height: value) }
         .onChange(of: model.focusRequest) { fieldFocused = true }
+        .onChange(of: model.isListening) { _, active in if !active { fieldFocused = true } }
     }
 
-    private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "bicycle").foregroundStyle(.tint)
-            Text("Tandem").font(.headline)
-            if let name = model.targetName {
-                Text("· \(name)").foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            Text(model.isRunning ? "Press Esc twice to stop" : "Esc to close")
-                .font(.caption).foregroundStyle(.secondary)
-            Button { model.showSettings() } label: { Image(systemName: "gearshape") }
-                .buttonStyle(.borderless)
-                .disabled(model.isRunning)
-                .help("Settings")
-                .accessibilityLabel("Settings")
-        }
-    }
-
-    private var inputRow: some View {
-        HStack(spacing: 8) {
-            TextField("What should Tandem do?", text: $model.goal)
+    private var input: some View {
+        Group {
+            Divider().frame(height: 20)
+            TextField("What should I do?", text: $model.goal)
                 .textFieldStyle(.plain)
-                .font(.title3)
+                .font(.system(size: 15))
                 .focused($fieldFocused)
                 .onSubmit { model.submit() }
-                .padding(10)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            Button { model.showSettings() } label: {
+                Image(systemName: "gearshape").frame(width: 23, height: 34)
+            }.buttonStyle(.plain).accessibilityLabel("Settings")
             Button { model.toggleListening() } label: {
-                Image(systemName: model.isListening ? "mic.fill" : "mic")
-                    .font(.title3)
-                    .frame(width: 28, height: 28)
+                Image(systemName: "mic.fill").font(.title3).frame(width: 28, height: 34)
+            }.buttonStyle(.plain).accessibilityLabel("Dictate a task")
+            Button { model.submit() } label: {
+                Image(systemName: "arrow.up").font(.title3.bold())
+                    .foregroundStyle(.black).frame(width: 38, height: 38)
+                    .background(Color.mint, in: Circle())
             }
-            .buttonStyle(.borderless)
-            .foregroundStyle(model.isListening ? Color.red : Color.secondary)
-            .help(model.isListening ? "Stop dictation" : "Dictate")
-            .accessibilityLabel(model.isListening ? "Stop dictation" : "Dictate")
-            Button("Run") { model.submit() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(model.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Run")
+            .disabled(model.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
+}
 
-    private var runningBar: some View {
-        HStack(spacing: 12) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model.isStopping ? "Stopping…" : model.pending == nil ? "Working…" : "Waiting for your review")
-                    .font(.headline)
-                Text("Esc Esc stops from any app").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(role: .destructive) { model.stop() } label: {
-                Label("Stop", systemImage: "stop.fill")
-                    .font(.title3.bold())
-                    .frame(minWidth: 120, minHeight: 30)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
-            .controlSize(.large)
-            .disabled(model.isStopping)
-        }
-        .padding(10)
-        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+private struct Signal: View {
+    let animated: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24, paused: !animated || reduceMotion)) { clock in
+            HStack(spacing: 2) {
+                ForEach(0..<5) { index in
+                    let wave = sin(clock.date.timeIntervalSinceReferenceDate * 8 + Double(index) * 1.35)
+                    let rest = [8.0, 16, 23, 16, 8]
+                    Capsule().fill(Color.mint)
+                        .frame(width: 3, height: animated && !reduceMotion ? 15 + 9 * wave : rest[index])
+                }
+            }.frame(width: 26, height: 28)
+        }.accessibilityHidden(true)
     }
 }
 
@@ -137,7 +163,7 @@ private struct ApprovalCard: View {
             Label("Review before Tandem continues", systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
-            Text(request.reason).font(.callout)
+            Text(request.reason).font(.callout).lineLimit(3)
             ScrollView {
                 Text(request.action.reviewText)
                     .font(.system(.callout, design: .monospaced))
@@ -168,8 +194,7 @@ private struct ApprovalCard: View {
     }
 }
 
-/// An approve button only a physical click can trigger: no keyboard, no accessibility press,
-/// no events posted by this process (the agent), and nothing timestamped before it unlocked.
+/// Require a fresh mouse event and reject keyboard, AXPress and our own synthetic events.
 private struct HumanOnlyButton: NSViewRepresentable {
     let title: String
     let notBefore: TimeInterval
@@ -307,7 +332,7 @@ private struct TrailRow: View {
                     Text(entry.detail)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
-                        .lineLimit(3)
+                        .lineLimit(entry.kind == .finished ? nil : 3)
                 }
             }
         }

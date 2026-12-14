@@ -33,6 +33,7 @@ public protocol SpeechTranscriber {
 
 @MainActor
 public final class AppleSpeechTranscriber: SpeechTranscriber {
+    public var onFinish: (@MainActor () -> Void)?
     private let session = SessionBox()
     private var sessionID: UInt64 = 0
 
@@ -137,6 +138,7 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             onError(errorMessage)
         } else if isFinal {
             stop()
+            onFinish?()
         }
     }
 

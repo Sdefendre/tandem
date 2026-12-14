@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TandemCore
 
 @main
 struct TandemMain: App {
@@ -20,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--permissions") {
+            Permissions.report()
+            exit(0)
+        }
         model.launch()
     }
 }
@@ -29,6 +34,10 @@ private struct MenuContent: View {
 
     var body: some View {
         Button("Show or Hide Tandem  \(model.hotKey.label)") { model.togglePanel() }
+        Button("Dictate a Task") {
+            model.showPanel()
+            model.toggleListening()
+        }.disabled(model.isRunning || model.isListening)
         if model.isRunning {
             Button("Stop Task") { model.stop() }
         }
