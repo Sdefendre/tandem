@@ -86,16 +86,18 @@ public enum Policy {
         case .clickAt: return "Click a screen position with an unknown target?"
         case .screenshot: return "Send an image of the screen to the configured provider?"
         case .keyCombo(let keys):
-            let lower = keys.lowercased()
-            if ["delete", "backspace", "enter", "return", "space", "cmd+q", "cmd+w", "cmd+s"]
-                .contains(where: lower.contains) { return "Potentially destructive shortcut in \(context)" }
+            let safe = ["cmd+n", "cmd+shift+g", "cmd+option+l", "cmd+l", "tab", "left", "right", "up", "down"]
+            if !safe.contains(keys.lowercased()) { return "Confirm shortcut in \(context)" }
         case .press, .setValue, .typeText:
             let risk = ["send", "delete", "trash", "remove", "buy", "pay", "purchase", "order",
                         "checkout", "check out", "submit", "post", "erase", "discard", "transfer"]
             if risk.contains(where: context.lowercased().contains) {
                 return "Sensitive control in \(context)"
             }
-            if action.detail.contains(where: \.isNewline) { return "Text includes a return or newline." }
+            if case .typeText(let text) = action, context.hasPrefix("TextEdit ("),
+               !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+               !text.contains(where: \.isNewline) { return nil }
+            return "Allow changes in \(context)?"
         default: break
         }
         return nil

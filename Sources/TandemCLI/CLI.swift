@@ -1,0 +1,95 @@
+import AppKit
+import Darwin
+import TandemCore
+
+@main
+struct CLI {
+    static let usage = """
+    tandem --permissions
+    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision]
+           [--max-steps N] [--timeout SECONDS] [--instructions TEXT] "goal"
+    JSONL on stdout. Use a terminal for interactive review. No blanket approval.
+    """
+
+    static func say(_ string: String) {
+        FileHandle.standardError.write(Data((string + "\n").utf8))
+    }
+
+    static func log(_ fields: [String: String]) {
+        var event = fields
+        event["time"] = ISO8601DateFormatter().string(from: Date())
+        guard var data = try? JSONSerialization.data(withJSONObject: event, options: .sortedKeys) else { return }
+        data.append(10)
+        FileHandle.standardOutput.write(data)
+    }
+
+    @MainActor static func record(_ event: AgentEvent) {
+        switch event {
+        case .call(let action): log(["event": "call", "tool": action.name])
+        case .confirmation(let action, _): log(["event": "confirmation", "tool": action.name])
+        case .result(let tool, let ok):
+            var fields = ["event": "result", "tool": tool, "status": ok ? "ok" : "failed"]
+            // Public demo evidence can include a small allowlist of observed application IDs.
+            let allowed = ["com.apple.TextEdit", "com.apple.finder", "com.apple.calculator", "com.apple.Safari",
+                           "com.apple.iCal", "com.apple.mail", "com.apple.systempreferences", "com.apple.Preview"]
+            if let app = NSWorkspace.shared.frontmostApplication?.bundleIdentifier, allowed.contains(app) {
+                fields["frontmost"] = app
+            }
+            log(fields)
+        case .finished(let message):
+            log(["event": "finished"])
+            if isatty(STDERR_FILENO) == 1 { say(message.debugDescription) }
+        case .stopped(let reason): log(["event": "stopped", "reason": reason])
+        }
+    }
+
+    @MainActor static func approve(_ action: Action, _ reason: String) async -> Bool {
+        guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 else { return false }
+        say("\(reason.debugDescription)\n\(action.name) \(action.detail.debugDescription)\nApprove? [y/N]")
+        var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        while !Task.isCancelled {
+            let ready = poll(&input, 1, 0)
+            if ready < 0 { return false }
+            if ready > 0 { return readLine()?.lowercased() == "y" }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    @MainActor static func main() async {
+        var args = CommandLine.arguments.dropFirst()
+        if args.first == "--permissions" { Permissions.report(); return }
+        if args.first == "--help" { print(usage); return }
+        var config = Settings()
+        var key = ""
+        while let option = args.first, option.hasPrefix("--") {
+            args = args.dropFirst()
+            if option == "--vision" { config.vision = true; continue }
+            guard let value = args.popFirst() else { say(usage); exit(2) }
+            switch option {
+            case "--base-url": config.baseURL = value
+            case "--model": config.model = value
+            case "--instructions": config.instructions = value
+            case "--key-env":
+                guard let raw = getenv(value), raw.pointee != 0 else { say("Key variable is unset."); exit(2) }
+                key = String(cString: raw)
+            case "--max-steps": config.maxSteps = Int(value) ?? 0
+            case "--timeout": config.timeoutSeconds = Int(value) ?? 0
+            default: say(usage); exit(2)
+            }
+        }
+        guard args.count == 1, let goal = args.first, !goal.isEmpty,
+              (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
+        else { say(usage); exit(2) }
+        let work = Task {
+            await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: record, confirm: approve)
+        }
+        signal(SIGINT, SIG_IGN)
+        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        interrupt.setEventHandler { work.cancel() }
+        interrupt.resume()
+        let success = await work.value
+        interrupt.cancel()
+        exit(success ? 0 : 1)
+    }
+}
