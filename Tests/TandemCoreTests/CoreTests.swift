@@ -13,7 +13,7 @@ struct CoreTests {
         for shortcut in ["cmd+delete", "command+backspace", "return", "CMD+SHIFT+D", "cmd+enter", "cmd+v"] {
             #expect(Policy.reason(for: .keyCombo(shortcut), context: "Mail") != nil)
         }
-        for action: Action in [.clickAt(x: 1, y: 2), .setValue(id: "e1", value: ""),
+        for action: Action in [.openURL("https://example.org"), .clickAt(x: 1, y: 2), .setValue(id: "e1", value: ""),
                                .typeText("Hello\n"), .screenshot] {
             #expect(Policy.reason(for: action, context: "TextEdit (21)") != nil)
         }
@@ -24,6 +24,9 @@ struct CoreTests {
 
     @Test func testToolSchemasMatchDecoders() throws {
         let examples: [(String, String, Action)] = [
+            ("open_folder", #"{"folder":"Downloads"}"#, .openFolder("Downloads")),
+            ("open_url", #"{"url":"https://example.org"}"#, .openURL("https://example.org")),
+            ("create_note", #"{"text":"draft"}"#, .createNote("draft")),
             ("list_apps", "{}", .listApps),
             ("open_app", #"{"name":"Finder"}"#, .openApp("Finder")),
             ("get_ui_tree", "{}", .getUITree),
@@ -78,4 +81,15 @@ struct CoreTests {
         #expect(UITree(root: root, depthLimit: 0, attributes: \.attributes, children: \.children).lines.count == 1)
         #expect(UITree(root: root, countLimit: 2, attributes: \.attributes, children: \.children).lines.count == 1)
     }
+}
+
+@Test @MainActor func temporaryNoteNeverReplacesAFile() throws {
+    let directory = FileManager.default.temporaryDirectory
+    let first = try WorkspaceActions.createNote("one", in: directory)
+    defer { try? FileManager.default.removeItem(at: first) }
+    let second = try WorkspaceActions.createNote("two", in: directory)
+    defer { try? FileManager.default.removeItem(at: second) }
+    #expect(first != second)
+    #expect(try String(contentsOf: first, encoding: .utf8) == "one")
+    #expect(try String(contentsOf: second, encoding: .utf8) == "two")
 }

@@ -12,12 +12,16 @@ public struct Settings: Codable, Sendable, Equatable {
 }
 
 public enum Action: Sendable, Equatable {
+    case openFolder(String), createNote(String), openURL(String)
     case listApps, openApp(String), getUITree, press(String), setValue(id: String, value: String)
     case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), screenshot
     case runAppleScript(String), wait(milliseconds: Int), done(String)
 
     public var name: String {
         switch self {
+        case .openFolder: "open_folder"
+        case .createNote: "create_note"
+        case .openURL: "open_url"
         case .listApps: "list_apps"
         case .openApp: "open_app"
         case .getUITree: "get_ui_tree"
@@ -37,6 +41,7 @@ public enum Action: Sendable, Equatable {
     public var detail: String {
         switch self {
         case .listApps, .getUITree, .screenshot: ""
+        case .openFolder(let s), .createNote(let s), .openURL(let s): s
         case .openApp(let s), .press(let s), .typeText(let s), .keyCombo(let s),
              .runAppleScript(let s), .done(let s): s
         case .setValue(let id, let value): "\(id) → \(value)"
@@ -82,6 +87,7 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
 public enum Policy {
     public static func reason(for action: Action, context: String) -> String? {
         switch action {
+        case .openURL: return "Open this HTTPS address in Safari?"
         case .runAppleScript: return "Run an unrestricted AppleScript?"
         case .clickAt: return "Click a screen position with an unknown target?"
         case .screenshot: return "Send an image of the screen to the configured provider?"

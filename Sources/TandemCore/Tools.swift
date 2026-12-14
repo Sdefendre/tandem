@@ -26,6 +26,9 @@ struct Tool {
     }
 
     static let all = [
+        Tool("open_folder", "Show Downloads, Desktop, Documents or Home in Finder.", ["folder": "string"]),
+        Tool("create_note", "Create a new temporary plain text file and reveal it in Finder.", ["text": "string"]),
+        Tool("open_url", "Open an HTTPS URL in Safari after review.", ["url": "string"]),
         Tool("list_apps", "List running regular applications."),
         Tool("open_app", "Launch or activate an installed application by name.", ["name": "string"]),
         Tool("get_ui_tree", "Inspect the front window. Use the newest element IDs only."),
@@ -64,6 +67,9 @@ struct Tool {
             return value
         }
         switch name {
+        case "open_folder": return .openFolder(try string("folder"))
+        case "create_note": return .createNote(try string("text"))
+        case "open_url": return .openURL(try string("url"))
         case "list_apps": return .listApps
         case "open_app": return .openApp(try string("name"))
         case "get_ui_tree": return .getUITree

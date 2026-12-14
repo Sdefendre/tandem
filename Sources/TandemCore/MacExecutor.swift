@@ -26,6 +26,9 @@ final class MacExecutor: Executor {
     func execute(_ action: Action) async throws -> ActionResult {
         try Task.checkCancellation()
         switch action {
+        case .openFolder, .openURL, .createNote:
+            tree = nil
+            return try await WorkspaceActions.run(action)
         case .listApps:
             let apps = workspace.runningApplications.filter { $0.activationPolicy == .regular }
                 .compactMap(\.localizedName).sorted()
