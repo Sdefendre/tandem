@@ -1,0 +1,71 @@
+import AppKit
+import SwiftUI
+
+@main
+struct TandemMain: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuContent(model: appDelegate.model)
+        } label: {
+            Image(systemName: appDelegate.model.isRunning ? "bicycle.circle.fill" : "bicycle")
+                .accessibilityLabel("Tandem")
+        }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = AppModel()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        model.launch()
+    }
+}
+
+private struct MenuContent: View {
+    let model: AppModel
+
+    var body: some View {
+        Button("Show or Hide Tandem  \(model.hotKey.label)") { model.togglePanel() }
+        if model.isRunning {
+            Button("Stop Task") { model.stop() }
+        }
+        Divider()
+        // Opening a window activates Tandem, which would steal focus from the target mid-task.
+        Button("Permissions…") { model.showPermissions() }.disabled(model.isRunning)
+        Button("Settings…") { model.showSettings() }
+            .keyboardShortcut(",")
+            .disabled(model.isRunning)
+        Divider()
+        Button("Quit Tandem") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+
+/// Regular windows (settings, permissions) built fresh each time they are opened.
+@MainActor
+final class WindowHost {
+    private var windows: [String: NSWindow] = [:]
+
+    func show<Content: View>(_ id: String, title: String, @ViewBuilder content: () -> Content) {
+        let window: NSWindow
+        if let existing = windows[id] {
+            window = existing
+        } else {
+            window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable],
+                              backing: .buffered, defer: true)
+            window.title = title
+            window.isReleasedWhenClosed = false
+            windows[id] = window
+        }
+        if !window.isVisible {
+            let controller = NSHostingController(rootView: content())
+            window.contentViewController = controller
+            window.setContentSize(controller.view.fittingSize)
+            window.center()
+        }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
+}

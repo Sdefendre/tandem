@@ -1,0 +1,367 @@
+import AppKit
+import Observation
+import TandemCore
+
+/// SwiftUI also exports a `Settings` type.
+typealias AgentSettings = TandemCore.Settings
+
+struct TrailEntry: Identifiable {
+    enum Kind { case goal, call, approval, success, failure, finished, stopped, info }
+    let id = UUID()
+    let kind: Kind
+    let title: String
+    var detail = ""
+}
+
+struct PendingApproval: Identifiable {
+    let id = UUID()
+    let action: Action
+    let reason: String
+    /// Approve stays inert until then, so clicks queued before the card appeared can't land on it.
+    let unlocksAt = ProcessInfo.processInfo.systemUptime + 0.8
+}
+
+@MainActor @Observable
+final class AppModel {
+    private(set) var settings: AgentSettings
+    private(set) var hotKey: HotKeySpec
+    var goal = ""
+    var notice: String?
+    var hotKeyError: String?
+    private(set) var trail: [TrailEntry] = []
+    private(set) var isRunning = false
+    private(set) var isStopping = false
+    private(set) var pending: PendingApproval?
+    private(set) var isListening = false
+    private(set) var isRecordingHotKey = false
+    private(set) var targetName: String?
+    private(set) var focusRequest = 0
+
+    @ObservationIgnored private var continuation: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored private var runTask: Task<Void, Never>?
+    @ObservationIgnored private var target: NSRunningApplication?
+    @ObservationIgnored private var transcriber: AppleSpeechTranscriber?
+    @ObservationIgnored private var lastEscape: TimeInterval = 0
+    @ObservationIgnored private var monitors: [Any] = []
+    @ObservationIgnored private var recorder: Any?
+    @ObservationIgnored private var panelStorage: FloatingPanel?
+    private let windows = WindowHost()
+
+    private enum Keys {
+        static let settings = "settings"
+        static let hotKey = "hotKey"
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        settings = defaults.data(forKey: Keys.settings)
+            .flatMap { try? JSONDecoder().decode(AgentSettings.self, from: $0) } ?? AgentSettings()
+        hotKey = defaults.data(forKey: Keys.hotKey)
+            .flatMap { try? JSONDecoder().decode(HotKeySpec.self, from: $0) } ?? HotKeySpec()
+    }
+
+    var panel: FloatingPanel {
+        if let panelStorage { return panelStorage }
+        let created = FloatingPanel(rootView: PanelView(model: self))
+        panelStorage = created
+        return created
+    }
+
+    func launch() {
+        NSApp.setActivationPolicy(.accessory)
+        HotKey.onPress = { [weak self] in self?.togglePanel() }
+        if !HotKey.register(hotKey) {
+            hotKeyError = "\(hotKey.label) is taken by another app. Record a different shortcut."
+        }
+        installEscapeMonitors()
+        if Permission.accessibility.status != .granted { showPermissions() }
+    }
+
+    // MARK: Panel
+
+    func togglePanel() {
+        if panelStorage?.isVisible == true { hidePanel() } else { showPanel() }
+    }
+
+    func showPanel() {
+        if !panel.isVisible { positionPanel() }
+        if isRunning {
+            panel.orderFrontRegardless() // never take keyboard focus from the target mid-task
+        } else {
+            captureTarget()
+            panel.allowsKey = true
+            panel.makeKeyAndOrderFront(nil)
+            focusRequest += 1
+        }
+    }
+
+    func hidePanel() {
+        stopListening()
+        panelStorage?.orderOut(nil)
+    }
+
+    private func positionPanel() {
+        let mouse = NSEvent.mouseLocation
+        guard let area = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame
+        else { return }
+        let size = panel.frame.size
+        panel.setFrameOrigin(NSPoint(x: area.midX - size.width / 2, y: area.maxY - size.height - 8))
+    }
+
+    private func captureTarget() {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              front.processIdentifier != getpid() else { return }
+        target = front
+        targetName = front.localizedName
+    }
+
+    func showSettings() {
+        windows.show("settings", title: "Tandem Settings") { SettingsView(model: self, form: SettingsForm(model: self)) }
+    }
+    func showPermissions() { windows.show("permissions", title: "Tandem Permissions") { PermissionsView() } }
+
+    // MARK: Running
+
+    func submit() {
+        let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isRunning else { return }
+        notice = nil
+        stopListening()
+        let settings = self.settings
+        let apiKey: String
+        do {
+            // The key is looked up by the exact base URL, so a key is never sent to another endpoint.
+            apiKey = try KeychainStore.read(account: settings.baseURL) ?? ""
+        } catch {
+            notice = "Couldn't read the API key from the Keychain."
+            return
+        }
+        guard !apiKey.isEmpty || isLoopback(settings.baseURL) else {
+            notice = "No API key is saved for \(settings.baseURL). Add one in Settings."
+            showSettings()
+            return
+        }
+        captureTarget()
+        goal = ""
+        trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
+        isRunning = true
+        isStopping = false
+        panel.allowsKey = false
+        runTask = Task {
+            await handFocusToTarget()
+            if Task.isCancelled {
+                record(.stopped("Stopped before starting."))
+            } else {
+                _ = await Agent.run(
+                    goal: text, settings: settings, apiKey: apiKey,
+                    onEvent: { event in self.record(event) },
+                    confirm: { action, reason in await self.requestApproval(action, reason) })
+            }
+            runEnded()
+        }
+    }
+
+    func stop() {
+        guard isRunning, !isStopping else { return }
+        isStopping = true
+        append(.info, "Stop requested")
+        resolveApproval(false)
+        runTask?.cancel()
+    }
+
+    /// Gives keyboard focus back to the app the user was in before the agent starts typing.
+    private func handFocusToTarget() async {
+        if panel.isKeyWindow {
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
+        if let app = target, !app.isTerminated {
+            NSApp.yieldActivation(to: app)
+            _ = app.activate(options: [])
+        } else if NSApp.isActive {
+            NSApp.deactivate()
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+    }
+
+    private func runEnded() {
+        resolveApproval(false)
+        runTask = nil
+        isRunning = false
+        isStopping = false
+        panelStorage?.allowsKey = true
+    }
+
+    private func record(_ event: AgentEvent) {
+        switch event {
+        case .call(let action): append(.call, action.name, action.detail)
+        case .confirmation(let action, let reason): append(.approval, "Needs approval: \(action.name)", reason)
+        case .result(let name, let success): append(success ? .success : .failure, "\(name) \(success ? "succeeded" : "failed")")
+        case .finished(let summary): append(.finished, "Finished", summary)
+        case .stopped(let reason): append(.stopped, "Stopped", reason)
+        }
+    }
+
+    private func append(_ kind: TrailEntry.Kind, _ title: String, _ detail: String = "") {
+        trail.append(TrailEntry(kind: kind, title: title, detail: detail))
+        if trail.count > 400 { trail.removeFirst(trail.count - 400) }
+    }
+
+    // MARK: Approval
+
+    /// Suspends the agent until the user decides. Cancellation, Stop or a newer request resolve it as declined.
+    private func requestApproval(_ action: Action, _ reason: String) async -> Bool {
+        let request = PendingApproval(action: action, reason: reason)
+        let id = request.id
+        let approved = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                resolveApproval(false)
+                self.continuation = continuation
+                pending = request
+                if Task.isCancelled || isStopping { resolveApproval(false) } else { showPanel() }
+            }
+        } onCancel: {
+            Task { @MainActor in self.resolveApproval(false, id: id) }
+        }
+        return approved && !Task.isCancelled
+    }
+
+    /// Resumes the pending continuation exactly once. `true` comes only from `HumanOnlyButton`.
+    func resolveApproval(_ approved: Bool, id: UUID? = nil) {
+        guard let continuation, id == nil || id == pending?.id else { return }
+        self.continuation = nil
+        pending = nil
+        append(approved ? .success : .info, approved ? "Approved by you" : "Not approved")
+        continuation.resume(returning: approved)
+    }
+
+    // MARK: Esc Esc
+
+    private func installEscapeMonitors() {
+        // Global monitors see other apps' keys (needs Accessibility); local ones see Tandem's own windows.
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard isUserEscape(event) else { return }
+            let time = event.timestamp
+            MainActor.assumeIsolated { self?.escapePressed(at: time) }
+        }) { monitors.append(monitor) }
+        if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard isUserEscape(event) else { return event }
+            let time = event.timestamp, window = event.windowNumber
+            let consumed = MainActor.assumeIsolated { self?.localEscape(at: time, window: window) ?? false }
+            return consumed ? nil : event
+        }) { monitors.append(monitor) }
+    }
+
+    private func localEscape(at time: TimeInterval, window: Int) -> Bool {
+        if isRunning {
+            escapePressed(at: time)
+            return true
+        }
+        guard let panel = panelStorage, panel.isVisible, window == panel.windowNumber, pending == nil else { return false }
+        hidePanel()
+        return true
+    }
+
+    private func escapePressed(at time: TimeInterval) {
+        guard isRunning else { return }
+        if time - lastEscape <= 1 {
+            lastEscape = 0
+            stop()
+        } else {
+            lastEscape = time
+        }
+    }
+
+    // MARK: Dictation
+
+    func toggleListening() {
+        if isListening { return stopListening() }
+        guard Permission.microphone.status == .granted, Permission.speech.status == .granted else {
+            notice = "Dictation needs Microphone and Speech Recognition access."
+            showPermissions()
+            return
+        }
+        let transcriber = AppleSpeechTranscriber()
+        let prefix = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.transcriber = transcriber
+        isListening = true
+        notice = nil
+        Task {
+            do {
+                try await transcriber.start(
+                    onText: { text in
+                        guard self.transcriber === transcriber else { return }
+                        self.goal = prefix.isEmpty ? text : prefix + " " + text
+                    },
+                    onError: { message in
+                        guard self.transcriber === transcriber else { return }
+                        self.notice = message
+                        self.stopListening()
+                    })
+                if self.transcriber !== transcriber { transcriber.stop() }
+            } catch {
+                guard self.transcriber === transcriber else { return }
+                notice = "Couldn't start dictation."
+                stopListening()
+            }
+        }
+    }
+
+    func stopListening() {
+        transcriber?.stop()
+        transcriber = nil
+        isListening = false
+    }
+
+    // MARK: Settings
+
+    func updateSettings(_ new: AgentSettings) {
+        settings = new
+        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: Keys.settings) }
+    }
+
+    func recordHotKey() {
+        guard recorder == nil else { return }
+        HotKey.unregister() // otherwise the current shortcut fires instead of being recorded
+        hotKeyError = nil
+        isRecordingHotKey = true
+        recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let cancelled = event.keyCode == escapeKeyCode
+            let spec = HotKeySpec(event: event)
+            MainActor.assumeIsolated { self?.finishRecording(spec, rejected: spec == nil && !cancelled) }
+            return nil
+        }
+    }
+
+    func cancelHotKeyRecording() {
+        guard recorder != nil else { return }
+        finishRecording(nil, rejected: false)
+    }
+
+    func resetHotKey() { setHotKey(HotKeySpec()) }
+
+    private func finishRecording(_ spec: HotKeySpec?, rejected: Bool) {
+        if let recorder { NSEvent.removeMonitor(recorder) }
+        recorder = nil
+        isRecordingHotKey = false
+        setHotKey(spec ?? hotKey)
+        if rejected { hotKeyError = "Use ⌃ or ⌘ with a key. Esc is reserved for stopping." }
+    }
+
+    private func setHotKey(_ spec: HotKeySpec) {
+        if HotKey.register(spec) {
+            hotKey = spec
+            hotKeyError = nil
+            if let data = try? JSONEncoder().encode(spec) { UserDefaults.standard.set(data, forKey: Keys.hotKey) }
+        } else {
+            hotKeyError = "\(spec.label) is unavailable. Try another shortcut."
+            _ = HotKey.register(hotKey)
+        }
+    }
+}
+
+/// Plain-HTTP and keyless endpoints are only allowed on this machine.
+func isLoopback(_ baseURL: String) -> Bool {
+    guard let host = URLComponents(string: baseURL)?.host?.lowercased() else { return false }
+    return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+}
