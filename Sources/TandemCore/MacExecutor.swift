@@ -3,6 +3,7 @@ import ApplicationServices
 
 @MainActor
 final class MacExecutor: Executor {
+    var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
     private let workspace = NSWorkspace.shared
     private var tree: UITree<AXUIElement>?
     private var window: AXUIElement?
@@ -68,6 +69,18 @@ final class MacExecutor: Executor {
             guard owner == pid, let current, let window, CFEqual(window, current),
                   let node = tree?.elements[id], tree?.descriptions[id] == AXReader.attributes(node)
             else { return failure("Element changed. Inspect the UI again.") }
+            if let point = AXReader.center(node) {
+                let label = tree?.descriptions[id]?.title ?? ""
+                if case .press = action {
+                    highlight(point, label.isEmpty ? "Press control" : "Press " + String(label.prefix(48)))
+                    try await Input.move(to: point)
+                } else {
+                    highlight(point, "Update field")
+                }
+                try Task.checkCancellation()
+                guard front?.processIdentifier == pid, tree?.descriptions[id] == AXReader.attributes(node),
+                      AXReader.center(node) == point else { return failure("Target moved. Inspect again.") }
+            }
             let error: AXError
             if case .setValue(_, let value) = action {
                 error = AXUIElementSetAttributeValue(node, kAXValueAttribute as CFString, value as CFString)
@@ -86,7 +99,11 @@ final class MacExecutor: Executor {
             guard Input.shortcut(keys) else { return failure("Unsupported shortcut.") }
         case .clickAt(let x, let y):
             let point = CGPoint(x: x, y: y)
-            guard CGDisplayBounds(CGMainDisplayID()).contains(point), Input.click(point) else {
+            guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return failure("Outside main display.") }
+            highlight(point, "Click here")
+            try await Input.move(to: point)
+            try Task.checkCancellation()
+            guard front?.processIdentifier == pid, Input.click(point) else {
                 return failure("Invalid main display click.")
             }
         default: throw AgentError.invalidCall
@@ -125,10 +142,13 @@ final class MacExecutor: Executor {
 @MainActor
 public enum Agent {
     public static func run(goal: String, settings: Settings, apiKey: String,
+                           highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         do {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
-            return await AgentLoop.run(planner: planner, executor: MacExecutor(), settings: settings,
+            let executor = MacExecutor()
+            executor.highlight = highlight
+            return await AgentLoop.run(planner: planner, executor: executor, settings: settings,
                                        onEvent: onEvent, confirm: confirm)
         } catch {
             onEvent(.stopped(AgentError.invalidEndpoint.localizedDescription))

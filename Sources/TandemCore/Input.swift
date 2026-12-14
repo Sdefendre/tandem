@@ -41,6 +41,20 @@ enum Input {
         return true
     }
 
+    static func move(to destination: CGPoint) async throws {
+        guard let start = CGEvent(source: nil)?.location else { return }
+        for index in 1...18 {
+            try Task.checkCancellation()
+            let t = CGFloat(index) / 18
+            let eased = t * t * (3 - 2 * t)
+            let point = CGPoint(x: start.x + (destination.x - start.x) * eased,
+                                y: start.y + (destination.y - start.y) * eased)
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point,
+                    mouseButton: .left)?.post(tap: .cghidEventTap)
+            try await Task.sleep(for: .milliseconds(15))
+        }
+    }
+
     static func click(_ point: CGPoint) -> Bool {
         guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)

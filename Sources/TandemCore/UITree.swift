@@ -59,6 +59,18 @@ enum AXReader {
         return (object as! AXUIElement)
     }
 
+    static func center(_ node: AXUIElement) -> CGPoint? {
+        guard let position = read(node, kAXPositionAttribute), let size = read(node, kAXSizeAttribute),
+              CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
+        else { return nil }
+        var origin = CGPoint.zero
+        var extent = CGSize.zero
+        guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent),
+              extent.width > 0, extent.height > 0 else { return nil }
+        return CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
+    }
+
     static func attributes(_ node: AXUIElement) -> UIAttributes {
         let role = read(node, kAXRoleAttribute) as? String ?? "AXUnknown"
         if read(node, kAXSubroleAttribute) as? String == "AXSecureTextField" || role == "AXSecureTextField" {
