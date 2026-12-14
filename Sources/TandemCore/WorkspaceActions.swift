@@ -28,7 +28,7 @@ enum WorkspaceActions {
                 let note = try createNote(text, in: manager.temporaryDirectory)
                 try Task.checkCancellation()
                 workspace.activateFileViewerSelecting([note])
-                observation = "Created and verified UTF-8 text in temporary file \(note.lastPathComponent)."
+                return ActionResult("Created and verified UTF-8 text in temporary file \(note.lastPathComponent). Requested Finder reveal. Do not repeat.")
             } catch {
                 try Task.checkCancellation()
                 return ActionResult("Could not create and verify the note.", failed: true)
