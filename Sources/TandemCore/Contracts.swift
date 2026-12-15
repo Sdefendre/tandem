@@ -77,10 +77,14 @@ public struct ActionResult: Sendable {
     }
 }
 
+public enum ToolStatus: String, Sendable {
+    case ok, failed, interrupted
+}
+
 public enum AgentEvent: Sendable {
     case call(Action)
     case confirmation(Action, String)
-    case result(String, success: Bool) // tool name only
+    case result(String, status: ToolStatus) // tool name only
     case finished(String)
     case stopped(String)
 }

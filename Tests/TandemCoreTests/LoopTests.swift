@@ -8,6 +8,8 @@ private final class Fixture: Planner, Executor {
     var actions = [Action]()
     var calls = [Action]()
     var results = [ActionResult]()
+    var statuses = [ToolStatus]()
+    var cancelAfterExecution = false
     var reason = ""
     var target = "Delete"
     var settings = Settings()
@@ -22,12 +24,14 @@ private final class Fixture: Planner, Executor {
     func execute(_ action: Action) async throws -> ActionResult {
         actions.append(action)
         if case .wait(let ms) = action { try await Task.sleep(for: .milliseconds(ms)) }
+        if cancelAfterExecution { withUnsafeCurrentTask { $0?.cancel() } }
         return ActionResult("ok")
     }
 
     func run(approval: @escaping Approval = { _, _ in false }) async -> Bool {
         await AgentLoop.run(planner: self, executor: self, settings: settings, onEvent: { event in
             if case .call(let action) = event { self.calls.append(action) }
+            if case .result(_, let status) = event { self.statuses.append(status) }
             if case .stopped(let message) = event { self.reason = message }
         }, confirm: approval)
     }
@@ -60,6 +64,17 @@ struct LoopTests {
         let finished = await task.value
         #expect(!finished)
         #expect(fixture.calls == [.wait(milliseconds: 5000)])
+        #expect(fixture.reason == "Cancelled.")
+        #expect(fixture.statuses == [.interrupted])
+    }
+
+    @Test @MainActor func testCompletedResultIsVisibleWhenCancelledBeforeObservation() async {
+        let fixture = Fixture([.openApp("Finder"), .listApps])
+        fixture.cancelAfterExecution = true
+        _ = await fixture.run()
+        #expect(fixture.calls == [.openApp("Finder")])
+        #expect(fixture.statuses == [.ok])
+        #expect(fixture.results.isEmpty)
         #expect(fixture.reason == "Cancelled.")
     }
 
@@ -109,6 +124,7 @@ struct LoopTests {
         fixture.settings.timeoutSeconds = 1
         _ = await fixture.run()
         #expect(fixture.reason == "Timed out.")
+        #expect(fixture.statuses == [.interrupted])
         #expect(fixture.calls.count == 1)
     }
 

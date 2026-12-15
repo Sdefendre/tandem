@@ -39,9 +39,18 @@ enum AgentLoop {
                         }
                     }
                     try check()
-                    let result = try await executor.execute(action)
+                    let result: ActionResult
+                    do {
+                        result = try await executor.execute(action)
+                    } catch {
+                        // macOS may already have accepted a side effect before a
+                        // focus check or settling delay was interrupted.
+                        let cancelled = Task.isCancelled || error is CancellationError
+                        onEvent(.result(action.name, status: cancelled ? .interrupted : .failed))
+                        throw error
+                    }
+                    onEvent(.result(action.name, status: result.failed ? .failed : .ok))
                     try check()
-                    onEvent(.result(action.name, success: !result.failed))
                     planner.observe(result)
                 }
                 throw AgentError.stepLimit

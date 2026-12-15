@@ -210,9 +210,13 @@ final class AppModel {
             acting = true
             if action.name != "done" { append(.call, action.name, action.detail) }
         case .confirmation(let action, let reason): append(.approval, "Needs approval: \(action.name)", reason)
-        case .result(let name, let success):
+        case .result(let name, let status):
             acting = false
-            append(success ? .success : .failure, "\(name) \(success ? "succeeded" : "failed")")
+            switch status {
+            case .ok: append(.success, "\(name) succeeded")
+            case .failed: append(.failure, "\(name) failed")
+            case .interrupted: append(.info, "\(name) interrupted", "Check the target before retrying. The action may have taken effect.")
+            }
         case .finished(let summary): append(.finished, "Finished", summary)
         case .stopped(let reason): append(.stopped, "Stopped", reason)
         }
