@@ -65,6 +65,19 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
 
 @MainActor
 struct LiveLoopTests {
+    @Test func benchmarkStreamFailureInterruptsApprovalAndPreservesTheCause() async {
+        let fixture = LiveFixture([])
+        await #expect(throws: AgentError.recordingDenied) {
+            try await VisionBenchmark.capture(live: fixture, settings: fixture.settings, executor: fixture) { action, _ in
+                #expect(action == .screenshot)
+                fixture.onFailure(.recordingDenied)
+                #expect(Task.isCancelled)
+                return false
+            }
+        }
+        #expect(fixture.stopped && !fixture.active)
+    }
+
     @Test func staticWindowRefreshStartsANewStreamAndReviewsItsFirstFrame() async {
         let fixture = LiveFixture([.getUITree, .screenshot, .done("read")])
         fixture.staticImage = 7

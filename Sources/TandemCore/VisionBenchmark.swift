@@ -6,7 +6,7 @@ public enum VisionBenchmark {
     static let prompt = "Name the frontmost app and one visible button."
 
     public static func run(settings: Settings, apiKey: String, maxEdges: [Int], frames: Int,
-                           confirm: Approval, report: ([String: String]) -> Void) async -> Bool {
+                           confirm: @escaping Approval, report: ([String: String]) -> Void) async -> Bool {
         do {
             try await measure(settings: settings, apiKey: apiKey, maxEdges: maxEdges, frames: frames,
                               confirm: confirm, report: report)
@@ -19,7 +19,7 @@ public enum VisionBenchmark {
     }
 
     private static func measure(settings: Settings, apiKey: String, maxEdges: [Int], frames: Int,
-                                confirm: Approval, report: ([String: String]) -> Void) async throws {
+                                confirm: @escaping Approval, report: ([String: String]) -> Void) async throws {
         guard settings.liveVision, (1...100).contains(frames), !maxEdges.isEmpty,
               maxEdges.allSatisfy({ (64...4096).contains($0) }) else { throw AgentError.invalidVision }
         let transport = try ChatTransport(settings: settings, apiKey: apiKey)
@@ -42,19 +42,7 @@ public enum VisionBenchmark {
             for index in 1...frames {
                 // An idle window may never emit another complete frame. Sample a fresh stream each time.
                 guard window.stillMatches(executor.inspectedWindow) else { throw AgentError.windowChanged }
-                try await live.start()
-                let frame: LiveFrame
-                do {
-                    guard let approved = try await live.reviewedFrame(refresh: false, settings: settings,
-                                                                      executor: executor, onEvent: { _ in }, confirm: confirm)
-                    else { throw AgentError.frameTimeout }
-                    frame = approved
-                } catch {
-                    await live.stop()
-                    throw error
-                }
-                await live.stop()
-                try Task.checkCancellation()
+                let frame = try await capture(live: live, settings: settings, executor: executor, confirm: confirm)
                 guard CGPreflightScreenCaptureAccess() else { throw AgentError.recordingDenied }
                 guard window.stillMatches(executor.inspectedWindow) else { throw AgentError.windowChanged }
                 let body = request(model: settings.model, jpeg: frame.jpeg)
@@ -67,6 +55,32 @@ public enum VisionBenchmark {
             }
             report(row(medians(samples), edge: edge, index: nil))
         }
+    }
+
+    static func capture(live: LiveSource, settings: Settings, executor: Executor,
+                        confirm: @escaping Approval) async throws -> LiveFrame {
+        var captureError: AgentError?
+        let review = Task {
+            try await live.start()
+            guard let frame = try await live.reviewedFrame(refresh: false, settings: settings, executor: executor,
+                                                           onEvent: { _ in }, confirm: confirm)
+            else { throw AgentError.frameTimeout }
+            return frame
+        }
+        live.onFailure = { error in
+            captureError = error
+            review.cancel()
+        }
+        let result = await withTaskCancellationHandler {
+            await review.result
+        } onCancel: {
+            review.cancel()
+        }
+        await live.stop()
+        live.onFailure = { _ in }
+        try Task.checkCancellation()
+        if let captureError { throw captureError }
+        return try result.get()
     }
 
     static func request(model: String, jpeg: Data) -> [String: Any] {
