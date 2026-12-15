@@ -37,13 +37,13 @@ private let json = #"{"choices":[{"finish_reason":"tool_calls","message":{"role"
 
 @Suite(.serialized) @MainActor
 struct StreamingPlannerTests {
-    private func planner(_ settings: Settings = Settings(), onEvent: @escaping Trail = { _ in },
-                         respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
+    private func planner(_ settings: Settings = Settings(), apiKey: String = "",
+                         onEvent: @escaping Trail = { _ in }, respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Stub.self]
         config.timeoutIntervalForRequest = 3
         Stub.respond = respond
-        return try ChatPlanner(goal: "test", settings: settings, apiKey: "", session: URLSession(configuration: config),
+        return try ChatPlanner(goal: "test", settings: settings, apiKey: apiKey, session: URLSession(configuration: config),
                                onEvent: onEvent)
     }
 
@@ -115,6 +115,30 @@ struct StreamingPlannerTests {
         #expect(fragments == ["Safari is ", "running."])
         #expect(fixture.calls == [.listApps, .done("Safari is running.")])
         #expect(fixture.actions == [.listApps])
+    }
+
+    @Test func holdsBackSplitMarkerAndFlushesOnlySafeText() async throws {
+        for echo in [true, false] {
+            var fragments = [String]()
+            let planner = try planner(apiKey: "MARKER", onEvent: { event in
+                if case .assistantText(let fragment) = event { fragments.append(fragment) }
+            }) { stub in
+                stub.start()
+                for part in ["safe MAR", "KE", echo ? "R" : "T"] {
+                    stub.send(#"data: {"choices":[{"delta":{"content":"\#(part)"}}]}"# + "\n\n")
+                }
+                stub.send(list + finish)
+                stub.end()
+            }
+            if echo {
+                await #expect(throws: AgentError.invalidResponse) { try await planner.next() }
+                #expect(fragments.joined() == "safe ")
+            } else {
+                #expect(try await planner.next() == .listApps)
+                #expect(fragments.joined() == "safe MARKET")
+                #expect(fragments.last == "ARKET")
+            }
+        }
     }
 
     @Test func sensitiveCallRequiresApprovalAfterFinish() async throws {

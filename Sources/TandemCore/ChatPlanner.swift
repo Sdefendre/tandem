@@ -146,6 +146,9 @@ final class ChatPlanner: Planner {
             return try consume(data)
         }
         let task = bytes.task
+        // Keep a potential key prefix private until the next fragment rules it out.
+        let holdBack = max(0, apiKey.count - 1)
+        var tail = ""
         let stream = try await withTaskCancellationHandler {
             defer { task.cancel() }
             var cursor = SSEReader(iterator: bytes.makeAsyncIterator())
@@ -155,8 +158,11 @@ final class ChatPlanner: Planner {
                 guard apiKey.isEmpty || !payload.contains(apiKey) else { throw AgentError.invalidResponse }
                 try Task.checkCancellation()
                 if let text = try stream.consume(payload), !text.isEmpty {
-                    guard apiKey.isEmpty || !stream.text.contains(apiKey) else { throw AgentError.invalidResponse }
-                    onEvent(.assistantText(text))
+                    let window = tail + text
+                    guard apiKey.isEmpty || !window.contains(apiKey) else { throw AgentError.invalidResponse }
+                    let visible = window.dropLast(holdBack)
+                    tail = String(window.suffix(holdBack))
+                    if !visible.isEmpty { onEvent(.assistantText(String(visible))) }
                 }
             }
             return stream
@@ -164,6 +170,7 @@ final class ChatPlanner: Planner {
             task.cancel()
         }
         try Task.checkCancellation()
+        if !tail.isEmpty { onEvent(.assistantText(tail)) }
         guard let call = stream.completed else { return try report(stream.text) }
         guard apiKey.isEmpty || ![call.id, call.name, call.arguments].contains(where: { $0.contains(apiKey) })
         else { throw AgentError.invalidResponse }
