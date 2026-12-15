@@ -67,7 +67,6 @@ struct LiveCaptureTests {
         output.didStopWithError(AgentError.captureFailed)
         await #expect(throws: AgentError.recordingDenied) { try await output.next(after: 0) }
         await output.finish()
-        await Task.yield()
         #expect(reasons == [.recordingDenied])
     }
 

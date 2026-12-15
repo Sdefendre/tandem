@@ -36,6 +36,7 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var latestTime: UInt64 = 0
     private var waitID: UUID?
     private var failure: AgentError?
+    private var failureNotification: Task<Void, Never>?
     private let onFailure: CaptureFailure
 
     init(options: LiveVisionOptions, onFailure: @escaping CaptureFailure) {
@@ -88,7 +89,11 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func finish() async {
-        await queued { $0.close() }
+        let notification = await queued { output in
+            output.close()
+            return output.failureNotification
+        }
+        await notification?.value
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -108,7 +113,9 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         latestTime = 0
         selector = FrameSelector(threshold: options.threshold)
         channel.continuation.finish(throwing: error)
-        if let error { Task { @MainActor [onFailure] in onFailure(error) } }
+        if let error {
+            failureNotification = Task { @MainActor [onFailure] in onFailure(error) }
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
