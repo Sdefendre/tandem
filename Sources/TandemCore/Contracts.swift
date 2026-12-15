@@ -88,6 +88,7 @@ public enum ToolStatus: String, Sendable {
 }
 
 public enum AgentEvent: Sendable {
+    case firstToolDispatch(Duration, streaming: Bool)
     case assistantText(String) // incremental, local display only
     case call(Action)
     case confirmation(Action, String)

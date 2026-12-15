@@ -91,6 +91,15 @@ final class ChatPlanner: Planner {
         if let response { return try await read(response) }
 
         let request = try makeRequest()
+        let first = callID.isEmpty
+        let start = ContinuousClock.now
+        let action = try await send(request)
+        try Task.checkCancellation()
+        if first { onEvent(.firstToolDispatch(start.duration(to: .now), streaming: streaming)) }
+        return action
+    }
+
+    private func send(_ request: URLRequest) async throws -> Action {
         if !streaming {
             let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
             try Task.checkCancellation()
@@ -110,7 +119,8 @@ final class ChatPlanner: Planner {
             // Only retry a rejection before reading any events.
             guard [400, 406, 415, 422, 501].contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
             streaming = false
-            return try await next()
+            try Task.checkCancellation()
+            return try await send(makeRequest())
         }
         guard response.mimeType == "text/event-stream" else {
             // Some providers ignore stream: true. Use their answer without replaying the request.

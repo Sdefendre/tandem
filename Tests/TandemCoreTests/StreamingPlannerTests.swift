@@ -170,10 +170,37 @@ struct StreamingPlannerTests {
         #expect(try await planner.next() == .listApps)
     }
 
+    @Test func timesOnlyTheFirstDispatchInBothModes() async throws {
+        for streaming in [true, false] {
+            var settings = Settings()
+            settings.streaming = streaming
+            var timings = [Duration]()
+            let planner = try planner(settings, onEvent: { event in
+                if case .firstToolDispatch(let elapsed, let streamed) = event {
+                    #expect(streamed == streaming)
+                    timings.append(elapsed)
+                }
+            }) { stub in
+                stub.start(type: streaming ? "text/event-stream" : "application/json")
+                stub.send(streaming ? list + finish : json)
+                stub.end()
+            }
+            #expect(try await planner.next() == .listApps)
+            #expect(timings.count == 1)
+            #expect(try #require(timings.first) > .zero)
+            planner.observe(ActionResult("ok"))
+            #expect(try await planner.next() == .listApps)
+            #expect(timings.count == 1)
+        }
+    }
+
     @Test func fallsBackOnceAndRemembersForSubsequentRequests() async throws {
         for reject in [true, false] {
             var requests = 0
-            let planner = try planner { stub in
+            var modes = [Bool]()
+            let planner = try planner(onEvent: { event in
+                if case .firstToolDispatch(_, let streamed) = event { modes.append(streamed) }
+            }) { stub in
                 requests += 1
                 let body = stub.body
                 #expect((body["stream"] as? Bool ?? false) == (requests == 1))
@@ -193,6 +220,7 @@ struct StreamingPlannerTests {
             planner.observe(ActionResult("ok"))
             #expect(try await planner.next() == .listApps)
             #expect(requests == (reject ? 3 : 2))
+            #expect(modes == [false])
         }
     }
 }

@@ -211,6 +211,7 @@ final class AppModel {
 
     private func record(_ event: AgentEvent) {
         switch event {
+        case .firstToolDispatch: break
         case .assistantText(let fragment):
             if trail.last?.kind == .assistant {
                 trail[trail.count - 1].detail += fragment
