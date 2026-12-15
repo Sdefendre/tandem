@@ -7,6 +7,7 @@ enum AgentLoop {
                     onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
+        var captureError: AgentError?
         let work = Task {
             func check() throws {
                 try Task.checkCancellation()
@@ -84,14 +85,18 @@ enum AgentLoop {
                 throw AgentError.stepLimit
             } catch {
                 let message: String
-                if ContinuousClock.now >= deadline { message = "Timed out." }
+                if let captureError { message = captureError.localizedDescription }
+                else if ContinuousClock.now >= deadline { message = "Timed out." }
                 else if Task.isCancelled || error is CancellationError { message = "Cancelled." }
                 else { message = ((error as? AgentError) ?? .network).localizedDescription }
                 onEvent(.stopped(message))
                 return false
             }
         }
-        live?.onFailure = { work.cancel() }
+        live?.onFailure = { error in
+            captureError = error
+            work.cancel()
+        }
         let timer = Task {
             try await Task.sleep(until: deadline, clock: .continuous)
             work.cancel()
@@ -103,6 +108,7 @@ enum AgentLoop {
             work.cancel()
         }
         await live?.stop()
+        live?.onFailure = { _ in }
         return result
     }
 }

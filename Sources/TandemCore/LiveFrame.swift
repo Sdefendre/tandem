@@ -3,6 +3,19 @@ import CoreImage
 import ImageIO
 import ScreenCaptureKit
 
+typealias CaptureFailure = @MainActor @Sendable (AgentError) -> Void
+
+extension AgentError {
+    static func capture(_ error: Error) -> AgentError {
+        if let known = error as? AgentError { return known }
+        let nsError = error as NSError
+        if nsError.domain == SCStreamErrorDomain && nsError.code == SCStreamError.Code.userDeclined.rawValue {
+            return .recordingDenied
+        }
+        return .captureFailed
+    }
+}
+
 struct LiveFrame: Sendable {
     let jpeg: Data
     let size: FrameSize
@@ -23,9 +36,9 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private var latestTime: UInt64 = 0
     private var waitID: UUID?
     private var failure: AgentError?
-    private let onFailure: @Sendable () -> Void
+    private let onFailure: CaptureFailure
 
-    init(options: LiveVisionOptions, onFailure: @escaping @Sendable () -> Void) {
+    init(options: LiveVisionOptions, onFailure: @escaping CaptureFailure) {
         self.options = options
         self.onFailure = onFailure
         selector = FrameSelector(threshold: options.threshold)
@@ -79,7 +92,12 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { self.close(error: .captureFailed) }
+        didStopWithError(error)
+    }
+
+    func didStopWithError(_ error: Error) {
+        let reason = AgentError.capture(error)
+        queue.async { self.close(error: reason) }
     }
 
     private func close(error: AgentError? = nil) {
@@ -90,7 +108,7 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         latestTime = 0
         selector = FrameSelector(threshold: options.threshold)
         channel.continuation.finish(throwing: error)
-        if error != nil { onFailure() }
+        if let error { Task { @MainActor [onFailure] in onFailure(error) } }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {

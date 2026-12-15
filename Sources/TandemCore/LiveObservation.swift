@@ -32,7 +32,7 @@ struct WindowTarget {
 
 @MainActor
 protocol LiveSource: AnyObject {
-    var onFailure: @Sendable () -> Void { get set }
+    var onFailure: CaptureFailure { get set }
     var active: Bool { get }
     func start() async throws
     func nextFrame() async throws -> LiveFrame?
@@ -82,7 +82,7 @@ final class LiveObservation: LiveSource {
     private var pinned: (target: WindowTarget, id: CGWindowID)?
     private var session: (target: WindowTarget, stream: SCStream, output: FrameOutput)?
     private var lastTaken: UInt64 = 0
-    var onFailure: @Sendable () -> Void = {}
+    var onFailure: CaptureFailure = { _ in }
     var active: Bool { session != nil }
 
     init(executor: MacExecutor, options: LiveVisionOptions) {
@@ -140,7 +140,7 @@ final class LiveObservation: LiveSource {
         } catch {
             await stop()
             try Task.checkCancellation()
-            throw (error as? AgentError) ?? .captureFailed
+            throw AgentError.capture(error)
         }
     }
 

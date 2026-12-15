@@ -10,7 +10,7 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
     var requests = [Data?]()
     var approvals = [Action]()
     var executed = [Action]()
-    var onFailure: @Sendable () -> Void = {}
+    var onFailure: CaptureFailure = { _ in }
     var active = false
     var stopped = false
     var revoked = false
@@ -104,12 +104,14 @@ struct LiveLoopTests {
                 if action == .getUITree { return true }
                 if mode == "revoked" { fixture.revoked = true }
                 if mode == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
-                if mode == "streamError" { fixture.onFailure() }
+                if mode == "streamError" { fixture.onFailure(.captureFailed) }
                 return mode != "declined"
             }
             #expect(!success && fixture.stopped)
             #expect(fixture.approvals == [.getUITree, .screenshot])
             #expect(fixture.requests == [nil])
+            if mode == "streamError" { #expect(fixture.reason == AgentError.captureFailed.localizedDescription) }
+            if mode == "cancelled" { #expect(fixture.reason == "Cancelled.") }
         }
     }
 

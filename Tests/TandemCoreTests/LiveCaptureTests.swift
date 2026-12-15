@@ -2,6 +2,7 @@ import ApplicationServices
 import CoreVideo
 import Foundation
 import ImageIO
+import ScreenCaptureKit
 import Testing
 @testable import TandemCore
 
@@ -35,7 +36,7 @@ struct LiveCaptureTests {
     }
 
     @Test func queuedFramesKeepOnlyTheNewestSelectedJPEG() async throws {
-        let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync {
             try output.process(buffer(32), at: 1, dirty: nil)
             try output.process(buffer(200), at: 2, dirty: true)
@@ -51,14 +52,27 @@ struct LiveCaptureTests {
     }
 
     @Test func stopDiscardsAnUnreadFrame() async throws {
-        let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
         await output.finish()
         await #expect(throws: AgentError.captureFailed) { try await output.next(after: 0) }
     }
 
+    @Test @MainActor func didStopWithErrorDiscardsFramesAndReportsPermissionLoss() async throws {
+        var reasons = [AgentError]()
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { reasons.append($0) })
+        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        let denied = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
+        output.didStopWithError(denied)
+        output.didStopWithError(AgentError.captureFailed)
+        await #expect(throws: AgentError.recordingDenied) { try await output.next(after: 0) }
+        await output.finish()
+        await Task.yield()
+        #expect(reasons == [.recordingDenied])
+    }
+
     @Test func timeoutClosesTheSourceAndReleasesTheWait() async throws {
-        let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
         await output.refresh(after: 2)
         // The unread image is still buffered, but its capture time predates the request.
@@ -68,7 +82,7 @@ struct LiveCaptureTests {
     }
 
     @Test func arrivingFrameWinsOverItsDeadlineAndTheNextWaitStillWorks() async throws {
-        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { Issue.record("Unexpected timeout") })
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in Issue.record("Unexpected timeout") })
         try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
         let first = try await output.next(after: 0, timeout: .nanoseconds(0))
         try output.queue.sync { try output.process(buffer(200), at: 2, dirty: nil) }
@@ -78,7 +92,7 @@ struct LiveCaptureTests {
     }
 
     @Test func refreshRejectsQueuedFramesAndAcceptsNewUnchangedPixels() async throws {
-        let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
         let first = try await output.next(after: 0)
         #expect(first.capturedAt == 1)
