@@ -2,7 +2,7 @@
 
 **Inference** — Build live screen capture with change detection and downsampling first. Test whether a local vision-language model (VLM) can identify a changed control before the next change. Keep it read-only until takeover works.
 
-**Documented** — OpenAI [launched Skydive][launch] in ChatGPT for macOS on December 14, 2026. Its [system card, section 10.1][card] identifies GPT-6.1 Terra in the GPT-6 family. The sources describe media streams and controls but leave the Mac APIs, protocol, scheduling and cache policy unspecified.
+**Documented** — OpenAI [launched Skydive][launch] in ChatGPT for macOS on December 14, 2026. The [launch post][launch] credits the GPT-6 model family. The [system card, section 10.1][card] identifies GPT-6.1 Terra as the model Skydive uses. The sources describe media streams and controls but leave the Mac APIs, protocol, scheduling and cache policy unspecified.
 
 Labels cover each paragraph, list or table. **Documented** cites behavior or code. **Inference** ranks proposals within each capability and in the [overall plan](#ranked-implementation-plan).
 
@@ -17,7 +17,7 @@ Labels cover each paragraph, list or table. **Documented** cites behavior or cod
 ### **Inference** — Three ways to shorten a turn
 
 1. **Prefer direct tools and Accessibility (AX).** Give a small resident model approved `get_ui_tree` results from [AXReader.snapshot](../../Sources/TandemCore/UITree.swift). Compare a real-time model on identical fixtures. Reserve screenshots for AX gaps. Keep rules and tools stable at the start of the prompt. Test `cache_prompt: true` against false and `--cache-reuse` on compatible text servers only. Caching may save prefill but retain context. AX can miss visual changes.
-2. **Stream one call.** Use [URLSession.bytes(for:delegate:)][delta], `RefuseRedirects` and `stream: true`. Assemble [`delta.tool_calls`][ssecanon] by index across server-sent events. Prepare a highlight early. Wait for successful completion, reject key echoes and pass one reconstructed call through `consume` before review. Feedback can improve even if dispatch time stays flat.
+2. **Stream one call.** Use [URLSession.bytes(for:delegate:)][delta], `RefuseRedirects` and `stream: true`. Assemble [`delta.tool_calls`][ssecanon] by index across server-sent events. Prepare highlight geometry without rendering it. Show the highlight, argument text and review only after successful stream completion, key-echo rejection and acceptance of one reconstructed call by `consume`. Feedback can improve even if dispatch time stays flat.
 3. **Batch reads.** Add a bounded `plan` tool such as `list_apps → get_ui_tree`. Adapt `Planner.next` and `observe` for ordered results under one call ID. Run children serially through [AgentLoop.run](../../Sources/TandemCore/AgentLoop.swift), checking `Tool.decode`, `Settings.permits`, `Policy.reason`, target and budget per child. Reject nesting and parallel calls. Drop remaining reads on change, failure or interruption. Fewer turns mean fewer replanning opportunities.
 
 ## 2. Live screen video to a local VLM
@@ -26,9 +26,11 @@ Labels cover each paragraph, list or table. **Documented** cites behavior or cod
 
 **Inference** — Skydive could sample video independently of the action loop. Approximate this with selected stills. During inference, keep only the newest candidate via `AsyncStream.makeStream(of: Frame.self, bufferingPolicy: .bufferingNewest(1))`. Review each transfer separately, even on loopback.
 
+**Documented** — [`SCContentFilter(desktopIndependentWindow:)`][win] requires an [`SCWindow`][scwindow]. The public [AXUIElement API][axapi] exposes the PID but no direct conversion from `AXUIElement` to `CGWindowID`.
+
 ### **Inference** — Shared capture path
 
-Require explicit start, a capture indicator, `CGPreflightScreenCaptureAccess()`, `vision`, `permits("screenshot")` and successful approved AX inspection. Bind [capture][win] to that PID and window with no display fallback. This [ScreenCaptureKit][applecap] [configuration][cfg] assumes a 16∶9 fixture. Derive height from the window aspect ratio.
+Require explicit start, a capture indicator, `CGPreflightScreenCaptureAccess()`, `vision`, `permits("screenshot")` and successful approved AX inspection. Match the reviewed AX window against `SCShareableContent.windows` by `owningApplication?.processID`, bounds in a common coordinate space and title when available. Pass the unique matching `SCWindow` as `window` below. Stop on zero or multiple matches, with no display fallback. This [ScreenCaptureKit][applecap] [configuration][cfg] assumes a 16∶9 fixture. Derive height from the window aspect ratio.
 
 ```swift
 let c = SCStreamConfiguration()
@@ -54,7 +56,7 @@ try await stream.startCapture()
 1. **llama.cpp first.** Use [libmtmd][mtmdpin] with matched [Qwen3-VL][gguf3] or [Qwen2.5-VL][gguf2] GGUF and projector. Encode with [`CIContext.jpegRepresentation`][vidapi]. Record `jpeg.count` and request size. Downscale before review if over budget. Extract the [`image_url`][serverpin] builder from `observe` with `"data:image/jpeg;base64," + jpeg.base64EncodedString()`. Reuse the transport, testing tool support separately.
 
    ```sh
-   llama-server --host 127.0.0.1 --port 18642 --alias local-vlm --offline --log-disable --jinja \
+   llama-server --host 127.0.0.1 --port 18652 --alias local-vlm --offline --log-disable \
      -m Qwen3VL-2B-Instruct-Q4_K_M.gguf --mmproj mmproj-Qwen3VL-2B-Instruct-F16.gguf
    ```
 
@@ -100,7 +102,7 @@ try await stream.startCapture()
 
 **Inference** — Reuse a borderless, nonactivating `NSPanel` per screen, `isOpaque = false`, clear background, [`ignoresMouseEvents = true`][swiftui] and [`[.canJoinAllSpaces, .fullScreenAuxiliary]`][spaces]. Prefer `.floating`. Test [`.screenSaver`][level] only if necessary, keep system prompts clear and avoid relying on [`CGShieldingWindowLevel()`][shield]. For display capture, reuse `Input.capture`’s own-app exclusion or refresh [`SCContentFilter(display:excludingWindows:)`][excl] when panels change. Never rely on `sharingType = .none`.
 
-**Inference** — Convert [AX top-left points][axpos] to [AppKit bottom-left coordinates][appkitcoords] with `g = (x, primary.frame.maxY - y)` using [`NSScreen.screens.first`][screen]. Find frame `f` containing `g`. SwiftUI local coordinates are `(g.x - f.minX, f.maxY - g.y)`. Transform both rectangle corners and clip per screen. For pixels first invert crop, [content scaling and display scale][screencast], then add the window origin. Drop ambiguous mappings.
+**Inference** — Convert the rectangle’s top-left and bottom-right corners from [AX coordinates][axpos] to [global AppKit coordinates][appkitcoords] with `g = (x, primary.frame.maxY - y)` using [`NSScreen.screens.first`][screen]. Form one standardized global `CGRect` from those points, then intersect it with each `NSScreen.frame`. For each nonempty intersection `r` on frame `f`, use SwiftUI origin `(r.minX - f.minX, f.maxY - r.maxY)` and size `r.size`. For pixels first invert crop, [content scaling and display scale][screencast], then add the window origin. Drop ambiguous mappings.
 
 **Documented** — [Scratchpad][scratch] uses per-display panels. [SFPoint][pointers] illustrates shapes and fading. [Presentify’s terms][terms] restrict redistribution and deriving source code. **Inference** — Use Presentify only as a visual reference.
 
@@ -116,7 +118,7 @@ try await stream.startCapture()
 2. **AppKit monitors.** Extend `installEscapeMonitors` with [`NSEvent.addGlobalMonitorForEvents` and its local counterpart][monitor]. Keep `isUserEscape` active during review. Distinguish Tandem controls from input in other apps and remove monitors at teardown. Easy integration, but delivery depends on AppKit and keyboard access.
 3. **Idle clock.** Poll [`CGEventSourceSecondsSinceLastEventType`][idle] via `CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)` and analogous key, button and scroll queries. Use the minimum as a resume check. Cheap, but polling alone cannot reliably attribute events or interrupt a burst. Require manual resume if attribution fails.
 
-**Inference** — In `Input.move/post/click` use [`CGEventSource(stateID: .privateState)`][source] for isolated state. Tag each event with `setIntegerValueField(.eventSourceUserData, value: runTag)`. Ignore an event only when [`kCGEventSourceUserData`][userdata] matches the run and [`kCGEventSourceUnixProcessID`][pid] matches Tandem. Unknown input pauses. Tags must never authorize a click. Preserve own-PID rejection in [`isAgentSynthetic`](../../Sources/TandemApp/HotKey.swift) for review.
+**Inference** — In `Input.move/post/click` use [`CGEventSource(stateID: .privateState)`][source] for isolated state. Tag each event with `setIntegerValueField(.eventSourceUserData, value: runTag)`. Ignore an event only when [`.eventSourceUserData`][userdata] matches the run and [`.eventSourceUnixProcessID`][pid] matches Tandem. Unknown input pauses. Tags must never authorize a click. Preserve own-PID rejection in [`isAgentSynthetic`](../../Sources/TandemApp/HotKey.swift) for review.
 
 **Inference** — Increment a generation counter on takeover. Check it before dispatch, each movement or typed scalar and the final click. Complete only Tandem’s outstanding key-up or mouse-up. While review blocks execution, let the user reach the card. Recheck the target after approval. Debounce **resume only** with `ContinuousClock`, resetting on every user event. After quiet, revalidate PID, focused window and control, discard stale proposals and replan with fresh approvals. On changed focus or an uncertain partial effect, stay paused for the user.
 
@@ -127,7 +129,7 @@ try await stream.startCapture()
 | [trycua/cua][cua] | Desktop drivers, sandboxes and benchmarks | Replay a disposable task in isolation |
 | [browser-use][browser] | Browser agent | Compare browser-specific observations with AX |
 | [Open Interpreter][openinter] | Current coding agent points to the [classic Python fork][legacyoi] with `--profile os` | Separate desktop tools from general code execution |
-| [ByteDance UI-TARS Desktop][tars] | Multimodal GUI agent | Compare visual target selection |
+| [ByteDance UI-TARS Desktop][tars] (archived) | Multimodal GUI agent | Compare visual target selection |
 | [Simular Agent S][agent] | Local Mac sandbox and Ollama option | Compare local task verification |
 | [saadkamal/opensky][opensky] · [post][saad] | Cross-platform voice and text control | Study screen and speech updates |
 | [StoicEnso/opensky-computer-use][ihusan] · [post][openx] | Background tabs, Mac apps and desktop handoff | Compare explicit takeover |
@@ -135,14 +137,16 @@ try await stream.startCapture()
 
 ## Ranked implementation plan
 
-**Documented** — The [gap analysis](../design/skydive-gap-analysis.md) prioritizes control before faster input. The [Mac mini](../evidence/2026-12-14-mac-mini/README.md) was locked. The unlocked [MacBook Pro demo](../evidence/2026-12-14-macbook-pro/README.md) exercised only `list_apps`. [Settings.permits and Policy.reason](../../Sources/TandemCore/Contracts.swift) govern individual actions. [Action.reviewText](../../Sources/TandemCore/ActionReview.swift) shows arguments for [HumanClickButton](../../Sources/TandemApp/Panel.swift) or [CLI.approve](../../Sources/TandemCLI/CLI.swift).
+**Documented** — The [gap analysis](../design/skydive-gap-analysis.md#ranked-implementation-plan) prioritizes control before faster input. It scores yield (item 3) at 5 × 4 = 20 and live perception with microphone and a separate provider protocol (item 9) at 5 × 2 = 10. [Capture failed](../evidence/2026-12-14-mac-mini/app-capture.txt) on the locked [Mac mini](../evidence/2026-12-14-mac-mini/README.md). The unlocked [MacBook Pro demo](../evidence/2026-12-14-macbook-pro/README.md) exercised only `list_apps`. [Settings.permits and Policy.reason](../../Sources/TandemCore/Contracts.swift) govern individual actions. [Action.reviewText](../../Sources/TandemCore/ActionReview.swift) shows arguments for [HumanClickButton](../../Sources/TandemApp/Panel.swift) or [CLI.approve](../../Sources/TandemCLI/CLI.swift).
 
-**Inference** — Score impact × feasibility from 1–5 each, breaking ties by task coverage. Keep rank 1 read-only. Require rank 2 for accelerated input and a fresh click or terminal `y` per gated action. Add default-off settings with backward-compatible decoding in `Contracts.swift` and toggles in [`App/SettingsView.swift`](../../Sources/TandemApp/SettingsView.swift). Paths below are relative to `Sources/TandemCore`, with `App/` and `CLI/` for sibling targets. `+` marks new files.
+**Inference** — The owner chose live vision first despite takeover’s higher score. Rank 1 narrows item 9 to a read-only, single-window prototype with no microphone, off by default. Impact 4 reflects the value of seeing changes AX misses, tempered by the need to approve each image. Feasibility 3 credits reuse of the [`image_url` transport in `ChatPlanner.observe`](../../Sources/TandemCore/ChatPlanner.swift). Window matching, unlocked capture and local VLM answers remain unverified. Rank 2 retains the gap analysis’s 5 × 4 because it can protect any interactive run and can extend existing [Escape monitors and cancellation](../../Sources/TandemApp/AppModel.swift). **Yield, revalidation and Stop must land before any accelerated input.**
+
+**Inference** — After the owner’s first item, order by impact × feasibility (1–5 each). Break ties by preventing unintended actions first, then by dependencies shared by later work. Require a fresh click or terminal `y` per gated action. Add default-off settings with backward-compatible decoding in `Contracts.swift` and toggles in [`App/SettingsView.swift`](../../Sources/TandemApp/SettingsView.swift). Paths below are relative to `Sources/TandemCore`, with `App/` and `CLI/` for sibling targets. `+` marks new files.
 
 | Rank · **Inference** | Impact × feasibility | Flag and files | Test and approval boundary | Measure the win |
 | --- | --- | --- | --- | --- |
-| 1. Live capture → local VLM with change detection and frame downsampling | 5 × 4 = 20 | `liveVision` · `+LiveObservation.swift`, `Input.swift`, `MacExecutor.swift`, `ChatPlanner.swift`, `AgentLoop.swift`, `App/Panel.swift`, `App/AppModel.swift` | Replay static, tiny-edit and stale frames. Require a trusted local model, [`ProviderEndpoint.isLoopback`](../../Sources/TandemCore/ProviderEndpoint.swift) and no redirects. Approve each image even locally. Assert zero sends on refusal or revocation. | Frames selected vs received, bytes, missed changes, change-to-correct-answer time vs still capture |
-| 2. Yield, revalidate and stop | 5 × 3 = 15 | `yieldOnInput` · `+InputMonitor.swift`, `AgentLoop.swift`, `Input.swift`, `MacExecutor.swift`, `Permissions.swift`, `App/AppModel.swift` | Test tagged events and physical input while typing and during review. Switch windows within one PID. Never log key contents or reuse approval. Test both stop shortcuts and denial of monitoring access. | Input-to-pause time, stray posts, false pauses, stale resumes |
+| 1. Live capture → local VLM with change detection and frame downsampling | 4 × 3 = 12 | `liveVision` · `+LiveObservation.swift`, `Input.swift`, `MacExecutor.swift`, `ChatPlanner.swift`, `AgentLoop.swift`, `App/Panel.swift`, `App/AppModel.swift` | Replay static, tiny-edit and stale frames. Require a trusted local model, [`ProviderEndpoint.isLoopback`](../../Sources/TandemCore/ProviderEndpoint.swift) and no redirects. Approve each image even locally. Assert zero sends on refusal or revocation. | Frames selected vs received, bytes, missed changes. Compare live and still capture on time from capture to a correct model answer. Subtract human approval wait and report it separately. |
+| 2. Yield, revalidate and stop | 5 × 4 = 20 | `yieldOnInput` · `+InputMonitor.swift`, `AgentLoop.swift`, `Input.swift`, `MacExecutor.swift`, `Permissions.swift`, `App/AppModel.swift` | Test tagged events and physical input while typing and during review. Switch windows within one PID. Never log key contents or reuse approval. Test both stop shortcuts and denial of monitoring access. | Input-to-pause time, stray posts, false pauses, stale resumes |
 | 3. AX-first routing and warm text model | 4 × 3 = 12 | `fastPlanner` · `ChatPlanner.swift`, `UITree.swift`, `MacExecutor.swift` | Compare AX controls with a custom canvas. Require review for every tree and image. Isolate caches per run and disable persistence. | Image requests, `cache_n`, prefill time, correct targets |
 | 4. Teaching overlay | 3 × 4 = 12 | `teachMode` · `App/Callout.swift`, `UITree.swift`, `Tools.swift`, `Contracts.swift`, `ActionReview.swift`, `MacExecutor.swift` | Test mixed scales, negative origins, full screen, click-through, capture exclusion and zero tool clicks. Use only reviewed observations. | Placement error in points and correct first user clicks |
 | 5. Live partial speech | 5 × 2 = 10 | `liveVoice` · `Speech.swift`, `+SessionInput.swift`, `App/AppModel.swift`, `App/Panel.swift`, `AgentLoop.swift`, `ChatPlanner.swift` | Replay corrections, pauses and mic loss. Keep audio local, cancel stale reviews and require finalized intent. | Speech onset to useful preview, wrong commits, correction recovery |
@@ -161,6 +165,8 @@ try await stream.startCapture()
 [guide]: https://learn.chatgpt.com/docs/features/skydive
 [fastapp]: https://github.com/apple-aiml-research/ml-fastvlm/tree/main/app
 [win]: https://developer.apple.com/documentation/screencapturekit/sccontentfilter/init(desktopindependentwindow:)
+[scwindow]: https://developer.apple.com/documentation/screencapturekit/scwindow
+[axapi]: https://developer.apple.com/documentation/applicationservices/axuielement_h
 [applecap]: https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos
 [cfg]: https://developer.apple.com/documentation/screencapturekit/scstreamconfiguration
 [status]: https://developer.apple.com/documentation/screencapturekit/scframestatus
