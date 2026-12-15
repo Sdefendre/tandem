@@ -24,7 +24,9 @@ final class ChatPlanner: Planner {
     private struct SSEReader {
         var iterator: URLSession.AsyncBytes.AsyncIterator
         var afterCR = false
-        private static let limit = Tool.maxArgumentBytes * 2
+        var firstLine = true
+        // Each argument byte can arrive as a six-byte JSON escape, plus the frame.
+        private static let limit = Tool.maxArgumentBytes * 6 + 4096
 
         // A CR ends a line immediately, even if the server never sends an LF.
         private mutating func nextLine() async throws -> String {
@@ -34,7 +36,9 @@ final class ChatPlanner: Planner {
                 afterCR = byte == 13
                 if skip { continue }
                 if afterCR || byte == 10 {
-                    guard let line = String(data: data, encoding: .utf8) else { throw AgentError.invalidStream }
+                    guard var line = String(data: data, encoding: .utf8) else { throw AgentError.invalidStream }
+                    if firstLine && line.first == "\u{FEFF}" { line.removeFirst() }
+                    firstLine = false
                     return line
                 }
                 guard data.count < Self.limit else { throw AgentError.invalidStream }
@@ -45,17 +49,26 @@ final class ChatPlanner: Planner {
 
         mutating func nextEvent() async throws -> String {
             var event = ""
+            var keepalive = false
             while true {
                 let line = try await nextLine()
                 if line.isEmpty {
-                    if event.isEmpty { continue }
-                    event.removeLast() // SSE omits the final newline between data fields.
-                    return event
+                    if !keepalive && !event.isEmpty { return String(event.dropLast()) }
+                    keepalive = false
+                    event = ""
+                    continue
                 }
-                if line.hasPrefix(":") || line.hasPrefix("event:") ||
-                    line.hasPrefix("id:") || line.hasPrefix("retry:") { continue }
-                guard line.hasPrefix("data:") else { throw AgentError.invalidStream }
-                event += line.dropFirst(line.hasPrefix("data: ") ? 6 : 5)
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                var value = line[line.index(after: colon)...]
+                if value.first == " " { value = value.dropFirst() }
+                switch line[..<colon] {
+                case "event":
+                    if value == "error" { throw AgentError.invalidStream }
+                    keepalive = ["ping", "keepalive", "keep-alive", "heartbeat"].contains(value)
+                    continue
+                case "data": event += value
+                default: continue // Comments and non-data fields.
+                }
                 event += "\n"
                 guard event.utf8.count <= Self.limit else { throw AgentError.invalidStream }
             }

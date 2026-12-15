@@ -64,7 +64,9 @@ struct StreamingPlannerTests {
             let planner = try planner { stub in
                 stub.start()
                 let lines = [
+                    "\u{FEFF}event: ping", "data: keep-alive", "",
                     ": ping", "id: 3", "event: message", "retry: 500", "",
+                    "extension: ignored", "colonless", "data", "",
                     #"data: {"choices":[],"prompt_filter_results":[]}"#, "",
                     #"data: {"choices":["#, ": comment",
                     #"data: {"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{}"}}]}}]}"#, "",
@@ -77,8 +79,20 @@ struct StreamingPlannerTests {
         }
     }
 
+    @Test func acceptsOneHeavilyEscapedCallAtTheArgumentLimit() async throws {
+        let count = Tool.maxArgumentBytes - #"{"text":""}"#.utf8.count
+        let escaped = String(repeating: #"\u0061"#, count: count)
+        let planner = try planner { stub in
+            stub.start()
+            stub.send(sensitive.replacingOccurrences(of: "test", with: escaped) + finish)
+            stub.end()
+        }
+        #expect(try await planner.next() == .typeText(String(repeating: "a", count: count)))
+    }
+
     @Test func badFirstEventOrOversizedLineStopsBeforeAnyCall() async throws {
-        for prefix in ["data: broken\n\n", ":" + String(repeating: "a", count: Tool.maxArgumentBytes * 2) + "\n\n"] {
+        for prefix in ["data: broken\n\n", "event: error\n", "event: error\n\n",
+                       ":" + String(repeating: "a", count: Tool.maxArgumentBytes * 7) + "\n\n"] {
             let planner = try planner { stub in
                 stub.start()
                 stub.send(prefix + list + finish)
