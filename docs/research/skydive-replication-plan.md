@@ -4,7 +4,7 @@
 
 **Documented** — OpenAI [launched Skydive][launch] in ChatGPT for macOS on December 14, 2026. The [launch post][launch] credits the GPT-6 model family. The [system card, section 10.1][card] identifies GPT-6.1 Terra as the model Skydive uses. The sources describe media streams and controls but leave the Mac APIs, protocol, scheduling and cache policy unspecified.
 
-Labels cover each paragraph, list or table. **Documented** cites behavior or code. **Inference** ranks proposals within each capability and in the [overall plan](#ranked-implementation-plan).
+Labels cover each paragraph, list or table. **Documented** cites behavior or code. **Decision** records the owner’s implementation order. **Inference** ranks proposals within each capability and in the [overall plan](#ranked-implementation-plan).
 
 ## 1. Speed
 
@@ -139,7 +139,9 @@ try await stream.startCapture()
 
 **Documented** — The [gap analysis](../design/skydive-gap-analysis.md#ranked-implementation-plan) prioritizes control before faster input. It scores yield (item 3) at 5 × 4 = 20 and live perception with microphone and a separate provider protocol (item 9) at 5 × 2 = 10. [Capture failed](../evidence/2026-12-14-mac-mini/app-capture.txt) on the locked [Mac mini](../evidence/2026-12-14-mac-mini/README.md). The unlocked [MacBook Pro demo](../evidence/2026-12-14-macbook-pro/README.md) exercised only `list_apps`. [Settings.permits and Policy.reason](../../Sources/TandemCore/Contracts.swift) govern individual actions. [Action.reviewText](../../Sources/TandemCore/ActionReview.swift) shows arguments for [HumanClickButton](../../Sources/TandemApp/Panel.swift) or [CLI.approve](../../Sources/TandemCLI/CLI.swift).
 
-**Inference** — The owner chose live vision first despite takeover’s higher score. Rank 1 narrows item 9 to a read-only, single-window prototype with no microphone, off by default. Impact 4 reflects the value of seeing changes AX misses, tempered by the need to approve each image. Feasibility 3 credits reuse of the [`image_url` transport in `ChatPlanner.observe`](../../Sources/TandemCore/ChatPlanner.swift). Window matching, unlocked capture and local VLM answers remain unverified. Rank 2 retains the gap analysis’s 5 × 4 because it can protect any interactive run and can extend existing [Escape monitors and cancellation](../../Sources/TandemApp/AppModel.swift). **Yield, revalidation and Stop must land before any accelerated input.**
+**Decision** — Owner instruction (Steve Defendre, December 14, 2026): implement live vision first.
+
+**Inference** — Rank 1 narrows item 9 to a read-only, single-window prototype with no microphone, off by default. Impact 4 reflects the value of seeing changes AX misses, tempered by the need to approve each image. Feasibility 3 credits reuse of the [`image_url` transport in `ChatPlanner.observe`](../../Sources/TandemCore/ChatPlanner.swift). Window matching, unlocked capture and local VLM answers remain unverified. Rank 2 retains the gap analysis’s 5 × 4 because it can protect any interactive run and can extend existing [Escape monitors and cancellation](../../Sources/TandemApp/AppModel.swift). **Yield, revalidation and Stop must land before any accelerated input.**
 
 **Inference** — After the owner’s first item, order by impact × feasibility (1–5 each). Break ties by preventing unintended actions first, then by dependencies shared by later work. Require a fresh click or terminal `y` per gated action. Add default-off settings with backward-compatible decoding in `Contracts.swift` and toggles in [`App/SettingsView.swift`](../../Sources/TandemApp/SettingsView.swift). Paths below are relative to `Sources/TandemCore`, with `App/` and `CLI/` for sibling targets. `+` marks new files.
 
