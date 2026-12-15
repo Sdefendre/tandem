@@ -1,0 +1,112 @@
+import AppKit
+@preconcurrency import ScreenCaptureKit
+
+struct WindowTarget: Equatable {
+    let pid: pid_t
+    let bounds: CGRect
+    let title: String?
+
+    func uniqueMatch(in candidates: [WindowTarget]) throws -> Int {
+        let matches = candidates.indices.filter { i in
+            let candidate = candidates[i]
+            guard candidate.pid == pid, pid != ProcessInfo.processInfo.processIdentifier,
+                  abs(bounds.minX - candidate.bounds.minX) <= 1, abs(bounds.minY - candidate.bounds.minY) <= 1,
+                  abs(bounds.width - candidate.bounds.width) <= 1, abs(bounds.height - candidate.bounds.height) <= 1
+            else { return false }
+            guard let title, !title.isEmpty, let other = candidate.title, !other.isEmpty else { return true }
+            return title == other
+        }
+        guard matches.count == 1 else { throw AgentError.windowChanged }
+        return matches[0]
+    }
+}
+
+@MainActor
+final class LiveObservation {
+    private let executor: MacExecutor
+    private let options: LiveVisionOptions
+    private var session: (target: WindowTarget, stream: SCStream, output: FrameOutput)?
+    private var lastTaken: UInt64 = 0
+    var onFailure: @Sendable () -> Void = {}
+
+    init(executor: MacExecutor, options: LiveVisionOptions) {
+        self.executor = executor
+        self.options = options
+    }
+
+    func start() async throws {
+        try Task.checkCancellation()
+        guard CGPreflightScreenCaptureAccess() else { throw AgentError.recordingDenied }
+        guard let target = executor.inspectedWindow else { throw AgentError.windowChanged }
+        if session != nil {
+            try validate()
+            return
+        }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            let windows = content.windows.filter {
+                $0.owningApplication?.processID == target.pid && $0.owningApplication?.bundleIdentifier != "com.sdefendre.Tandem"
+            }
+            let index = try target.uniqueMatch(in: windows.map {
+                WindowTarget(pid: target.pid, bounds: $0.frame, title: $0.title)
+            })
+            let filter = SCContentFilter(desktopIndependentWindow: windows[index])
+            let scale = CGFloat(filter.pointPixelScale)
+            let size = FrameSize(source: CGSize(width: target.bounds.width * scale, height: target.bounds.height * scale),
+                                 maxEdge: options.maxEdge)
+            let config = SCStreamConfiguration()
+            config.width = size.width
+            config.height = size.height
+            config.scalesToFit = true
+            config.preservesAspectRatio = true
+            config.ignoreShadowsSingleWindow = true
+            config.minimumFrameInterval = CMTime(value: 1, timescale: Int32(options.fps))
+            config.showsCursor = false
+            config.queueDepth = 3
+            config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            let output = FrameOutput(options: options, onFailure: onFailure)
+            let stream = SCStream(filter: filter, configuration: config, delegate: output)
+            try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
+            session = (target, stream, output)
+            try validate()
+            try await stream.startCapture()
+            try validate()
+        } catch {
+            await stop()
+            try Task.checkCancellation()
+            throw (error as? AgentError) ?? .captureFailed
+        }
+    }
+
+    func validate() throws {
+        try Task.checkCancellation()
+        guard let session else { throw AgentError.windowChanged }
+        guard CGPreflightScreenCaptureAccess() else { throw AgentError.recordingDenied }
+        guard session.target == executor.inspectedWindow else { throw AgentError.windowChanged }
+        _ = try session.output.latest()
+    }
+
+    func take(refresh: Bool) async throws -> LiveFrame? {
+        try validate()
+        guard let output = session?.output else { throw AgentError.windowChanged }
+        if refresh {
+            lastTaken = mach_absolute_time()
+            output.refresh(after: lastTaken)
+        } else if lastTaken != 0, try output.latest() == lastTaken {
+            return nil
+        }
+        let frame = try await output.next(after: lastTaken)
+        try validate()
+        lastTaken = frame.capturedAt
+        return frame
+    }
+
+    func stop() async {
+        guard let session else { return }
+        self.session = nil
+        lastTaken = 0
+        session.output.finish()
+        try? await session.stream.stopCapture()
+        try? session.stream.removeStreamOutput(session.output, type: .screen)
+    }
+}

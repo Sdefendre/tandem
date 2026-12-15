@@ -4,6 +4,11 @@ struct FrameSize: Equatable, Sendable {
     let width: Int
     let height: Int
 
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+
     init(source: CGSize, maxEdge: Int) {
         let scale = min(1, CGFloat(maxEdge) / max(source.width, source.height))
         // Both dimensions must be even for the stream's 4:2:0 chroma plane.

@@ -11,6 +11,16 @@ final class MacExecutor: Executor {
     private var inspected: pid_t?
     private var front: NSRunningApplication? { workspace.frontmostApplication }
 
+    var inspectedWindow: WindowTarget? {
+        guard AXIsProcessTrusted(), let pid = owner, inspected == pid, front?.processIdentifier == pid,
+              let window else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        guard let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute),
+              CFEqual(window, current), let bounds = AXReader.bounds(window) else { return nil }
+        return WindowTarget(pid: pid, bounds: bounds, title: AXReader.read(window, kAXTitleAttribute) as? String)
+    }
+
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
 
     func context(for action: Action) -> String {
