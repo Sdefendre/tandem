@@ -156,7 +156,7 @@ public enum Agent {
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, onEvent: onEvent)
             let executor = MacExecutor()
             executor.highlight = highlight
             return await AgentLoop.run(planner: planner, executor: executor, settings: settings,

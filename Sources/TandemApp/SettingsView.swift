@@ -83,6 +83,7 @@ struct SettingsView: View {
                     }
                 }
                 Section("Agent") {
+                    Toggle("Stream model responses", isOn: $form.draft.streaming)
                     Toggle("Allow screenshots for vision models with approval", isOn: $form.draft.vision)
                     Stepper("Max steps \(form.draft.maxSteps)", value: $form.draft.maxSteps, in: 1...100)
                     Stepper("Run timeout \(form.draft.timeoutSeconds) s",

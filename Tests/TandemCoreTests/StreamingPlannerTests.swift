@@ -37,12 +37,14 @@ private let json = #"{"choices":[{"finish_reason":"tool_calls","message":{"role"
 
 @Suite(.serialized) @MainActor
 struct StreamingPlannerTests {
-    private func planner(_ settings: Settings = Settings(), respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
+    private func planner(_ settings: Settings = Settings(), onEvent: @escaping Trail = { _ in },
+                         respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Stub.self]
         config.timeoutIntervalForRequest = 3
         Stub.respond = respond
-        return try ChatPlanner(goal: "test", settings: settings, apiKey: "", session: URLSession(configuration: config))
+        return try ChatPlanner(goal: "test", settings: settings, apiKey: "", session: URLSession(configuration: config),
+                               onEvent: onEvent)
     }
 
     @Test func dispatchesBeforeDoneOrEndOfConnection() async throws {
@@ -55,6 +57,31 @@ struct StreamingPlannerTests {
             // Deliberately leave the connection open.
         }
         #expect(try await planner.next() == .listApps)
+    }
+
+    @Test func reportsTextIncrementallyAfterAnObservation() async throws {
+        var connection: Stub?
+        var fragments = [String]()
+        let planner = try planner(onEvent: { event in
+            guard case .assistantText(let fragment) = event else { return }
+            fragments.append(fragment)
+            if fragments.count == 1 {
+                connection?.send(#"data: {"choices":[{"delta":{"content":"running."},"finish_reason":"stop"}]}"# + "\n\n")
+            }
+        }) { stub in
+            stub.start()
+            if connection == nil {
+                stub.send(list + finish)
+            } else {
+                stub.send(#"data: {"choices":[{"delta":{"content":"Safari is "}}]}"# + "\n\n")
+            }
+            connection = stub
+        }
+        let fixture = Fixture([])
+        #expect(await fixture.run(planner: planner))
+        #expect(fragments == ["Safari is ", "running."])
+        #expect(fixture.calls == [.listApps, .done("Safari is running.")])
+        #expect(fixture.actions == [.listApps])
     }
 
     @Test func everyIndexGoesThroughApproval() async throws {

@@ -18,6 +18,7 @@ final class ChatPlanner: Planner {
     private var messages: [[String: Any]]
     private var callID = ""
     private let session: URLSession
+    private let onEvent: Trail
     private var streaming: Bool
     private var response: Response?
 
@@ -41,7 +42,8 @@ final class ChatPlanner: Planner {
     }
 
     init(goal: String, settings: Settings, apiKey: String,
-         session: URLSession = URLSession(configuration: .ephemeral)) throws {
+         session: URLSession = URLSession(configuration: .ephemeral), onEvent: @escaping Trail = { _ in }) throws {
+        self.onEvent = onEvent
         self.session = session
         self.streaming = settings.streaming
         self.settings = settings
@@ -133,7 +135,10 @@ final class ChatPlanner: Planner {
                 guard let line = try await cursor.nextLine(),
                       apiKey.isEmpty || !line.contains(apiKey) else { throw AgentError.invalidResponse }
                 try Task.checkCancellation()
-                _ = try cursor.stream.consume(line)
+                if let text = try cursor.stream.consume(line), !text.isEmpty {
+                    guard apiKey.isEmpty || !cursor.stream.text.contains(apiKey) else { throw AgentError.invalidResponse }
+                    onEvent(.assistantText(text))
+                }
             }
             try Task.checkCancellation()
             if cursor.stream.completed.isEmpty { return try report(cursor.stream.text) }

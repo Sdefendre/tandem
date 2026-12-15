@@ -6,7 +6,7 @@ import TandemCore
 struct CLI {
     static let usage = """
     tandem --permissions
-    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision]
+    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision] [--no-stream]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
     JSONL on stdout. Use a terminal for interactive review. No blanket approval.
     """
@@ -25,6 +25,7 @@ struct CLI {
 
     @MainActor static func record(_ event: AgentEvent) {
         switch event {
+        case .assistantText: break // Keep model output out of JSONL.
         case .call(let action):
             var fields = ["event": "call", "tool": action.name]
             if case .openFolder(let folder) = action,
@@ -89,6 +90,7 @@ struct CLI {
         var key = ""
         while let option = args.first, option.hasPrefix("--") {
             args = args.dropFirst()
+            if option == "--no-stream" { config.streaming = false; continue }
             if option == "--vision" { config.vision = true; continue }
             guard let value = args.popFirst() else { say(usage); exit(2) }
             switch option {
