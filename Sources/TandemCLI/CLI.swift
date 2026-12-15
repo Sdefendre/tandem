@@ -6,8 +6,10 @@ import TandemCore
 struct CLI {
     static let usage = """
     tandem --permissions
-    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision]
+    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision | --live-vision]
+           [--live-fps 2] [--live-max-edge 768] [--live-threshold 8] [--live-quality 0.75]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
+    Live vision is read-only and loopback-only. Inspect one window and review each image.
     JSONL on stdout. Use a terminal for interactive review. No blanket approval.
     """
 
@@ -87,13 +89,24 @@ struct CLI {
         if args.first == "--help" { print(usage); return }
         var config = Settings()
         var key = ""
+        var hasLiveOptions = false
         while let option = args.first, option.hasPrefix("--") {
             args = args.dropFirst()
             if option == "--vision" { config.vision = true; continue }
+            if option == "--live-vision" {
+                config.vision = true
+                config.liveVision = true
+                continue
+            }
+            if option.hasPrefix("--live-") { hasLiveOptions = true }
             guard let value = args.popFirst() else { say(usage); exit(2) }
             switch option {
             case "--base-url": config.baseURL = value
             case "--model": config.model = value
+            case "--live-fps": config.liveOptions.fps = Int(value) ?? 0
+            case "--live-max-edge": config.liveOptions.maxEdge = Int(value) ?? 0
+            case "--live-threshold": config.liveOptions.threshold = Int(value) ?? 0
+            case "--live-quality": config.liveOptions.jpegQuality = Double(value) ?? -1
             case "--instructions": config.instructions = value
             case "--tools": config.allowedTools = Set(value.split(separator: ",").map(String.init))
             case "--key-env":
@@ -105,6 +118,7 @@ struct CLI {
             }
         }
         guard args.count == 1, let goal = args.first, !goal.isEmpty,
+              (!hasLiveOptions || config.liveVision), config.liveOptions.isValid,
               (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
         else { say(usage); exit(2) }
         let work = Task {
