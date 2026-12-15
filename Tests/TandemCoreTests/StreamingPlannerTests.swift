@@ -341,6 +341,42 @@ struct StreamingPlannerTests {
         }
     }
 
+    @Test func unrelatedBadRequestsDoNotDisableStreaming() async throws {
+        for (first, message, retry) in [
+            (true, "context length exceeded", false),
+            (false, "upstream context length exceeded", false),
+            (false, "", false),
+            (false, "Streaming is unsupported", true)
+        ] {
+            var modes = [Bool]()
+            let planner = try planner { stub in
+                let streaming = stub.body["stream"] as? Bool == true
+                modes.append(streaming)
+                if !first && modes.count == 1 {
+                    stub.start()
+                    stub.send(list + finish)
+                } else if streaming {
+                    stub.start(400, type: "application/json")
+                    stub.send(message)
+                } else {
+                    stub.start(type: "application/json")
+                    stub.send(json)
+                }
+                stub.end()
+            }
+            if !first {
+                #expect(try await planner.next() == .listApps)
+                planner.observe(ActionResult("ok"))
+            }
+            if retry {
+                #expect(try await planner.next() == .listApps)
+            } else {
+                await #expect(throws: AgentError.http(400)) { try await planner.next() }
+            }
+            #expect(modes == (first ? [] : [true]) + (retry ? [true, false] : [true]))
+        }
+    }
+
     @Test func fallsBackOnceAndRemembersForSubsequentRequests() async throws {
         for reject in [true, false] {
             var requests = 0

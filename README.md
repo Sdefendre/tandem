@@ -73,7 +73,7 @@ Use the onboarding window to check and request access, or go to **System Setting
 
 For a hosted provider, pass the name of an already-set variable with `--key-env`, for example `--key-env OPENAI_API_KEY`. Set the provider using `--base-url` and `--model`. Never put a key in the goal, base URL, instructions or command arguments.
 
-Tandem requests streaming by default. Disable **Stream model responses** in Settings or pass `--no-stream` in the CLI to wait for complete JSON responses. If a provider rejects streaming, Tandem retries once without the streaming parameter. If it returns ordinary JSON, Tandem uses that response directly. Both cases switch the rest of the run to buffered requests. A broken stream stops the run without a retry.
+Tandem requests streaming by default. Disable **Stream model responses** in Settings or pass `--no-stream` in the CLI to wait for complete JSON responses. Tandem retries without streaming if the provider initially rejects the request format or explicitly reports a streaming error. Unrelated errors such as context limits stop the run. If it returns ordinary JSON, Tandem uses that response directly. Both cases switch the rest of the run to buffered requests. A broken stream stops the run without a retry.
 
 Standard output is a JSON Lines trail without free-form arguments, raw UI text, model responses or images. It can include standard folder names and known foreground app IDs. A terminal shows the final report on standard error. An interrupted result means execution started and its effect may be unknown. Check the target before retrying.
 

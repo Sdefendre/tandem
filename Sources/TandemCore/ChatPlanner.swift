@@ -130,11 +130,9 @@ final class ChatPlanner: Planner {
             throw AgentError.invalidResponse
         }
         guard (200...299).contains(http.statusCode) else {
-            bytes.task.cancel()
-            // Only retry a rejection before reading any events.
-            guard [400, 406, 415, 422, 501].contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
-            streaming = false
+            guard try await rejectsStreaming(http.statusCode, bytes: bytes) else { throw AgentError.http(http.statusCode) }
             try Task.checkCancellation()
+            streaming = false
             return try await send(makeRequest())
         }
         guard response.mimeType == "text/event-stream" else {
@@ -178,6 +176,20 @@ final class ChatPlanner: Planner {
         callID = call.id
         messages.append(["role": "assistant", "tool_calls": [call.message]])
         return action
+    }
+
+    private func rejectsStreaming(_ status: Int, bytes: URLSession.AsyncBytes) async throws -> Bool {
+        defer { bytes.task.cancel() }
+        guard [400, 406, 415, 422, 501].contains(status) else { return false }
+        if callID.isEmpty && [406, 415, 501].contains(status) { return true }
+
+        // An empty rejection may be the initial capability probe. Later failures
+        // need explicit evidence, and "upstream" alone is unrelated.
+        var body = Data()
+        for try await byte in bytes.prefix(8192) { body.append(byte) }
+        let message = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if message.isEmpty { return callID.isEmpty }
+        return message.lowercased().split(whereSeparator: { !$0.isLetter }).contains { $0 == "stream" || $0 == "streaming" }
     }
 
     private func report(_ text: String) throws -> Action {
