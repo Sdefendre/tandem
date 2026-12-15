@@ -20,7 +20,7 @@ final class SettingsForm {
     var canSave: Bool { endpoint != nil && !draft.model.trimmingCharacters(in: .whitespaces).isEmpty }
 
     func refreshKeyState() {
-        keyStored = endpoint.flatMap { try? KeychainStore.read(account: $0) }?.isEmpty == false
+        keyStored = endpoint.flatMap { try? KeychainStore.contains(account: $0) } ?? false
     }
 
     func save() {

@@ -18,6 +18,20 @@ public enum KeychainError: LocalizedError, Sendable, Equatable {
 public enum KeychainStore {
     private static let service = "com.sdefendre.Tandem"
 
+    /// The settings editor needs only the item's existence, never its data.
+    public static func contains(account: String) throws -> Bool {
+        var query = baseQuery(account: account)
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        query[kSecReturnAttributes as String] = true
+        var attributes: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &attributes)
+        switch status {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
+        default: throw KeychainError.osStatus(status)
+        }
+    }
+
     public static func read(account: String) throws -> String? {
         var query = baseQuery(account: account)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -60,7 +74,6 @@ public enum KeychainStore {
 
         var add = query
         add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let addStatus = SecItemAdd(add as CFDictionary, nil)
         if addStatus == errSecDuplicateItem {
             let retryStatus = SecItemUpdate(query as CFDictionary, update as CFDictionary)
