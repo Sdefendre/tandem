@@ -122,7 +122,6 @@ final class ChatPlanner: Planner {
         let start = ContinuousClock.now
         let action = try await send(request)
         try Task.checkCancellation()
-        guard settings.permits(action.name) else { throw AgentError.invalidCall }
         if first { onEvent(.firstToolDispatch(start.duration(to: .now), streaming: streaming)) }
         return action
     }
@@ -187,10 +186,7 @@ final class ChatPlanner: Planner {
         guard let call = stream.completed else { return try report(stream.text) }
         guard apiKey.isEmpty || ![call.id, call.name, call.arguments].contains(where: { $0.contains(apiKey) })
         else { throw AgentError.invalidResponse }
-        let action = try call.decode()
-        callID = call.id
-        messages.append(["role": "assistant", "tool_calls": [call.message]])
-        return action
+        return try record(call.decode(), id: call.id, call: call.message)
     }
 
     private func rejectsStreaming(_ status: Int, bytes: URLSession.AsyncBytes) async throws -> Bool {
@@ -237,9 +233,13 @@ final class ChatPlanner: Planner {
               let function = calls[0]["function"] as? [String: Any],
               let name = function["name"] as? String, let arguments = function["arguments"] as? String
         else { throw AgentError.invalidResponse }
-        let action = try Tool.decode(name: name, arguments: arguments)
+        return try record(Tool.decode(name: name, arguments: arguments), id: id, call: calls[0])
+    }
+
+    private func record(_ action: Action, id: String, call: [String: Any]) throws -> Action {
+        guard settings.permits(action.name) else { throw AgentError.invalidCall }
         callID = id
-        messages.append(["role": "assistant", "tool_calls": calls])
+        messages.append(["role": "assistant", "tool_calls": [call]])
         return action
     }
 

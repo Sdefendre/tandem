@@ -284,7 +284,7 @@ struct StreamingPlannerTests {
         #expect(fixture.actions.isEmpty)
     }
 
-    @Test func disallowedToolsHaveNoDispatchTiming() async throws {
+    @Test func disallowedToolsLeaveHistoryAndTimingUntouched() async throws {
         for streaming in [true, false] {
             let fixture = Fixture([])
             fixture.settings.streaming = streaming
@@ -292,12 +292,16 @@ struct StreamingPlannerTests {
             let planner = try planner(fixture.settings, onEvent: { event in
                 if case .firstToolDispatch = event { Issue.record("Disallowed tool counted as dispatched") }
             }) { stub in
+                let body = stub.body
+                #expect(body["tool_choice"] as? String == "required")
+                #expect((body["messages"] as? [[String: Any]])?.count == 2)
                 stub.start(type: streaming ? "text/event-stream" : "application/json")
                 stub.send(streaming ? list + finish : json)
                 stub.end()
             }
             #expect(await fixture.run(planner: planner) == false)
             #expect(fixture.reason == AgentError.invalidCall.localizedDescription)
+            await #expect(throws: AgentError.invalidCall) { try await planner.next() }
             #expect(fixture.actions.isEmpty)
         }
     }
@@ -323,6 +327,20 @@ struct StreamingPlannerTests {
         #expect(!success && fixture.reason == "Approval declined.")
         #expect(elapsed > .zero && elapsed <= beforeApproval)
         #expect(start.duration(to: .now) - elapsed >= .milliseconds(100))
+    }
+
+    @Test func allSettingsRoundTrip() throws {
+        var settings = Settings()
+        settings.baseURL = "https://example.org/v1"
+        settings.model = "other-model"
+        settings.instructions = "Check app status."
+        settings.maxSteps = 5
+        settings.timeoutSeconds = 75
+        settings.vision = true
+        settings.streaming = false
+        settings.allowedTools = ["list_apps", "screenshot"]
+        let data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(Settings.self, from: data) == settings)
     }
 
     @Test func streamingDefaultsOnForExistingPreferencesAndCanBeDisabled() async throws {
