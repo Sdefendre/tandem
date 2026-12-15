@@ -16,7 +16,7 @@ final class SettingsForm {
         draft = model.settings
     }
 
-    var endpoint: String? { validatedBaseURL(draft.baseURL) }
+    var endpoint: String? { ProviderEndpoint(draft.baseURL)?.account }
     var canSave: Bool { endpoint != nil && !draft.model.trimmingCharacters(in: .whitespaces).isEmpty }
 
     func refreshKeyState() {
@@ -133,14 +133,4 @@ struct SettingsView: View {
         }
         .onDisappear { model.cancelHotKeyRecording() }
     }
-}
-
-/// Normalized base URL (trimmed, no trailing slash), or nil when it is unsafe to send a key to.
-func validatedBaseURL(_ raw: String) -> String? {
-    var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    while text.hasSuffix("/") { text.removeLast() }
-    guard let parts = URLComponents(string: text), let scheme = parts.scheme?.lowercased(),
-          parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
-          parts.query == nil, parts.fragment == nil else { return nil }
-    return scheme == "https" || (scheme == "http" && isLoopback(text)) ? text : nil
 }

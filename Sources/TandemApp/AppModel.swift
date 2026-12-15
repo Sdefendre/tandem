@@ -136,15 +136,20 @@ final class AppModel {
         notice = nil
         stopListening()
         let settings = self.settings
+        guard let endpoint = ProviderEndpoint(settings.baseURL) else {
+            notice = "Check the provider URL in Settings."
+            showSettings()
+            return
+        }
         let apiKey: String
         do {
             // The key is looked up by the exact base URL, so a key is never sent to another endpoint.
-            apiKey = try KeychainStore.read(account: settings.baseURL) ?? ""
+            apiKey = try KeychainStore.read(account: endpoint.account) ?? ""
         } catch {
             notice = "Couldn't read the API key from the Keychain."
             return
         }
-        guard !apiKey.isEmpty || isLoopback(settings.baseURL) else {
+        guard !apiKey.isEmpty || endpoint.isLoopback else {
             notice = "No API key is saved for \(settings.baseURL). Add one in Settings."
             showSettings()
             return
@@ -381,10 +386,4 @@ final class AppModel {
             _ = HotKey.register(hotKey)
         }
     }
-}
-
-/// Plain-HTTP and keyless endpoints are only allowed on this machine.
-func isLoopback(_ baseURL: String) -> Bool {
-    guard let host = URLComponents(string: baseURL)?.host?.lowercased() else { return false }
-    return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
 }

@@ -58,9 +58,16 @@ struct CoreTests {
     }
 
     @Test func testEndpoints() throws {
-        #expect(try ChatPlanner.endpoint("http://localhost:11434/v1/").absoluteString == "http://localhost:11434/v1/chat/completions")
-        for url in ["http://example.org", "https://user@example.org", "file:///tmp", "https://example.org/?q=x"] {
-            #expect(throws: (any Error).self) { try ChatPlanner.endpoint(url) }
+        #expect(ProviderEndpoint("http://localhost:11434/v1/")?.completions.absoluteString == "http://localhost:11434/v1/chat/completions")
+        let provider = try #require(ProviderEndpoint(" HTTPS://example.org/CaseSensitive/// "))
+        #expect(provider.account == "https://example.org/CaseSensitive")
+        #expect(provider.completions.absoluteString == provider.account + "/chat/completions")
+        #expect(!provider.isLoopback)
+        let local = try #require(ProviderEndpoint("HTTP://[::1]:1234/v1/"))
+        #expect(local.isLoopback)
+        #expect(local.account == "http://[::1]:1234/v1")
+        for url in ["http://example.org", "http://[::2]/", "https://", "http://localhost.example.org", "https://user@example.org", "file:///tmp", "https://example.org/?q=x"] {
+            #expect(ProviderEndpoint(url) == nil)
         }
     }
 

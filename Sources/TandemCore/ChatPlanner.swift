@@ -19,17 +19,10 @@ final class ChatPlanner: Planner {
     private var callID = ""
     private let session = URLSession(configuration: .ephemeral)
 
-    nonisolated static func endpoint(_ base: String) throws -> URL {
-        guard let url = URL(string: base), let host = url.host?.lowercased(), !host.isEmpty,
-              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
-              url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "localhost", "[::1]"].contains(host))
-        else { throw AgentError.invalidEndpoint }
-        return url.appending(path: "chat/completions")
-    }
-
     init(goal: String, settings: Settings, apiKey: String) throws {
         self.settings = settings
-        self.endpoint = try Self.endpoint(settings.baseURL)
+        guard let provider = ProviderEndpoint(settings.baseURL) else { throw AgentError.invalidEndpoint }
+        self.endpoint = provider.completions
         self.apiKey = apiKey
         let rules = """
         You operate a Mac. Call exactly ONE tool per turn. Finish by calling done with a concise, honest report.
