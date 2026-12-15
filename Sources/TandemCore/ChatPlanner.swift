@@ -177,7 +177,7 @@ final class ChatPlanner: Planner {
     }
 
     func consume(_ data: Data) throws -> Action {
-        guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil,
+        guard !data.hasTrailingJSONComma, apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]], choices.count == 1,
               let message = choices[0]["message"] as? [String: Any],

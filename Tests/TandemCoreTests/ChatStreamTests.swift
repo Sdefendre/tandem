@@ -47,6 +47,11 @@ struct ChatStreamTests {
         }
     }
 
+    @Test func punctuationInsideArgumentsIsLiteral() throws {
+        let args = #"{"text":"an escaped quote \",} and ,]"}"#
+        #expect(try Tool.decode(name: "type_text", arguments: args) == .typeText("an escaped quote \",} and ,]"))
+    }
+
     @Test func sealedCallsStillRequireValidArguments() {
         for args in [#"{"text":"abc""#, #"{"text":"abc",}"#, #"{"text":42}"#] {
             let call = ChatStream.Call(id: "a", name: "type_text", arguments: args)

@@ -109,7 +109,8 @@ struct StreamingPlannerTests {
         for stream in [
             list, list + "data: [DONE]\n\n", list + "data: broken\n\n" + finish,
             list.replacingOccurrences(of: "{}", with: "{") + finish,
-            list + finish.replacingOccurrences(of: "tool_calls", with: "length")
+            list + finish.replacingOccurrences(of: "tool_calls", with: "length"),
+            list + finish.replacingOccurrences(of: "}]", with: "},]")
         ] {
             var requests = 0
             let planner = try planner { stub in
@@ -129,18 +130,34 @@ struct StreamingPlannerTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func stopCancelsTheOpenRequest() async throws {
-        let (started, start) = AsyncStream<AsyncStream<Void>>.makeStream()
+    @Test func abortAfterIndexChangeDoesNotDispatchThePendingCall() async throws {
         let planner = try planner { stub in
             stub.start()
-            stub.send(list)
-            start.yield(stub.stopped.stream)
-            start.finish()
+            stub.send(list + second)
+            stub.end()
+        }
+        let fixture = Fixture([])
+        #expect(await fixture.run(planner: planner) == false)
+        #expect(fixture.calls == [.listApps])
+        #expect(fixture.actions == [.listApps])
+        #expect(fixture.reason == AgentError.invalidResponse.localizedDescription)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopCancelsTheOpenRequest() async throws {
+        let (ready, signal) = AsyncStream<Void>.makeStream()
+        var connection: Stub?
+        let planner = try planner(onEvent: { event in
+            if case .assistantText = event { signal.finish() }
+        }) { stub in
+            connection = stub
+            stub.start()
+            stub.send(list + #"data: {"choices":[{"delta":{"content":"still streaming"}}]}"# + "\n\n")
         }
         let fixture = Fixture([])
         let task = Task { await fixture.run(planner: planner) }
-        var requests = started.makeAsyncIterator()
-        let stopped = try #require(await requests.next())
+        // The call has valid JSON but the planner has not seen a boundary.
+        for await _ in ready {}
+        let stopped = try #require(connection?.stopped.stream)
         task.cancel()
         #expect(await task.value == false)
         for await _ in stopped {}

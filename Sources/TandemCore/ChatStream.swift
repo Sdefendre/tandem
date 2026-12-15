@@ -54,9 +54,10 @@ struct ChatStream {
     mutating func consume(_ line: String) throws -> String? {
         if line.isEmpty || line.hasPrefix(":") { return nil }
         guard line.hasPrefix("data:") else { throw AgentError.invalidResponse }
-        let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-        if data == "[DONE]", finished { return nil }
-        guard !finished, let chunk = try? JSONDecoder().decode(Chunk.self, from: Data(data.utf8)),
+        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]", finished { return nil }
+        let data = Data(payload.utf8)
+        guard !finished, !data.hasTrailingJSONComma, let chunk = try? JSONDecoder().decode(Chunk.self, from: data),
               chunk.choices.count == 1, let choice = chunk.choices.first,
               choice.index ?? 0 == 0, choice.delta?.role ?? "assistant" == "assistant",
               choice.delta != nil || choice.finish_reason != nil else { throw AgentError.invalidResponse }
