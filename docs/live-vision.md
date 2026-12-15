@@ -20,7 +20,7 @@ For a smaller model, use [ggml-org/Qwen3-VL-2B-Instruct-GGUF](https://huggingfac
 
 1. Unlock the Mac. In a second terminal, run `swift build` from the repository root.
 2. Run `.build/debug/tandem --permissions`. Check that `AXIsProcessTrusted` and `CGPreflightScreenCaptureAccess` are both true. If needed, grant the terminal Accessibility and Screen Recording access in **System Settings → Privacy & Security**. Relaunch the terminal and check again.
-3. Open a test window with a visible button. Keep its position, size, and title stable. After starting either command below, bring that window to the front within three seconds.
+3. Open a test window with a visible button. Keep its position and size stable. After starting either command below, bring that window to the front within three seconds.
 4. Review the app and process in each prompt. Type a fresh `y` and press Return to approve. If you switch to Terminal to answer, Tandem tries to reactivate the reviewed app. Decline or press Control-C to stop.
 
 ## Benchmark the model
@@ -66,7 +66,7 @@ ScreenCaptureKit omits the cursor. Tandem compares a 64 × 64 luma grid in 8 × 
 
 ## Privacy and limits
 
-- Tandem matches the inspected window by process, bounds, and title when available. A missing or ambiguous match stops the run. There is no live display fallback. Standalone `--vision` retains its existing main-display screenshot behavior.
+- Tandem matches the inspected window by process and bounds. It uses titles only to break ties. A missing or ambiguous match stops the run. During capture, Tandem checks the focused Accessibility window, process, and bounds. There is no live display fallback. Standalone `--vision` retains its existing main-display screenshot behavior.
 - Review identifies the app, provider, dimensions, and JPEG byte count. The bytes stay fixed during approval. There is no image preview or Settings toggle in this version.
 - Only loopback endpoints are allowed. Tandem refuses redirects and attaches the approved JPEG to one request. It keeps live frames out of chat history, logs, and files. The server controls its own retention.
 - Stop, cancellation, and errors end capture and discard pending frames. Stopping cannot recall an image already sent.

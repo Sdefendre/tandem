@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreVideo
 import Foundation
 import ImageIO
@@ -5,6 +6,17 @@ import Testing
 @testable import TandemCore
 
 struct LiveCaptureTests {
+    @Test func titleChangesKeepTheSameAXWindowButReplacementStopsCapture() {
+        let bounds = CGRect(x: 0, y: 0, width: 480, height: 300)
+        let element = AXUIElementCreateApplication(12)
+        let original = WindowTarget(pid: 12, bounds: bounds, title: "Untitled", element: element)
+        var renamed = WindowTarget(pid: 12, bounds: bounds, title: "Renamed", element: element)
+        #expect(original.stillMatches(renamed))
+        renamed.element = AXUIElementCreateApplication(13)
+        #expect(!original.stillMatches(renamed))
+        #expect(!original.stillMatches(nil))
+    }
+
     @Test func requiresOneMatchingWindowAndExcludesSelf() throws {
         let bounds = CGRect(x: -1000, y: 55, width: 800, height: 500)
         let target = WindowTarget(pid: 12, bounds: bounds, title: "Document")
@@ -15,7 +27,9 @@ struct LiveCaptureTests {
         let own = WindowTarget(pid: ProcessInfo.processInfo.processIdentifier, bounds: bounds, title: nil)
         #expect(try target.uniqueMatch(in: [other, wrongTitle, moved, target]) == 3)
         #expect(try target.uniqueMatch(in: [untitled]) == 0)
-        #expect(throws: AgentError.windowChanged) { try target.uniqueMatch(in: [wrongTitle, moved, other]) }
+        #expect(try target.uniqueMatch(in: [wrongTitle, moved, other]) == 0)
+        #expect(throws: AgentError.windowChanged) { try target.uniqueMatch(in: [moved, other]) }
+        #expect(throws: AgentError.windowChanged) { try target.uniqueMatch(in: [target, target]) }
         #expect(throws: AgentError.windowChanged) { try target.uniqueMatch(in: [target, untitled]) }
         #expect(throws: AgentError.windowChanged) { try own.uniqueMatch(in: [own]) }
     }

@@ -41,7 +41,7 @@ public enum VisionBenchmark {
             var samples = [[String: Double]]()
             for index in 1...frames {
                 // An idle window may never emit another complete frame. Sample a fresh stream each time.
-                guard executor.inspectedWindow == window else { throw AgentError.windowChanged }
+                guard window.stillMatches(executor.inspectedWindow) else { throw AgentError.windowChanged }
                 try await live.start()
                 let frame: LiveFrame
                 do {
@@ -56,7 +56,7 @@ public enum VisionBenchmark {
                 await live.stop()
                 try Task.checkCancellation()
                 guard CGPreflightScreenCaptureAccess() else { throw AgentError.recordingDenied }
-                guard executor.inspectedWindow == window else { throw AgentError.windowChanged }
+                guard window.stillMatches(executor.inspectedWindow) else { throw AgentError.windowChanged }
                 let body = request(model: settings.model, jpeg: frame.jpeg)
                 let start = DispatchTime.now().uptimeNanoseconds
                 let response = try await transport.send(body)

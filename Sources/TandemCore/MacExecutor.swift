@@ -18,7 +18,8 @@ final class MacExecutor: Executor {
         AXUIElementSetMessagingTimeout(app, 0.4)
         guard let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute),
               CFEqual(window, current), let bounds = AXReader.bounds(window) else { return nil }
-        return WindowTarget(pid: pid, bounds: bounds, title: AXReader.read(window, kAXTitleAttribute) as? String)
+        return WindowTarget(pid: pid, bounds: bounds, title: AXReader.read(window, kAXTitleAttribute) as? String,
+                            element: window)
     }
 
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }

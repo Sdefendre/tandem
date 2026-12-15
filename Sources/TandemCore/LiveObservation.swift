@@ -1,23 +1,32 @@
 import AppKit
 @preconcurrency import ScreenCaptureKit
 
-struct WindowTarget: Equatable {
+struct WindowTarget {
     let pid: pid_t
     let bounds: CGRect
     let title: String?
+    var element: AXUIElement?
+
+    func stillMatches(_ current: WindowTarget?) -> Bool {
+        guard let current, current.pid == pid, current.bounds == bounds,
+              let element, let focused = current.element else { return false }
+        return CFEqual(element, focused)
+    }
 
     func uniqueMatch(in candidates: [WindowTarget]) throws -> Int {
+        guard pid != ProcessInfo.processInfo.processIdentifier else { throw AgentError.windowChanged }
         let matches = candidates.indices.filter { i in
             let candidate = candidates[i]
-            guard candidate.pid == pid, pid != ProcessInfo.processInfo.processIdentifier,
-                  abs(bounds.minX - candidate.bounds.minX) <= 1, abs(bounds.minY - candidate.bounds.minY) <= 1,
-                  abs(bounds.width - candidate.bounds.width) <= 1, abs(bounds.height - candidate.bounds.height) <= 1
-            else { return false }
-            guard let title, !title.isEmpty, let other = candidate.title, !other.isEmpty else { return true }
-            return title == other
+            return candidate.pid == pid
+                && abs(bounds.minX - candidate.bounds.minX) <= 1 && abs(bounds.minY - candidate.bounds.minY) <= 1
+                && abs(bounds.width - candidate.bounds.width) <= 1 && abs(bounds.height - candidate.bounds.height) <= 1
         }
-        guard matches.count == 1 else { throw AgentError.windowChanged }
-        return matches[0]
+        if matches.count == 1 { return matches[0] }
+        guard let title, !title.isEmpty, matches.allSatisfy({ candidates[$0].title?.isEmpty == false })
+        else { throw AgentError.windowChanged }
+        let titled = matches.filter { candidates[$0].title == title }
+        guard titled.count == 1 else { throw AgentError.windowChanged }
+        return titled[0]
     }
 }
 
@@ -118,7 +127,7 @@ final class LiveObservation: LiveSource {
         try Task.checkCancellation()
         guard let session else { throw AgentError.windowChanged }
         guard CGPreflightScreenCaptureAccess() else { throw AgentError.recordingDenied }
-        guard session.target == executor.inspectedWindow else { throw AgentError.windowChanged }
+        guard session.target.stillMatches(executor.inspectedWindow) else { throw AgentError.windowChanged }
         _ = try session.output.latest()
     }
 
