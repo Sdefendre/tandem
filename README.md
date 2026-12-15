@@ -23,6 +23,8 @@ open dist/Tandem.app
 .build/debug/tandem --permissions
 ```
 
+[macOS CI](.github/workflows/ci.yml) builds the Swift package, runs its tests, and bundles the debug app on pull requests and pushes to `main`.
+
 On the development Mac mini, a standalone Command Line Tools installation initially failed to locate `TestingMacros`. The following invocation passed on that Mac. Plain `swift test` also passed on a subsequent build. Use this workaround if you see the same missing plugin error.
 
 ```sh
