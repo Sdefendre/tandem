@@ -169,7 +169,8 @@ public enum Agent {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
             let executor = MacExecutor()
             executor.highlight = highlight
-            return await AgentLoop.run(planner: planner, executor: executor, settings: settings,
+            let live = settings.liveVision ? LiveObservation(executor: executor, options: settings.liveOptions) : nil
+            return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
                                        onEvent: onEvent, confirm: confirm)
         } catch {
             onEvent(.stopped(((error as? AgentError) ?? .invalidEndpoint).localizedDescription))

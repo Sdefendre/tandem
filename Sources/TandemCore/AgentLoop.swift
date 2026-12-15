@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 enum AgentLoop {
     static func run(planner: Planner, executor: Executor, settings: Settings,
+                    live: LiveSource? = nil,
                     onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
@@ -12,9 +13,26 @@ enum AgentLoop {
                 if ContinuousClock.now >= deadline { throw CancellationError() }
             }
             do {
+                if settings.liveVision {
+                    _ = try settings.provider()
+                    guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
+                }
+                var refresh = false
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
-                    let action = try await planner.next()
+                    let action: Action
+                    if let live, live.active, let planner = planner as? LivePlanner {
+                        let frame = try await live.reviewedFrame(refresh: refresh, settings: settings, executor: executor,
+                                                                 onEvent: onEvent, confirm: confirm)
+                        try check()
+                        if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
+                        refresh = false
+                        try live.validate()
+                        action = try await planner.next(liveImage: frame?.jpeg)
+                        try live.validate()
+                    } else {
+                        action = try await planner.next()
+                    }
                     onEvent(.call(action))
                     try check()
                     if case .done(let message) = action {
@@ -23,6 +41,11 @@ enum AgentLoop {
                     }
                     guard settings.permits(action.name) else {
                         throw AgentError.invalidCall
+                    }
+                    if settings.liveVision, action == .screenshot {
+                        guard live?.active == true else { throw AgentError.windowChanged }
+                        refresh = true
+                        continue
                     }
                     let target = executor.context(for: action)
                     if let reason = Policy.reason(for: action, context: target) {
@@ -39,6 +62,7 @@ enum AgentLoop {
                         }
                     }
                     try check()
+                    if let live, live.active { try live.validate() }
                     let result: ActionResult
                     do {
                         result = try await executor.execute(action)
@@ -51,6 +75,10 @@ enum AgentLoop {
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok))
                     try check()
+                    if settings.liveVision, action == .getUITree, let live {
+                        guard !result.failed else { throw AgentError.windowChanged }
+                        try await live.start()
+                    }
                     planner.observe(result)
                 }
                 throw AgentError.stepLimit
@@ -63,15 +91,18 @@ enum AgentLoop {
                 return false
             }
         }
+        live?.onFailure = { work.cancel() }
         let timer = Task {
             try await Task.sleep(until: deadline, clock: .continuous)
             work.cancel()
         }
         defer { timer.cancel() }
-        return await withTaskCancellationHandler {
+        let result = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
             work.cancel()
         }
+        await live?.stop()
+        return result
     }
 }

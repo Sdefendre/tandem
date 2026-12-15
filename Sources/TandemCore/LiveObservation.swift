@@ -22,12 +22,48 @@ struct WindowTarget: Equatable {
 }
 
 @MainActor
-final class LiveObservation {
+protocol LiveSource: AnyObject {
+    var onFailure: @Sendable () -> Void { get set }
+    var active: Bool { get }
+    func start() async throws
+    func take(refresh: Bool) async throws -> LiveFrame?
+    func validate() throws
+    func stop() async
+}
+
+extension LiveSource {
+    func reviewedFrame(refresh: Bool, settings: Settings, executor: Executor,
+                       onEvent: Trail, confirm: Approval) async throws -> LiveFrame? {
+        let target = executor.context(for: .screenshot)
+        guard settings.liveVision, settings.permits("screenshot"),
+              let reason = Policy.reason(for: .screenshot, context: target) else { throw AgentError.invalidVision }
+        let provider = try settings.provider()
+        guard let frame = try await take(refresh: refresh) else {
+            if refresh { throw AgentError.frameTimeout }
+            return nil
+        }
+        try Task.checkCancellation()
+        let details = "Live window of \(target), \(frame.size.width) × \(frame.size.height), \(frame.jpeg.count) JPEG bytes."
+        let prompt = "\(reason)\n\(details)\nProvider \(provider.account)"
+        if !refresh { onEvent(.call(.screenshot)) }
+        onEvent(.confirmation(.screenshot, prompt))
+        guard await confirm(.screenshot, prompt) else { throw AgentError.declined }
+        try Task.checkCancellation()
+        guard target == executor.context(for: .screenshot) else { throw AgentError.windowChanged }
+        try validate()
+        onEvent(.result("screenshot", status: .ok))
+        return frame
+    }
+}
+
+@MainActor
+final class LiveObservation: LiveSource {
     private let executor: MacExecutor
     private let options: LiveVisionOptions
     private var session: (target: WindowTarget, stream: SCStream, output: FrameOutput)?
     private var lastTaken: UInt64 = 0
     var onFailure: @Sendable () -> Void = {}
+    var active: Bool { session != nil }
 
     init(executor: MacExecutor, options: LiveVisionOptions) {
         self.executor = executor
