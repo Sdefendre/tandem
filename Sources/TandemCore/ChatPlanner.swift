@@ -85,6 +85,7 @@ final class ChatPlanner: Planner {
         let start = ContinuousClock.now
         let action = try await send(request)
         try Task.checkCancellation()
+        guard settings.permits(action.name) else { throw AgentError.invalidCall }
         if first { onEvent(.firstToolDispatch(start.duration(to: .now), streaming: streaming)) }
         return action
     }

@@ -168,6 +168,74 @@ struct StreamingPlannerTests {
         #expect(fixture.actions.isEmpty)
     }
 
+    @Test(.timeLimit(.minutes(1))) func stopDuringApprovalCannotExecuteEvenIfConfirmReturnsTrue() async throws {
+        let (approving, entered) = AsyncStream<Void>.makeStream()
+        var connection: Stub?
+        let planner = try planner { stub in
+            connection = stub
+            stub.start()
+            stub.send(sensitive + finish) // Leave the server open without [DONE].
+        }
+        let fixture = Fixture([])
+        let task = Task {
+            await fixture.run(planner: planner) { _, _ in
+                entered.finish()
+                try? await Task.sleep(for: .seconds(5))
+                #expect(Task.isCancelled)
+                return true
+            }
+        }
+        for await _ in approving {}
+        let stopped = try #require(connection?.stopped.stream)
+        for await _ in stopped {} // The client must close the request even while approval waits.
+        task.cancel()
+        #expect(await task.value == false)
+        #expect(fixture.reason == "Cancelled.")
+        #expect(fixture.calls == [.typeText("test")])
+        #expect(fixture.actions.isEmpty)
+    }
+
+    @Test func disallowedToolsHaveNoDispatchTiming() async throws {
+        for streaming in [true, false] {
+            let fixture = Fixture([])
+            fixture.settings.streaming = streaming
+            fixture.settings.allowedTools = []
+            let planner = try planner(fixture.settings, onEvent: { event in
+                if case .firstToolDispatch = event { Issue.record("Disallowed tool counted as dispatched") }
+            }) { stub in
+                stub.start(type: streaming ? "text/event-stream" : "application/json")
+                stub.send(streaming ? list + finish : json)
+                stub.end()
+            }
+            #expect(await fixture.run(planner: planner) == false)
+            #expect(fixture.reason == AgentError.invalidCall.localizedDescription)
+            #expect(fixture.actions.isEmpty)
+        }
+    }
+
+    @Test func dispatchTimingExcludesApprovalWait() async throws {
+        var dispatch: Duration?
+        let planner = try planner(onEvent: { event in
+            if case .firstToolDispatch(let elapsed, _) = event { dispatch = elapsed }
+        }) { stub in
+            stub.start()
+            stub.send(sensitive + finish)
+        }
+        let fixture = Fixture([])
+        let start = ContinuousClock.now
+        var beforeApproval = Duration.zero
+        let success = await fixture.run(planner: planner) { _, _ in
+            beforeApproval = start.duration(to: .now)
+            #expect(dispatch != nil)
+            try? await Task.sleep(for: .milliseconds(100))
+            return false
+        }
+        let elapsed = try #require(dispatch)
+        #expect(!success && fixture.reason == "Approval declined.")
+        #expect(elapsed > .zero && elapsed <= beforeApproval)
+        #expect(start.duration(to: .now) - elapsed >= .milliseconds(100))
+    }
+
     @Test func streamingDefaultsOnForExistingPreferencesAndCanBeDisabled() async throws {
         var settings = Settings()
         settings.instructions = "custom"
