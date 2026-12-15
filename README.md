@@ -2,6 +2,13 @@
 
 Tandem is an open-source Mac app you can talk to or type into. A model picks actions and Tandem carries them out on your Mac. The top-center pill and short-lived element callouts take their visual cues from the Skydive concept video. The panel keeps a trail of actions, asks for approval before sensitive steps and has a Stop button.
 
+## A real local run
+
+![Tandem checking running applications with Qwen](docs/evidence/2026-12-14-mac-mini/during.png)
+![Tandem reporting that TextEdit and Safari were running](docs/evidence/2026-12-14-mac-mini/trail.png)
+
+These are AppKit exports of Tandem's own windows during a real run on a locked Mac. Desktop capture failed. See the [verification record](docs/evidence/2026-12-14-mac-mini/README.md) for the CLI action trails, failed focus checks, [permissions window](docs/evidence/2026-12-14-mac-mini/permissions.png) and cleanup.
+
 ## Run locally
 
 Use macOS 14 or newer with Swift 6 and Swift Testing. From the repository root, build the Swift package and the ad-hoc signed menu bar app.
@@ -22,7 +29,7 @@ swift test --disable-xctest -j 2 -Xswiftc -load-plugin-library -Xswiftc "$(xcode
 
 ### Local model
 
-The default model for this walkthrough is Qwen3 1.7B, served locally with `llama-server`. The app does not bundle the model or start the server. With llama.cpp installed, download [Qwen3-1.7B-Q4_K_M.gguf](https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/blob/main/Qwen3-1.7B-Q4_K_M.gguf) into `.build/` after building. Removing that directory also removes the model.
+The default model is Qwen3 1.7B, served locally with `llama-server`. The app does not bundle the model or start the server. With llama.cpp installed, download [Qwen3-1.7B-Q4_K_M.gguf](https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/blob/main/Qwen3-1.7B-Q4_K_M.gguf) into `.build/` after building. Removing that directory also removes the model.
 
 ```sh
 shasum -a 256 .build/Qwen3-1.7B-Q4_K_M.gguf
@@ -45,11 +52,66 @@ curl -fsS http://127.0.0.1:18642/health
 
 Press **Control–Option–Space** to show or hide the panel. Type a goal or choose the microphone, then submit it. Inspect actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel.
 
+## Permissions
+
+| Permission | What it enables |
+| --- | --- |
+| Accessibility | Inspect and operate controls, post keyboard and pointer events, observe global Escape presses |
+| Screen Recording | Capture an image of the main display when vision is enabled and you approve a screenshot |
+| Microphone and Speech Recognition | Transcribe dictation with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
+| Automation | macOS may prompt separately for AppleScript control of another app |
+
+Use the onboarding window to check and request access, or go to **System Settings → Privacy & Security**. Grant access only to the app or terminal you intend to use. The CLI and app can have different grants.
+
+## CLI and providers
+
+For a hosted provider, pass the name of an already-set variable with `--key-env`, for example `--key-env OPENAI_API_KEY`. Set the provider using `--base-url` and `--model`. Never put a key in the goal, base URL, instructions or command arguments. Standard output is a JSON Lines trail without free-form arguments, raw UI text, model responses or images. It can include standard folder names and known foreground app IDs. A terminal shows the final report on standard error. Interactive approvals require a terminal and an explicit `y`. Redirected input and `--yes-destructive` cannot approve actions. Press Control-C to cancel. `--tools` restricts the advertised and executable tools to a comma-separated list plus `done`. Add `--vision` only for a model with image input. Exit status zero means the model called `done` or returned a completed text report after a tool result. Either can describe a blocker. Check the actual outcome.
+
+### Endpoint examples
+
+Tandem appends `/chat/completions` to the base URL. Select a model that can request one action at a time. The server must accept tool choice and disabled parallel calls. These are configuration examples. Provider support depends on the model and server implementation.
+
+| Provider | Base URL | CLI key variable example |
+| --- | --- | --- |
+| [OpenAI](https://platform.openai.com/docs/api-reference/chat/create) | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| [xAI](https://docs.x.ai/docs/overview) | `https://api.x.ai/v1` | `XAI_API_KEY` |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
+| [OpenRouter](https://openrouter.ai/docs/quickstart) | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) | `http://localhost:11434/v1` | Usually omitted locally |
+| [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) | `http://localhost:1234/v1` | Omit if authentication is disabled |
+
+## Architecture
+
+```text
+SwiftUI menu / panel + Apple Speech     CLI + JSONL
+                   \                   /
+                    TandemCore agent loop
+                       ↕           ↓
+               Chat Completions   Policy → review if needed
+                                   ↓
+              NSWorkspace · Accessibility · CGEvent
+              ScreenCaptureKit · NSAppleScript helper
+```
+
+The planner requests one typed action at a time. After a tool observation, a plain final reply can only end the run. A pruned Accessibility tree gives controls short IDs. The executor invalidates references after changes and checks the target again before using it. Structured actions take priority. Coordinate clicks and screenshots are fallbacks. Direct tools can show a standard Finder folder, open a reviewed HTTPS address in Safari, or create a new temporary UTF-8 note and reveal it in Finder. General file edits require an approved script or interaction with an editor.
+
+## Safety
+
+- The app stores API keys in Keychain by base URL. Other settings use local preferences. The CLI reads a named variable only when requested. Use HTTPS except for a trusted loopback server.
+- The selected provider receives your goal, instructions and tool results. These can include app names, window text, document contents, script output and approved screenshots. Standard secure AX text fields are skipped, but other sensitive content may be visible. Close private windows first.
+- Every press, value replacement, coordinate click, script, URL visit and screenshot needs review. Most shortcuts and typing outside TextEdit also need approval. A few navigation shortcuts and ordinary TextEdit typing can run unattended. The policy is heuristic. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
+- AppleScript is powerful and runs with your user privileges. Review the whole script. The Stop button cancels the agent task and requests termination of an active helper. It cannot recall events, stop external processes already started or interrupt a synchronous macOS call mid-flight.
+- Runs default to 16 steps and 120 seconds, bounded at 100 steps and 1,800 seconds. The UI tree can miss custom controls. Shortcuts use US virtual key positions. Coordinate clicks and screenshots are limited to the main display. Focus can change between checking a target and posting an event.
+
 ## Current limits
 
 Real desktop demos need an unlocked Mac with the desktop visible. A person must grant Accessibility for control and Screen Recording for screenshots in System Settings. Microphone and Speech Recognition are separate grants. The app and terminal can have different permissions.
 
 The development Mac was locked during the initial checks. TextEdit and Safari launched, but Tandem could not verify foreground focus or operate their controls. Screen capture failed. The local model sometimes returned multiple tool calls together, which Tandem rejected. Check the outcome yourself before relying on a model summary.
+
+## Roadmap
+
+Webcam input, gesture or finger-snap triggers, composited visual effects, live screen video streaming and Windows support are outside v0.1. There is no always-listening wake word or automatic send trigger.
 
 ## Contributors welcome
 
