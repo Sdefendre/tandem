@@ -9,6 +9,8 @@ Tandem is an open-source Mac app you can talk to or type into. A model picks act
 
 These are AppKit exports of Tandem's own windows during a real run on a locked Mac. Desktop capture failed. See the [verification record](docs/evidence/2026-12-14-mac-mini/README.md) for the CLI action trails, failed focus checks, [permissions window](docs/evidence/2026-12-14-mac-mini/permissions.png) and cleanup.
 
+A second run, in the app on a MacBook Pro with the screen unlocked, has a [24 second recording and stills](docs/evidence/2026-12-14-macbook-pro/README.md). The app showed the typed task, the `list_apps` call and the finished report.
+
 ## Run locally
 
 Use macOS 14 or newer with Swift 6 and Swift Testing. From the repository root, build the Swift package and the ad-hoc signed menu bar app.
