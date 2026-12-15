@@ -21,7 +21,7 @@ final class ChatPlanner: Planner {
 
     init(goal: String, settings: Settings, apiKey: String) throws {
         self.settings = settings
-        guard let provider = ProviderEndpoint(settings.baseURL) else { throw AgentError.invalidEndpoint }
+        let provider = try settings.provider()
         self.endpoint = provider.completions
         self.apiKey = apiKey
         let rules = """

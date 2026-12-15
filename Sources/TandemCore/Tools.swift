@@ -2,9 +2,12 @@ import Foundation
 
 enum AgentError: Error, Equatable, LocalizedError {
     case invalidCall, invalidEndpoint, invalidResponse, http(Int), network, stepLimit
+    case remoteVision, invalidVision
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
+        case .remoteVision: "Live vision requires a loopback provider."
+        case .invalidVision: "Live vision requires vision, get_ui_tree, screenshot and valid capture settings."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
         case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."
         case .http(let status): "Provider returned HTTP \(status). Check the endpoint, model and API key."

@@ -162,7 +162,7 @@ public enum Agent {
             return await AgentLoop.run(planner: planner, executor: executor, settings: settings,
                                        onEvent: onEvent, confirm: confirm)
         } catch {
-            onEvent(.stopped(AgentError.invalidEndpoint.localizedDescription))
+            onEvent(.stopped(((error as? AgentError) ?? .invalidEndpoint).localizedDescription))
             return false
         }
     }
