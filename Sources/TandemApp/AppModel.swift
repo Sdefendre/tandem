@@ -230,7 +230,7 @@ final class AppModel {
             case .interrupted: append(.info, "\(name) interrupted", "Check the target before retrying. The action may have taken effect.")
             }
         case .finished(let summary):
-            if trail.last?.kind == .assistant { trail.removeLast() }
+            if trail.last?.kind == .assistant, trail.last?.detail == summary { trail.removeLast() }
             append(.finished, "Finished", summary)
         case .stopped(let reason): append(.stopped, "Stopped", reason)
         }

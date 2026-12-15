@@ -239,10 +239,12 @@ struct StreamingPlannerTests {
     @Test func streamingDefaultsOnForExistingPreferencesAndCanBeDisabled() async throws {
         var settings = Settings()
         settings.instructions = "custom"
-        let old = try JSONEncoder().encode(settings)
-        settings = try JSONDecoder().decode(Settings.self, from: old)
-        #expect(settings.streaming)
-        #expect(settings.instructions == "custom")
+        let old = Data(#"{"baseURL":"http://127.0.0.1:18642/v1","model":"Qwen3-1.7B-Q4_K_M","instructions":"custom","maxSteps":16,"timeoutSeconds":120,"vision":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(Settings.self, from: old)
+        settings.streaming = true
+        #expect(decoded == settings)
+        let interim = Data(old.dropLast()) + Data(#","stream":false}"#.utf8)
+        #expect(try !JSONDecoder().decode(Settings.self, from: interim).streaming)
         settings.streaming = false
         let saved = try JSONEncoder().encode(settings)
         #expect(try !JSONDecoder().decode(Settings.self, from: saved).streaming)
