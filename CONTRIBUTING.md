@@ -1,16 +1,30 @@
 # Contributing to Tandem
 
-Use macOS 14 or newer and a Swift 6 toolchain with Swift Testing. Start with
-`swift build` and `swift test`, then run `scripts/bundle-app.sh debug`
-for changes that affect AppKit, permissions or packaging.
+Tandem is a Swift 6 menu bar app and CLI. Speak or type a task and follow each step as the agent drives your Mac. The pill at the top of the screen and element callouts are inspired by the Skydive concept video.
 
-Keep macOS behavior in TandemCore. Each new tool needs a schema, strict
-decoder, policy decision, executor, trail entry and tests. Test approval
-denial, cancellation and stale UI targets before exercising a real app.
-Use a disposable document or an isolated user account. Never automate a
-consent prompt.
+Start with the [local build and Qwen setup](README.md#run-locally). It includes the tested llama-server command, exact model file, an optional OpenAI-compatible provider path and a workaround for missing Swift Testing macros.
 
-For a pull request, include the macOS and Swift versions, tests run, and
-exactly what was verified with a real model. State which permissions were
-missing. Review every screenshot and log for personal information before
-sharing. Never include keys, private conversations or raw API payloads.
+## Where to start
+
+| Area | Useful files | What helps |
+| --- | --- | --- |
+| UI | `Sources/TandemApp/Panel.swift`, `Callout.swift`, `HotKey.swift` | Improve keyboard access, readability and behavior across displays. |
+| Model integrations | `Sources/TandemCore/ChatPlanner.swift` | Add a sanitized response fixture and verify the planner safely rejects malformed or parallel actions. |
+| Tool drivers | `Sources/TandemCore/Tools.swift`, `Contracts.swift`, `MacExecutor.swift` | Keep decoding, execution, approval and the visible trail in sync. |
+| Tests | `Tests/TandemCoreTests/` | Cover cancellation, stale UI targets, permission failures or tree pruning without accessing personal data. |
+
+Pick a [first contribution](https://github.com/Sdefendre/tandem/issues/1) or propose a focused improvement. Keep each change small enough to review independently.
+
+## Verify a change
+
+From the repository root, run the same checks as CI.
+
+```sh
+swift build
+swift test
+scripts/bundle-app.sh debug
+```
+
+For a visual or automation change, launch the bundle with `open dist/Tandem.app` and use an unlocked desktop with disposable content. Grant only the required permissions yourself in System Settings. Never automate a consent prompt. Check that rejecting a sensitive action leaves the target untouched and that Stop interrupts the run.
+
+Describe what you changed, your macOS and Swift versions, tests run, model used and any missing permissions. Distinguish a successful tool call from an observed outcome. Review screenshots and logs for private data. Keep keys out of commits, examples, logs and issue reports.
