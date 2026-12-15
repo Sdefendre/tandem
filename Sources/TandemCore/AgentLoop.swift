@@ -27,9 +27,9 @@ enum AgentLoop {
                         try check()
                         if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
                         refresh = false
-                        try live.validate()
+                        try await live.validate()
                         action = try await planner.next(liveImage: frame?.jpeg)
-                        try live.validate()
+                        try await live.validate()
                     } else {
                         action = try await planner.next()
                     }
@@ -62,7 +62,7 @@ enum AgentLoop {
                         }
                     }
                     try check()
-                    if let live, live.active { try live.validate() }
+                    if let live, live.active { try await live.validate() }
                     let result: ActionResult
                     do {
                         result = try await executor.execute(action)

@@ -21,6 +21,8 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private let options: LiveVisionOptions
     private var selector: FrameSelector
     private var latestTime: UInt64 = 0
+    private var waitID: UUID?
+    private var failure: AgentError?
     private let onFailure: @Sendable () -> Void
 
     init(options: LiveVisionOptions, onFailure: @escaping @Sendable () -> Void) {
@@ -29,31 +31,51 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         selector = FrameSelector(threshold: options.threshold)
     }
 
-    func latest() throws -> UInt64 {
-        try queue.sync {
-            guard channel != nil else { throw AgentError.captureFailed }
-            return latestTime
+    private func queued<T: Sendable>(_ body: @escaping @Sendable (FrameOutput) -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: body(self)) }
         }
     }
 
-    func refresh(after time: UInt64) {
-        queue.sync { selector.requireFresh(after: time) }
+    func latest() async throws -> UInt64 {
+        let (time, error) = await queued { ($0.latestTime, $0.failure) }
+        if let error { throw error }
+        return time
     }
 
-    func next(after time: UInt64) async throws -> LiveFrame {
-        guard let channel = queue.sync(execute: { self.channel }) else { throw AgentError.captureFailed }
-        let timer = Task {
-            try await Task.sleep(for: .seconds(5))
-            channel.continuation.finish(throwing: AgentError.frameTimeout)
+    func refresh(after time: UInt64) async {
+        await queued { $0.selector.requireFresh(after: time) }
+    }
+
+    func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> LiveFrame {
+        try Task.checkCancellation()
+        let id = UUID()
+        let (stream, error) = await queued { output -> (Frames?, AgentError?) in
+            guard let channel = output.channel, output.waitID == nil else { return (nil, output.failure) }
+            output.waitID = id
+            output.queue.asyncAfter(deadline: .now() + timeout) { [weak output] in
+                guard let output, output.waitID == id, output.latestTime <= time else { return }
+                output.close(error: .frameTimeout)
+            }
+            return (channel.stream, nil)
         }
-        defer { timer.cancel() }
-        for try await frame in channel.stream where frame.capturedAt > time { return frame }
+        guard let stream else { throw error ?? AgentError.captureFailed }
+        for try await frame in stream where frame.capturedAt > time {
+            let closed = await queued { output -> AgentError? in
+                guard output.channel != nil, output.waitID == id else { return output.failure ?? .captureFailed }
+                output.waitID = nil
+                return nil
+            }
+            if let closed { throw closed }
+            try Task.checkCancellation()
+            return frame
+        }
         try Task.checkCancellation()
         throw AgentError.captureFailed
     }
 
-    func finish() {
-        queue.sync { close() }
+    func finish() async {
+        await queued { $0.close() }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -63,6 +85,9 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private func close(error: AgentError? = nil) {
         guard let channel else { return }
         self.channel = nil
+        failure = error ?? .captureFailed
+        waitID = nil
+        latestTime = 0
         selector = FrameSelector(threshold: options.threshold)
         channel.continuation.finish(throwing: error)
         if error != nil { onFailure() }

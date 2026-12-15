@@ -36,7 +36,7 @@ protocol LiveSource: AnyObject {
     var active: Bool { get }
     func start() async throws
     func take(refresh: Bool) async throws -> LiveFrame?
-    func validate() throws
+    func validate() async throws
     func stop() async
 }
 
@@ -59,7 +59,7 @@ extension LiveSource {
         guard await confirm(.screenshot, prompt) else { throw AgentError.declined }
         try Task.checkCancellation()
         guard target == executor.context(for: .screenshot) else { throw AgentError.windowChanged }
-        try validate()
+        try await validate()
         onEvent(.result("screenshot", status: .ok))
         return frame
     }
@@ -84,7 +84,7 @@ final class LiveObservation: LiveSource {
         guard CGPreflightScreenCaptureAccess() else { throw AgentError.recordingDenied }
         guard let target = executor.inspectedWindow else { throw AgentError.windowChanged }
         if session != nil {
-            try validate()
+            try await validate()
             return
         }
         do {
@@ -113,9 +113,9 @@ final class LiveObservation: LiveSource {
             let stream = SCStream(filter: filter, configuration: config, delegate: output)
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
             session = (target, stream, output)
-            try validate()
+            try await validate()
             try await stream.startCapture()
-            try validate()
+            try await validate()
         } catch {
             await stop()
             try Task.checkCancellation()
@@ -123,25 +123,26 @@ final class LiveObservation: LiveSource {
         }
     }
 
-    func validate() throws {
+    func validate() async throws {
         try Task.checkCancellation()
         guard let session else { throw AgentError.windowChanged }
+        _ = try await session.output.latest()
+        try Task.checkCancellation()
         guard CGPreflightScreenCaptureAccess() else { throw AgentError.recordingDenied }
         guard session.target.stillMatches(executor.inspectedWindow) else { throw AgentError.windowChanged }
-        _ = try session.output.latest()
     }
 
     func take(refresh: Bool) async throws -> LiveFrame? {
-        try validate()
+        try await validate()
         guard let output = session?.output else { throw AgentError.windowChanged }
         if refresh {
             lastTaken = mach_absolute_time()
-            output.refresh(after: lastTaken)
-        } else if lastTaken != 0, try output.latest() == lastTaken {
+            await output.refresh(after: lastTaken)
+        } else if lastTaken != 0, try await output.latest() == lastTaken {
             return nil
         }
         let frame = try await output.next(after: lastTaken)
-        try validate()
+        try await validate()
         lastTaken = frame.capturedAt
         return frame
     }
@@ -150,7 +151,7 @@ final class LiveObservation: LiveSource {
         guard let session else { return }
         self.session = nil
         lastTaken = 0
-        session.output.finish()
+        await session.output.finish()
         try? await session.stream.stopCapture()
         try? session.stream.removeStreamOutput(session.output, type: .screen)
     }

@@ -41,35 +41,55 @@ struct LiveCaptureTests {
             try output.process(buffer(200), at: 2, dirty: true)
             try output.process(buffer(200), at: 3, dirty: false)
         }
-        defer { output.finish() }
         let frame = try await output.next(after: 0)
         #expect(frame.capturedAt == 2)
         let source = try #require(CGImageSourceCreateWithData(frame.jpeg as CFData, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         #expect(image.width == 130 && image.height == 72)
         #expect(frame.size == FrameSize(width: image.width, height: image.height))
+        await output.finish()
     }
 
     @Test func stopDiscardsAnUnreadFrame() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
         try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
-        output.finish()
+        await output.finish()
         await #expect(throws: AgentError.captureFailed) { try await output.next(after: 0) }
+    }
+
+    @Test func timeoutClosesTheSourceAndReleasesTheWait() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
+        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        await output.refresh(after: 2)
+        // The unread image is still buffered, but its capture time predates the request.
+        await #expect(throws: AgentError.frameTimeout) { try await output.next(after: 2, timeout: .milliseconds(10)) }
+        await #expect(throws: AgentError.frameTimeout) { try await output.latest() }
+        await #expect(throws: AgentError.frameTimeout) { try await output.next(after: 2) }
+    }
+
+    @Test func arrivingFrameWinsOverItsDeadlineAndTheNextWaitStillWorks() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { Issue.record("Unexpected timeout") })
+        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        let first = try await output.next(after: 0, timeout: .nanoseconds(0))
+        try output.queue.sync { try output.process(buffer(200), at: 2, dirty: nil) }
+        let second = try await output.next(after: first.capturedAt)
+        #expect(second.capturedAt == 2)
+        await output.finish()
     }
 
     @Test func refreshRejectsQueuedFramesAndAcceptsNewUnchangedPixels() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
-        defer { output.finish() }
         try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
         let first = try await output.next(after: 0)
         #expect(first.capturedAt == 1)
-        output.refresh(after: 3)
+        await output.refresh(after: 3)
         try output.queue.sync {
             try output.process(buffer(200), at: 2, dirty: true)
             try output.process(buffer(32), at: 4, dirty: false)
         }
         let fresh = try await output.next(after: 3)
         #expect(fresh.capturedAt == 4)
+        await output.finish()
     }
 
     private func buffer(_ luma: UInt8) throws -> CVPixelBuffer {
