@@ -53,7 +53,7 @@ struct CLI {
         guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 else { return false }
         let target = action.requiresForeground ? NSWorkspace.shared.frontmostApplication : nil
         if action.requiresForeground && target == nil { return false }
-        say("\(reason.debugDescription)\n\(action.name) \(action.detail.debugDescription)\nApprove? [y/N]")
+        say("\(Action.reveal(reason))\n\(action.reviewText)\nApprove? [y/N]")
         // Only a response entered after this prompt can approve this specific call.
         guard tcflush(STDIN_FILENO, TCIFLUSH) == 0 else { return false }
         var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)

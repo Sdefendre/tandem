@@ -163,7 +163,7 @@ private struct ApprovalCard: View {
             Label("Review before Tandem continues", systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
-            Text(request.reason).font(.callout).lineLimit(3)
+            Text(Action.reveal(request.reason)).font(.callout).lineLimit(3)
             ScrollView {
                 Text(request.action.reviewText)
                     .font(.system(.callout, design: .monospaced))
@@ -242,50 +242,6 @@ private final class HumanClickButton: NSButton {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-extension Action {
-    /// Every argument in full, with line breaks and invisible characters made visible.
-    var reviewText: String {
-        let arguments: [(String, String)] = switch self {
-        case .listApps, .getUITree, .screenshot: []
-        case .openFolder(let path): [("folder", path)]
-        case .createNote(let text): [("note", text)]
-        case .openURL(let url): [("url", url)]
-        case .openApp(let name): [("app", name)]
-        case .press(let id): [("element", id)]
-        case .setValue(let id, let value): [("element", id), ("value", value)]
-        case .typeText(let text): [("text", text)]
-        case .keyCombo(let keys): [("keys", keys)]
-        case .clickAt(let x, let y): [("x", "\(x)"), ("y", "\(y)")]
-        case .runAppleScript(let script): [("script", script)]
-        case .wait(let milliseconds): [("milliseconds", "\(milliseconds)")]
-        case .done(let summary): [("summary", summary)]
-        }
-        let body = arguments.map { label, value in
-            "\(label) (\(value.count) characters):\n\(Self.reveal(value))"
-        }
-        return (["action: \(name)"] + body).joined(separator: "\n\n")
-    }
-
-    private static func reveal(_ text: String) -> String {
-        var out = ""
-        for scalar in text.unicodeScalars {
-            switch scalar {
-            case "\n": out += "⏎\n"
-            case "\r": out += "␍"
-            case "\t": out += "⇥"
-            default:
-                let category = scalar.properties.generalCategory
-                if category == .control || category == .format {
-                    out += "⟨U+\(String(scalar.value, radix: 16, uppercase: true))⟩"
-                } else {
-                    out.unicodeScalars.append(scalar)
-                }
-            }
-        }
-        return out
-    }
 }
 
 // MARK: Trail

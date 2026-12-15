@@ -109,3 +109,11 @@ struct CoreTests {
     let truncated = Data(#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}"#.utf8)
     #expect(throws: AgentError.invalidResponse) { try planner.consume(truncated) }
 }
+
+@Test func approvalShowsHiddenCharactersAndAllArguments() {
+    let review = Action.setValue(id: "e1", value: "a\u{202E}b\u{200B}\t\r\nc").reviewText
+    #expect(review.contains("e1"))
+    #expect(review.contains("a⟨U+202E⟩b⟨U+200B⟩⇥␍⏎\nc"))
+    #expect(!review.unicodeScalars.contains { $0.properties.generalCategory == .format })
+    #expect(Action.reveal("a\u{1B}b") == "a⟨U+1B⟩b")
+}
