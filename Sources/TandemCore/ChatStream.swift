@@ -50,14 +50,13 @@ struct ChatStream {
 
     /// Returns only new assistant text. A terminal finish reason is sufficient
     /// for dispatch, even if the server delays [DONE] or keeps the socket open.
-    mutating func consume(_ line: String) throws -> String? {
-        if line.isEmpty || line.hasPrefix(":") { return nil }
-        guard line.hasPrefix("data:") else { throw AgentError.invalidResponse }
-        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+    mutating func consume(_ payload: String) throws -> String? {
         if payload == "[DONE]", finished { return nil }
         let data = Data(payload.utf8)
-        guard !finished, !data.hasTrailingJSONComma, let chunk = try? JSONDecoder().decode(Chunk.self, from: data),
-              chunk.choices.count == 1, let choice = chunk.choices.first,
+        guard !finished, !data.hasTrailingJSONComma, let chunk = try? JSONDecoder().decode(Chunk.self, from: data)
+        else { throw AgentError.invalidStream }
+        if chunk.choices.isEmpty { return nil } // Provider metadata, e.g. Azure prompt filters.
+        guard chunk.choices.count == 1, let choice = chunk.choices.first,
               choice.index ?? 0 == 0, choice.delta?.role ?? "assistant" == "assistant",
               choice.delta != nil || choice.finish_reason != nil else { throw AgentError.invalidResponse }
 

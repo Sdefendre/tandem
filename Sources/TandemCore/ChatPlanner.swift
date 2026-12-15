@@ -21,20 +21,44 @@ final class ChatPlanner: Planner {
     private let onEvent: Trail
     private var streaming: Bool
 
-    private struct Response {
+    private struct SSEReader {
         var iterator: URLSession.AsyncBytes.AsyncIterator
+        var afterCR = false
+        private static let limit = Tool.maxArgumentBytes * 2
 
-        // Decode only complete UTF-8 lines. Lossy decoding could change a tool argument.
-        mutating func nextLine() async throws -> String? {
+        // A CR ends a line immediately, even if the server never sends an LF.
+        private mutating func nextLine() async throws -> String {
             var data = Data()
             while let byte = try await iterator.next() {
-                if byte == 10 {
-                    if data.last == 13 { data.removeLast() }
-                    return String(data: data, encoding: .utf8)
+                let skip = afterCR && byte == 10
+                afterCR = byte == 13
+                if skip { continue }
+                if afterCR || byte == 10 {
+                    guard let line = String(data: data, encoding: .utf8) else { throw AgentError.invalidStream }
+                    return line
                 }
+                guard data.count < Self.limit else { throw AgentError.invalidStream }
                 data.append(byte)
             }
-            return nil
+            throw AgentError.invalidStream
+        }
+
+        mutating func nextEvent() async throws -> String {
+            var event = ""
+            while true {
+                let line = try await nextLine()
+                if line.isEmpty {
+                    if event.isEmpty { continue }
+                    event.removeLast() // SSE omits the final newline between data fields.
+                    return event
+                }
+                if line.hasPrefix(":") || line.hasPrefix("event:") ||
+                    line.hasPrefix("id:") || line.hasPrefix("retry:") { continue }
+                guard line.hasPrefix("data:") else { throw AgentError.invalidStream }
+                event += line.dropFirst(line.hasPrefix("data: ") ? 6 : 5)
+                event += "\n"
+                guard event.utf8.count <= Self.limit else { throw AgentError.invalidStream }
+            }
         }
     }
 
@@ -124,13 +148,13 @@ final class ChatPlanner: Planner {
         let task = bytes.task
         let stream = try await withTaskCancellationHandler {
             defer { task.cancel() }
-            var cursor = Response(iterator: bytes.makeAsyncIterator())
+            var cursor = SSEReader(iterator: bytes.makeAsyncIterator())
             var stream = ChatStream()
             while !stream.finished {
-                guard let line = try await cursor.nextLine(),
-                      apiKey.isEmpty || !line.contains(apiKey) else { throw AgentError.invalidResponse }
+                let payload = try await cursor.nextEvent()
+                guard apiKey.isEmpty || !payload.contains(apiKey) else { throw AgentError.invalidResponse }
                 try Task.checkCancellation()
-                if let text = try stream.consume(line), !text.isEmpty {
+                if let text = try stream.consume(payload), !text.isEmpty {
                     guard apiKey.isEmpty || !stream.text.contains(apiKey) else { throw AgentError.invalidResponse }
                     onEvent(.assistantText(text))
                 }

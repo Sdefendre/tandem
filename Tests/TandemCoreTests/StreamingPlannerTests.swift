@@ -59,6 +59,39 @@ struct StreamingPlannerTests {
         #expect(try await planner.next() == .listApps)
     }
 
+    @Test func sseMetadataMultilineDataAndLineEndings() async throws {
+        for separator in ["\r", "\r\n", "\n"] {
+            let planner = try planner { stub in
+                stub.start()
+                let lines = [
+                    ": ping", "id: 3", "event: message", "retry: 500", "",
+                    #"data: {"choices":[],"prompt_filter_results":[]}"#, "",
+                    #"data: {"choices":["#, ": comment",
+                    #"data: {"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{}"}}]}}]}"#, "",
+                    #"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#, "", ""
+                ]
+                for line in lines.dropLast() { stub.send(line + separator) }
+                stub.end()
+            }
+            #expect(try await planner.next() == .listApps)
+        }
+    }
+
+    @Test func badFirstEventOrOversizedLineStopsBeforeAnyCall() async throws {
+        for prefix in ["data: broken\n\n", ":" + String(repeating: "a", count: Tool.maxArgumentBytes * 2) + "\n\n"] {
+            let planner = try planner { stub in
+                stub.start()
+                stub.send(prefix + list + finish)
+                stub.end()
+            }
+            let fixture = Fixture([])
+            fixture.settings.maxSteps = 1
+            #expect(await fixture.run(planner: planner) == false)
+            #expect(fixture.calls.isEmpty && fixture.actions.isEmpty)
+            #expect(fixture.reason == "Invalid or incomplete event stream from the model provider.")
+        }
+    }
+
     @Test func reportsTextIncrementallyAfterAnObservation() async throws {
         var connection: Stub?
         var fragments = [String]()
@@ -141,6 +174,7 @@ struct StreamingPlannerTests {
             #expect(fixture.calls.isEmpty)
             #expect(fixture.actions.isEmpty)
             #expect(fixture.reason == AgentError.invalidResponse.localizedDescription ||
+                    fixture.reason == AgentError.invalidStream.localizedDescription ||
                     fixture.reason == AgentError.invalidCall.localizedDescription)
         }
     }
