@@ -44,6 +44,13 @@ public enum Action: Sendable, Equatable {
         }
     }
 
+    public var requiresForeground: Bool {
+        switch self {
+        case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .screenshot: true
+        case .listApps, .openApp, .openURL, .openFolder, .createNote, .runAppleScript, .wait, .done: false
+        }
+    }
+
     // Only for the local UI. Never log arguments, observations or model output.
     public var detail: String {
         switch self {
@@ -94,6 +101,7 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
 public enum Policy {
     public static func reason(for action: Action, context: String) -> String? {
         switch action {
+        case .getUITree: return "Send accessible window text from \(context) to the configured provider?"
         case .openURL: return "Open this HTTPS address in Safari?"
         case .runAppleScript: return "Run an unrestricted AppleScript?"
         case .clickAt: return "Click a screen position with an unknown target?"
@@ -107,9 +115,6 @@ public enum Policy {
             if risk.contains(where: context.lowercased().contains) {
                 return "Sensitive control in \(context)"
             }
-            if case .typeText(let text) = action, context.hasPrefix("TextEdit ("),
-               !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-               !text.contains(where: \.isNewline) { return nil }
             return "Allow changes in \(context)?"
         default: break
         }

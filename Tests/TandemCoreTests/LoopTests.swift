@@ -77,6 +77,26 @@ struct LoopTests {
         #expect(fixture.reason == "Approval declined.")
     }
 
+    @Test @MainActor func testIndependentActionsSurviveTerminalFocus() async {
+        let fixture = Fixture([.openURL("https://example.org/"), .runAppleScript("return 1"), .done("ok")])
+        let finished = await fixture.run { _, _ in
+            fixture.target += " changed"
+            return true
+        }
+        #expect(finished)
+        #expect(fixture.actions == [.openURL("https://example.org/"), .runAppleScript("return 1")])
+    }
+
+    @Test @MainActor func testReadAndTypingRequireConsent() async {
+        for action: Action in [.getUITree, .typeText(" ")] {
+            let fixture = Fixture([action])
+            fixture.target = "TextEdit (22)"
+            _ = await fixture.run()
+            #expect(fixture.actions.isEmpty)
+            #expect(fixture.reason == "Approval declined.")
+        }
+    }
+
     @Test @MainActor func testChangedTargetStopsAfterApproval() async {
         let fixture = Fixture([.press("e1")])
         _ = await fixture.run { _, _ in fixture.target = "Other"; return true }

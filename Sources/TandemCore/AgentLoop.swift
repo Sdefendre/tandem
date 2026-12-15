@@ -33,7 +33,7 @@ enum AgentLoop {
                             onEvent(.stopped("Approval declined."))
                             return false
                         }
-                        guard executor.context(for: action) == target else {
+                        guard !action.requiresForeground || executor.context(for: action) == target else {
                             onEvent(.stopped("Target changed during approval."))
                             return false
                         }

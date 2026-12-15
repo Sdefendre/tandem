@@ -51,12 +51,31 @@ struct CLI {
 
     @MainActor static func approve(_ action: Action, _ reason: String) async -> Bool {
         guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 else { return false }
+        let target = action.requiresForeground ? NSWorkspace.shared.frontmostApplication : nil
+        if action.requiresForeground && target == nil { return false }
         say("\(reason.debugDescription)\n\(action.name) \(action.detail.debugDescription)\nApprove? [y/N]")
+        // Only a response entered after this prompt can approve this specific call.
+        guard tcflush(STDIN_FILENO, TCIFLUSH) == 0 else { return false }
         var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
         while !Task.isCancelled {
             let ready = poll(&input, 1, 0)
             if ready < 0 { return false }
-            if ready > 0 { return readLine()?.lowercased() == "y" }
+            if ready > 0 {
+                var bytes = [UInt8](repeating: 0, count: 8)
+                guard Darwin.read(STDIN_FILENO, &bytes, 8) == 2,
+                      String(decoding: bytes.prefix(2), as: UTF8.self).lowercased() == "y\n",
+                      !Task.isCancelled else { return false }
+                // The operator may have brought Terminal forward to answer. Restore
+                // the reviewed process only. AgentLoop rechecks it before dispatch.
+                if let target, !target.isTerminated, !target.isActive {
+                    _ = target.activate(options: [])
+                    for _ in 0..<20 {
+                        if target.isActive || target.isTerminated || Task.isCancelled { break }
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                }
+                return !Task.isCancelled
+            }
             try? await Task.sleep(for: .milliseconds(50))
         }
         return false

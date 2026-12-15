@@ -17,8 +17,8 @@ struct CoreTests {
                                .typeText("Hello\n"), .screenshot] {
             #expect(Policy.reason(for: action, context: "TextEdit (21)") != nil)
         }
-        #expect(Policy.reason(for: .getUITree, context: "Mail") == nil)
-        #expect(Policy.reason(for: .typeText("notes"), context: "TextEdit (21)") == nil)
+        #expect(Policy.reason(for: .getUITree, context: "Mail") != nil)
+        #expect(Policy.reason(for: .typeText("notes"), context: "TextEdit (21)") != nil)
         #expect(Policy.reason(for: .keyCombo("cmd+n"), context: "TextEdit") == nil)
     }
 
