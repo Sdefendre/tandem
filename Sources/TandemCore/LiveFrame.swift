@@ -117,14 +117,26 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 as? [[SCStreamFrameInfo: Any]], let info = attachments.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
               let time = info[.displayTime] as? UInt64, let buffer = sampleBuffer.imageBuffer else { return }
-        let dirty = (info[.dirtyRects] as? [NSValue]).map { !$0.isEmpty }
-        do { try process(buffer, at: time, dirty: dirty) }
+        do { try process(buffer, at: time, dirtyRects: info[.dirtyRects]) }
         catch { close(error: .captureFailed) }
     }
 
-    func process(_ buffer: CVPixelBuffer, at time: UInt64, dirty: Bool?) throws {
+    static func dirtyHint(_ rects: Any?, size: FrameSize) -> CGPoint? {
+        guard let raw = (rects as? [Any])?.first else { return nil }
+        let rect: CGRect?
+        if let dictionary = raw as? NSDictionary {
+            rect = CGRect(dictionaryRepresentation: dictionary)
+        } else {
+            rect = raw as? CGRect
+        }
+        guard let rect, !rect.isEmpty else { return nil }
+        return CGPoint(x: rect.midX / CGFloat(size.width), y: rect.midY / CGFloat(size.height))
+    }
+
+    func process(_ buffer: CVPixelBuffer, at time: UInt64, dirtyRects: Any? = nil) throws {
+        let size = FrameSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         let luma = try Self.grid(buffer)
-        guard selector.select(luma, at: time, dirty: dirty) else { return }
+        guard selector.select(luma, at: time, hint: Self.dirtyHint(dirtyRects, size: size)) else { return }
         let selected = mach_absolute_time()
         let image = CIImage(cvPixelBuffer: buffer)
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
@@ -132,7 +144,6 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                                                     options: [quality: options.jpegQuality])
         else { throw AgentError.captureFailed }
         let encoded = mach_absolute_time()
-        let size = FrameSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         let frame = LiveFrame(jpeg: jpeg, size: size, capturedAt: time,
                               selectionMS: Self.ms(time, selected), encodeMS: Self.ms(selected, encoded))
         latestTime = time
@@ -143,7 +154,7 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         CMTimeGetSeconds(CMClockMakeHostTimeFromSystemUnits(end - min(start, end))) * 1000
     }
 
-    private static func grid(_ buffer: CVPixelBuffer) throws -> [UInt8] {
+    static func grid(_ buffer: CVPixelBuffer) throws -> [UInt8] {
         guard CVPixelBufferGetPlaneCount(buffer) == 2,
               CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { throw AgentError.captureFailed }
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }

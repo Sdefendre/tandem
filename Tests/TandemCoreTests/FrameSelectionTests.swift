@@ -7,15 +7,15 @@ struct FrameSelectionTests {
 
     @Test func staticAndTinyEditsStayBelowThreshold() {
         var selector = FrameSelector()
-        var accepted = [selector.select(blank, at: 1, dirty: false)]
-        accepted.append(selector.select(blank, at: 2, dirty: true))
+        var accepted = [selector.select(blank, at: 1)]
+        accepted.append(selector.select(blank, at: 2))
         var edit = blank
         edit[0] = 255
         accepted.append(selector.select(edit, at: 3))
         edit[1] = 255
         accepted.append(selector.select(edit, at: 4))
         edit[2] = 255
-        accepted.append(selector.select(edit, at: 5, dirty: false))
+        accepted.append(selector.select(edit, at: 5, hint: CGPoint(x: 0.9, y: 0.9)))
         accepted.append(selector.select(edit, at: 6))
         accepted.append(selector.select(blank, at: 7))
         #expect(accepted == [true, false, false, false, true, false, true])
@@ -40,7 +40,7 @@ struct FrameSelectionTests {
         selector.requireFresh(after: 20)
         accepted.append(selector.select(changed, at: 19))
         accepted.append(selector.select(changed, at: 20))
-        accepted.append(selector.select(blank, at: 21, dirty: false))
+        accepted.append(selector.select(blank, at: 21))
         accepted.append(selector.select(blank, at: 22))
         #expect(accepted == [true, false, false, false, true, false])
     }

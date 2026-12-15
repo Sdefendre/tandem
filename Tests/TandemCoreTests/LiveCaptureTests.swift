@@ -38,9 +38,9 @@ struct LiveCaptureTests {
     @Test func queuedFramesKeepOnlyTheNewestSelectedJPEG() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync {
-            try output.process(buffer(32), at: 1, dirty: nil)
-            try output.process(buffer(200), at: 2, dirty: true)
-            try output.process(buffer(200), at: 3, dirty: false)
+            try output.process(buffer(32), at: 1)
+            try output.process(buffer(200), at: 2)
+            try output.process(buffer(200), at: 3)
         }
         let frame = try await output.next(after: 0)
         #expect(frame.capturedAt == 2)
@@ -53,7 +53,7 @@ struct LiveCaptureTests {
 
     @Test func stopDiscardsAnUnreadFrame() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
-        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
         await output.finish()
         await #expect(throws: AgentError.captureFailed) { try await output.next(after: 0) }
     }
@@ -61,7 +61,7 @@ struct LiveCaptureTests {
     @Test @MainActor func didStopWithErrorDiscardsFramesAndReportsPermissionLoss() async throws {
         var reasons = [AgentError]()
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { reasons.append($0) })
-        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
         let denied = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
         output.didStopWithError(denied)
         output.didStopWithError(AgentError.captureFailed)
@@ -73,7 +73,7 @@ struct LiveCaptureTests {
 
     @Test func timeoutClosesTheSourceAndReleasesTheWait() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
-        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
         await output.refresh(after: 2)
         // The unread image is still buffered, but its capture time predates the request.
         await #expect(throws: AgentError.frameTimeout) { try await output.next(after: 2, timeout: .milliseconds(10)) }
@@ -83,9 +83,9 @@ struct LiveCaptureTests {
 
     @Test func arrivingFrameWinsOverItsDeadlineAndTheNextWaitStillWorks() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in Issue.record("Unexpected timeout") })
-        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
         let first = try await output.next(after: 0, timeout: .nanoseconds(0))
-        try output.queue.sync { try output.process(buffer(200), at: 2, dirty: nil) }
+        try output.queue.sync { try output.process(buffer(200), at: 2) }
         let second = try await output.next(after: first.capturedAt)
         #expect(second.capturedAt == 2)
         await output.finish()
@@ -93,30 +93,51 @@ struct LiveCaptureTests {
 
     @Test func refreshRejectsQueuedFramesAndAcceptsNewUnchangedPixels() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
-        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
         let first = try await output.next(after: 0)
         #expect(first.capturedAt == 1)
         await output.refresh(after: 3)
         try output.queue.sync {
-            try output.process(buffer(200), at: 2, dirty: true)
-            try output.process(buffer(32), at: 4, dirty: false)
+            try output.process(buffer(200), at: 2)
+            try output.process(buffer(32), at: 4)
         }
         let fresh = try await output.next(after: 3)
         #expect(fresh.capturedAt == 4)
         await output.finish()
     }
 
-    private func buffer(_ luma: UInt8) throws -> CVPixelBuffer {
+    @Test func dirtyRectsSupportDictionariesAndBoxedRectangles() {
+        let size = FrameSize(width: 200, height: 100)
+        let rect = CGRect(x: 140, y: 20, width: 20, height: 10)
+        let expected = CGPoint(x: 0.75, y: 0.25)
+        #expect(FrameOutput.dirtyHint([rect.dictionaryRepresentation], size: size) == expected)
+        #expect(FrameOutput.dirtyHint([NSValue(rect: rect)], size: size) == expected)
+        #expect(FrameOutput.dirtyHint(["malformed"], size: size) == nil)
+    }
+
+    @Test func scaleReadsTheBottomRightQuadrantAcrossPaddedRows() throws {
+        let pixels = try buffer(32, quadrant: true)
+        #expect(CVPixelBufferGetBytesPerRowOfPlane(pixels, 0) > 130)
+        let grid = try FrameOutput.grid(pixels)
+        #expect(grid[8 * 64 + 52] == 32)
+        #expect(grid[52 * 64 + 8] == 32)
+        #expect(grid[52 * 64 + 52] == 200)
+    }
+
+    private func buffer(_ luma: UInt8, quadrant: Bool = false) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        let status = CVPixelBufferCreate(nil, 130, 72, format, nil, &pixelBuffer)
+        let attributes = [kCVPixelBufferBytesPerRowAlignmentKey: 256] as CFDictionary
+        let status = CVPixelBufferCreate(nil, 130, 72, format, attributes, &pixelBuffer)
         guard status == kCVReturnSuccess, let pixelBuffer,
               CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess else { throw AgentError.captureFailed }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
         for plane in 0...1 {
             let base = try #require(CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, plane))
             for y in 0..<CVPixelBufferGetHeightOfPlane(pixelBuffer, plane) {
-                memset(base + y * CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, plane), plane == 0 ? Int32(luma) : 128, 130)
+                let row = base + y * CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, plane)
+                memset(row, plane == 0 ? Int32(luma) : 128, 130)
+                if quadrant && plane == 0 && y >= 36 { memset(row + 65, 200, 65) }
             }
         }
         return pixelBuffer
