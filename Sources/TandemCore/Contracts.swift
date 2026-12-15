@@ -6,6 +6,8 @@ public struct LiveVisionOptions: Codable, Sendable, Equatable {
     public var threshold = 8
     public var jpegQuality = 0.75
 
+    public init() {}
+
     public var isValid: Bool {
         (1...10).contains(fps) && (64...4096).contains(maxEdge)
             && (1...255).contains(threshold) && (0...1).contains(jpegQuality)
