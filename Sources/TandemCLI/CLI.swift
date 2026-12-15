@@ -121,13 +121,13 @@ struct CLI {
             case "--frames" where benchmark: frames = Int(value) ?? 0
             case "--live-threshold": config.liveOptions.threshold = Int(value) ?? 0
             case "--live-quality": config.liveOptions.jpegQuality = Double(value) ?? -1
-            case "--instructions": config.instructions = value
+            case "--instructions" where !benchmark: config.instructions = value
             case "--tools": config.allowedTools = Set(value.split(separator: ",").map(String.init))
             case "--key-env":
                 guard let raw = getenv(value), raw.pointee != 0 else { say("Key variable is unset."); exit(2) }
                 key = String(cString: raw)
-            case "--max-steps": config.maxSteps = Int(value) ?? 0
-            case "--timeout": config.timeoutSeconds = Int(value) ?? 0
+            case "--max-steps" where !benchmark: config.maxSteps = Int(value) ?? 0
+            case "--timeout" where !benchmark: config.timeoutSeconds = Int(value) ?? 0
             default: say(usage); exit(2)
             }
         }
@@ -137,6 +137,8 @@ struct CLI {
               (!hasLiveOptions || config.liveVision), config.liveOptions.isValid,
               (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
         else { say(usage); exit(2) }
+        // The CLI needs a WindowServer connection before ScreenCaptureKit constructs a window filter.
+        if config.liveVision { _ = NSApplication.shared }
         let work = Task {
             if config.liveVision, isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 {
                 say("Live vision enabled. Bring the window to inspect to the front within 3 seconds.")
