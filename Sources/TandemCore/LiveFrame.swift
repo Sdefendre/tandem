@@ -132,26 +132,14 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 as? [[SCStreamFrameInfo: Any]], let info = attachments.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
               let time = info[.displayTime] as? UInt64, let buffer = sampleBuffer.imageBuffer else { return }
-        do { try process(buffer, at: time, dirtyRects: info[.dirtyRects]) }
+        do { try process(buffer, at: time) }
         catch { close(error: .captureFailed) }
     }
 
-    static func dirtyHint(_ rects: Any?, size: FrameSize) -> CGPoint? {
-        guard let raw = (rects as? [Any])?.first else { return nil }
-        let rect: CGRect?
-        if let dictionary = raw as? NSDictionary {
-            rect = CGRect(dictionaryRepresentation: dictionary)
-        } else {
-            rect = raw as? CGRect
-        }
-        guard let rect, !rect.isEmpty else { return nil }
-        return CGPoint(x: rect.midX / CGFloat(size.width), y: rect.midY / CGFloat(size.height))
-    }
-
-    func process(_ buffer: CVPixelBuffer, at time: UInt64, dirtyRects: Any? = nil) throws {
+    func process(_ buffer: CVPixelBuffer, at time: UInt64) throws {
         let size = FrameSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         let luma = try Self.grid(buffer)
-        guard selector.select(luma, at: time, hint: Self.dirtyHint(dirtyRects, size: size)) else { return }
+        guard selector.select(luma, at: time) else { return }
         let selected = mach_absolute_time()
         let image = CIImage(cvPixelBuffer: buffer)
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)

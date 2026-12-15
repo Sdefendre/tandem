@@ -114,13 +114,14 @@ struct LiveCaptureTests {
         await output.finish()
     }
 
-    @Test func dirtyRectsSupportDictionariesAndBoxedRectangles() {
-        let size = FrameSize(width: 200, height: 100)
-        let rect = CGRect(x: 140, y: 20, width: 20, height: 10)
-        let expected = CGPoint(x: 0.75, y: 0.25)
-        #expect(FrameOutput.dirtyHint([rect.dictionaryRepresentation], size: size) == expected)
-        #expect(FrameOutput.dirtyHint([NSValue(rect: rect)], size: size) == expected)
-        #expect(FrameOutput.dirtyHint(["malformed"], size: size) == nil)
+    @Test func selectsAChangeConfinedToTheBottomRightQuadrant() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        try output.queue.sync {
+            try output.process(buffer(32), at: 1)
+            try output.process(buffer(32, quadrant: true), at: 2)
+        }
+        #expect(try await output.next(after: 0).capturedAt == 2)
+        await output.finish()
     }
 
     @Test func scaleReadsTheBottomRightQuadrantAcrossPaddedRows() throws {
