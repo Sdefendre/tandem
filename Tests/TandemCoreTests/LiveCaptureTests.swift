@@ -89,6 +89,22 @@ struct LiveCaptureTests {
         await output.finish()
     }
 
+    @Test func cancellingARegisteredWaitAllowsAnotherRead() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        await withThrowingTaskGroup(of: LiveFrame.self) { group in
+            // The second reader's rejection proves the other wait is registered.
+            for _ in 0..<2 {
+                group.addTask { try await output.next(after: 0) }
+            }
+            await #expect(throws: AgentError.captureFailed) { try await group.next() }
+            group.cancelAll()
+            await #expect(throws: CancellationError.self) { try await group.next() }
+        }
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
+        #expect(try await output.next(after: 0, timeout: .nanoseconds(0)).capturedAt == 1)
+        await output.finish()
+    }
+
     @Test func refreshDiscardsUnreadFrameEvenForAnOlderCursor() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1) }

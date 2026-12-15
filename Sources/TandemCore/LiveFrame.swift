@@ -58,15 +58,17 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func refresh(after time: UInt64) async {
-        await queued { output in
-            output.selector.requireFresh(after: time)
-            guard let channel = output.channel, output.latestTime != 0 else { return }
-            // Finishing a stream still lets its iterator drain the buffered JPEG.
-            channel.continuation.finish()
-            output.channel = Frames.makeStream(bufferingPolicy: .bufferingNewest(1))
-            output.waitID = nil
-            output.latestTime = 0
-        }
+        await queued { $0.resetFrames(after: time) }
+    }
+
+    private func resetFrames(after time: UInt64) {
+        guard let channel else { return }
+        selector.requireFresh(after: time)
+        // A finished stream can drain its buffered JPEG, and a cancelled one can't accept new frames.
+        channel.continuation.finish()
+        self.channel = Frames.makeStream(bufferingPolicy: .bufferingNewest(1))
+        waitID = nil
+        latestTime = 0
     }
 
     func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> LiveFrame {
@@ -82,18 +84,26 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             return (channel.stream, nil)
         }
         guard let stream else { throw error ?? AgentError.captureFailed }
-        for try await frame in stream where frame.capturedAt > time {
-            let closed = await queued { output -> AgentError? in
-                guard output.channel != nil, output.waitID == id else { return output.failure ?? .captureFailed }
-                output.waitID = nil
-                return nil
+        let frame = try await withTaskCancellationHandler {
+            try await stream.first { $0.capturedAt > time }
+        } onCancel: {
+            self.queue.async {
+                guard self.waitID == id else { return }
+                self.resetFrames(after: self.latestTime)
             }
-            if let closed { throw closed }
+        }
+        guard let frame else {
             try Task.checkCancellation()
-            return frame
+            throw AgentError.captureFailed
+        }
+        let closed = await queued { output -> AgentError? in
+            guard output.channel != nil, output.waitID == id else { return output.failure ?? .captureFailed }
+            output.waitID = nil
+            return nil
         }
         try Task.checkCancellation()
-        throw AgentError.captureFailed
+        if let closed { throw closed }
+        return frame
     }
 
     func finish() async {
