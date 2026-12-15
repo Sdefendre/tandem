@@ -53,6 +53,7 @@ final class ChatPlanner: LivePlanner {
     private let transport: ChatTransport
     private var messages: [[String: Any]]
     private var callID = ""
+    private var turn = 0
 
     init(goal: String, settings: Settings, apiKey: String) throws {
         self.settings = settings
@@ -86,7 +87,7 @@ final class ChatPlanner: LivePlanner {
 
     func next(liveImage: Data?) async throws -> Action {
         let data = try await transport.send(requestBody(liveImage: liveImage))
-        return try consume(data)
+        return try consume(data, showedWindow: liveImage != nil)
     }
 
     func requestBody(liveImage: Data?) throws -> [String: Any] {
@@ -107,7 +108,7 @@ final class ChatPlanner: LivePlanner {
         ]
     }
 
-    func consume(_ data: Data) throws -> Action {
+    func consume(_ data: Data, showedWindow: Bool = false) throws -> Action {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]], choices.count == 1,
               let message = choices[0]["message"] as? [String: Any],
@@ -129,6 +130,10 @@ final class ChatPlanner: LivePlanner {
         else { throw AgentError.invalidResponse }
         let action = try Tool.decode(name: name, arguments: arguments)
         callID = id
+        turn += 1
+        if showedWindow {
+            messages.append(["role": "user", "content": "Inspected window image shown at turn \(turn)."])
+        }
         messages.append(["role": "assistant", "tool_calls": calls])
         return action
     }

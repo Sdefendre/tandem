@@ -70,7 +70,7 @@ A `screenshot` call restarts capture on the same window so even a static scene c
 
 - Tandem matches the inspected window by process and bounds. It uses titles only to break ties. A missing or ambiguous match stops the run. During capture, Tandem checks the focused Accessibility window, process, and bounds. There is no live display fallback. Standalone `--vision` retains its existing main-display screenshot behavior.
 - Review identifies the app, provider, dimensions, and JPEG byte count. The bytes stay fixed during approval. There is no image preview or Settings toggle in this version.
-- Only loopback endpoints are allowed. Tandem refuses redirects and attaches the approved JPEG to one request. It keeps live frames out of chat history, logs, and files. The server controls its own retention.
+- Only loopback endpoints are allowed. Tandem refuses redirects and attaches the approved JPEG to one request. Chat history records which turn showed an image. Tandem keeps live frames out of chat history, logs, and files. The server controls its own retention.
 - Stop, cancellation, and errors end capture and discard pending frames. Stopping cannot recall an image already sent.
 - Live mode adds no microphone, video recording, or input automation. The benchmark measures individual requests. It does not measure continuous throughput or task completion.
 
