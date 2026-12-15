@@ -62,7 +62,9 @@ The agent needs a model and chat template that support tool calls as well as ima
 | `--live-threshold` | 8 | 1 to 255 luma levels of mean absolute difference per tile |
 | `--live-quality` | 0.75 | 0 to 1 JPEG quality |
 
-ScreenCaptureKit omits the cursor. Tandem compares a 64 × 64 luma grid in 8 × 8 tiles against the last selected frame. It selects the first complete frame and any frame where a tile meets the threshold. Minor changes may go undetected. Only the newest pending JPEG waits for review. A `screenshot` call in live mode requests a fresh complete window frame even if the pixels match. If none arrives within five seconds, Tandem stops.
+ScreenCaptureKit omits the cursor. Tandem compares a 64 × 64 luma grid in 8 × 8 tiles against the last selected frame. It selects the first complete frame and any frame where a tile meets the threshold. Minor changes may go undetected. Only the newest pending JPEG waits for review.
+
+A `screenshot` call restarts capture on the same window so even a static scene can supply a new complete frame. Review the new image separately. If no complete frame arrives within five seconds, Tandem stops.
 
 ## Privacy and limits
 

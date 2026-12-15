@@ -15,7 +15,10 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
     var stopped = false
     var revoked = false
     var inspectionFailed = false
-    var refreshes = [Bool]()
+    var staticImage: UInt8?
+    var starts = 0
+    var trace = [String]()
+    var reason = ""
 
     init(_ actions: [Action]) {
         script = actions
@@ -23,23 +26,27 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
         settings.liveVision = true
     }
 
-    func start() { active = true }
-    func take(refresh: Bool) throws -> LiveFrame? {
-        refreshes.append(refresh)
+    func start() {
+        starts += 1
+        active = true
+        if let staticImage { frames = [staticImage] }
+    }
+    func nextFrame() throws -> LiveFrame? {
         guard !frames.isEmpty, let value = frames.removeFirst() else { return nil }
         return LiveFrame(jpeg: Data([value]), size: FrameSize(width: 448, height: 252),
                          capturedAt: UInt64(value), selectionMS: 1, encodeMS: 2)
     }
     func validate() throws { if revoked { throw AgentError.recordingDenied } }
-    func stop() { stopped = true; active = false; frames.removeAll() }
+    func stop() { stopped = true; active = false }
 
     func next() async throws -> Action { try await next(liveImage: nil) }
     func next(liveImage: Data?) async throws -> Action {
+        trace.append(liveImage == nil ? "request" : "image request")
         requests.append(liveImage)
         guard !script.isEmpty else { throw AgentError.invalidResponse }
         return script.removeFirst()
     }
-    func observe(_ result: ActionResult) {}
+    func observe(_ result: ActionResult) { trace.append(result.text) }
     func context(for action: Action) -> String { "Test (20)" }
     func execute(_ action: Action) -> ActionResult {
         executed.append(action)
@@ -47,7 +54,9 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
     }
 
     func run(review: @escaping Approval = { _, _ in true }) async -> Bool {
-        await AgentLoop.run(planner: self, executor: self, settings: settings, live: self, onEvent: { _ in }) {
+        await AgentLoop.run(planner: self, executor: self, settings: settings, live: self, onEvent: {
+            if case .stopped(let reason) = $0 { self.reason = reason }
+        }) {
             self.approvals.append($0)
             return await review($0, $1)
         }
@@ -56,6 +65,27 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
 
 @MainActor
 struct LiveLoopTests {
+    @Test func staticWindowRefreshStartsANewStreamAndReviewsItsFirstFrame() async {
+        let fixture = LiveFixture([.getUITree, .screenshot, .done("read")])
+        fixture.staticImage = 7
+        let success = await fixture.run()
+        #expect(success && fixture.stopped)
+        #expect(fixture.starts == 2)
+        #expect(fixture.requests == [nil, Data([7]), Data([7])])
+        #expect(fixture.approvals == [.getUITree, .screenshot, .screenshot])
+        #expect(fixture.trace == ["request", "fixture", "image request",
+                                  "Fresh inspected window image attached.", "image request"])
+    }
+
+    @Test func missingRefreshDoesNotClaimAnImageOrSendAnotherRequest() async {
+        let fixture = LiveFixture([.getUITree, .screenshot, .done("unexpected")])
+        let success = await fixture.run()
+        #expect(!success && fixture.stopped)
+        #expect(fixture.reason == AgentError.frameTimeout.localizedDescription)
+        #expect(fixture.trace == ["request", "fixture", "image request"])
+        #expect(fixture.approvals == [.getUITree, .screenshot])
+    }
+
     @Test func everySelectedImageNeedsApprovalAndGoesToOneRequest() async {
         let fixture = LiveFixture([.getUITree, .wait(milliseconds: 1), .listApps, .screenshot, .done("read")])
         fixture.frames = [1, nil, 2, 3]
@@ -63,7 +93,7 @@ struct LiveLoopTests {
         #expect(success && fixture.stopped)
         #expect(fixture.requests == [nil, Data([1]), nil, Data([2]), Data([3])])
         #expect(fixture.approvals == [.getUITree, .screenshot, .screenshot, .screenshot])
-        #expect(fixture.refreshes == [false, false, false, true])
+        #expect(fixture.starts == 2)
         #expect(fixture.executed == [.getUITree, .wait(milliseconds: 1), .listApps])
     }
 
@@ -89,7 +119,7 @@ struct LiveLoopTests {
             fixture.inspectionFailed = true
             let success = await fixture.run()
             #expect(!success && fixture.stopped)
-            #expect(fixture.refreshes.isEmpty && !fixture.executed.contains(.screenshot))
+            #expect(fixture.starts == 0 && !fixture.executed.contains(.screenshot))
             #expect(fixture.requests == [nil])
         }
     }

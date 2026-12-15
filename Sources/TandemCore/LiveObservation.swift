@@ -35,12 +35,22 @@ protocol LiveSource: AnyObject {
     var onFailure: @Sendable () -> Void { get set }
     var active: Bool { get }
     func start() async throws
-    func take(refresh: Bool) async throws -> LiveFrame?
+    func nextFrame() async throws -> LiveFrame?
     func validate() async throws
     func stop() async
 }
 
 extension LiveSource {
+    func take(refresh: Bool) async throws -> LiveFrame? {
+        if refresh {
+            // An idle window may produce no complete frames until a new stream starts.
+            try await validate()
+            await stop()
+            try await start()
+        }
+        return try await nextFrame()
+    }
+
     func reviewedFrame(refresh: Bool, settings: Settings, executor: Executor,
                        onEvent: Trail, confirm: Approval) async throws -> LiveFrame? {
         let target = executor.context(for: .screenshot)
@@ -69,6 +79,7 @@ extension LiveSource {
 final class LiveObservation: LiveSource {
     private let executor: MacExecutor
     private let options: LiveVisionOptions
+    private var pinned: (target: WindowTarget, id: CGWindowID)?
     private var session: (target: WindowTarget, stream: SCStream, output: FrameOutput)?
     private var lastTaken: UInt64 = 0
     var onFailure: @Sendable () -> Void = {}
@@ -87,6 +98,7 @@ final class LiveObservation: LiveSource {
             try await validate()
             return
         }
+        let requestedAt = mach_absolute_time()
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             let windows = content.windows.filter {
@@ -95,7 +107,15 @@ final class LiveObservation: LiveSource {
             let index = try target.uniqueMatch(in: windows.map {
                 WindowTarget(pid: target.pid, bounds: $0.frame, title: $0.title)
             })
-            let filter = SCContentFilter(desktopIndependentWindow: windows[index])
+            let window = windows[index]
+            if let pinned {
+                guard pinned.id == window.windowID, pinned.target.stillMatches(target) else {
+                    throw AgentError.windowChanged
+                }
+            } else {
+                pinned = (target, window.windowID)
+            }
+            let filter = SCContentFilter(desktopIndependentWindow: window)
             let scale = CGFloat(filter.pointPixelScale)
             let size = FrameSize(source: CGSize(width: target.bounds.width * scale, height: target.bounds.height * scale),
                                  maxEdge: options.maxEdge)
@@ -110,6 +130,7 @@ final class LiveObservation: LiveSource {
             config.queueDepth = 3
             config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             let output = FrameOutput(options: options, onFailure: onFailure)
+            await output.refresh(after: requestedAt)
             let stream = SCStream(filter: filter, configuration: config, delegate: output)
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
             session = (target, stream, output)
@@ -132,13 +153,10 @@ final class LiveObservation: LiveSource {
         guard session.target.stillMatches(executor.inspectedWindow) else { throw AgentError.windowChanged }
     }
 
-    func take(refresh: Bool) async throws -> LiveFrame? {
+    func nextFrame() async throws -> LiveFrame? {
         try await validate()
         guard let output = session?.output else { throw AgentError.windowChanged }
-        if refresh {
-            lastTaken = mach_absolute_time()
-            await output.refresh(after: lastTaken)
-        } else if lastTaken != 0, try await output.latest() == lastTaken {
+        if lastTaken != 0, try await output.latest() == lastTaken {
             return nil
         }
         let frame = try await output.next(after: lastTaken)
