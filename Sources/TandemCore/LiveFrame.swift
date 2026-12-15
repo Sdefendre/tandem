@@ -58,7 +58,15 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func refresh(after time: UInt64) async {
-        await queued { $0.selector.requireFresh(after: time) }
+        await queued { output in
+            output.selector.requireFresh(after: time)
+            guard let channel = output.channel, output.latestTime != 0 else { return }
+            // Finishing a stream still lets its iterator drain the buffered JPEG.
+            channel.continuation.finish()
+            output.channel = Frames.makeStream(bufferingPolicy: .bufferingNewest(1))
+            output.waitID = nil
+            output.latestTime = 0
+        }
     }
 
     func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> LiveFrame {

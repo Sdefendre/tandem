@@ -73,7 +73,6 @@ struct LiveCaptureTests {
     @Test func timeoutClosesTheSourceAndReleasesTheWait() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1) }
-        await output.refresh(after: 2)
         // The unread image is still buffered, but its capture time predates the request.
         await #expect(throws: AgentError.frameTimeout) { try await output.next(after: 2, timeout: .milliseconds(10)) }
         await #expect(throws: AgentError.frameTimeout) { try await output.latest() }
@@ -88,6 +87,16 @@ struct LiveCaptureTests {
         let second = try await output.next(after: first.capturedAt)
         #expect(second.capturedAt == 2)
         await output.finish()
+    }
+
+    @Test func refreshDiscardsUnreadFrameEvenForAnOlderCursor() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
+        await output.refresh(after: 2)
+        #expect(try await output.latest() == 0)
+        await #expect(throws: AgentError.frameTimeout) {
+            try await output.next(after: 0, timeout: .nanoseconds(0))
+        }
     }
 
     @Test func refreshRejectsQueuedFramesAndAcceptsNewUnchangedPixels() async throws {
