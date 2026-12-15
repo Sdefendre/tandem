@@ -17,9 +17,33 @@ final class ChatPlanner: Planner {
     private let apiKey: String
     private var messages: [[String: Any]]
     private var callID = ""
-    private let session = URLSession(configuration: .ephemeral)
+    private let session: URLSession
+    private var streaming: Bool
+    private var response: Response?
 
-    init(goal: String, settings: Settings, apiKey: String) throws {
+    private struct Response {
+        let task: URLSessionTask
+        var iterator: URLSession.AsyncBytes.AsyncIterator
+        var stream = ChatStream()
+
+        // Decode only complete UTF-8 lines. Lossy decoding could change a tool argument.
+        mutating func nextLine() async throws -> String? {
+            var data = Data()
+            while let byte = try await iterator.next() {
+                if byte == 10 {
+                    if data.last == 13 { data.removeLast() }
+                    return String(data: data, encoding: .utf8)
+                }
+                data.append(byte)
+            }
+            return nil
+        }
+    }
+
+    init(goal: String, settings: Settings, apiKey: String,
+         session: URLSession = URLSession(configuration: .ephemeral)) throws {
+        self.session = session
+        self.streaming = settings.streaming
         self.settings = settings
         guard let provider = ProviderEndpoint(settings.baseURL) else { throw AgentError.invalidEndpoint }
         self.endpoint = provider.completions
@@ -40,38 +64,116 @@ final class ChatPlanner: Planner {
         ]
     }
 
-    func next() async throws -> Action {
+    func cancel() {
+        response?.task.cancel()
+        response = nil
+    }
+
+    private func makeRequest() throws -> URLRequest {
         let tools = Tool.all.filter { settings.permits($0.name) }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
+        var body: [String: Any] = [
             "model": settings.model, "messages": messages, "tool_choice": callID.isEmpty ? "required" : "auto",
             "parallel_tool_calls": false, "tools": tools.map(\.schema)
-        ], options: .sortedKeys)
-        let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
+        ]
+        if streaming { body["stream"] = true }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
+        return request
+    }
+
+    func next() async throws -> Action {
         try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
-        guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil else { throw AgentError.invalidResponse }
-        return try consume(data)
+        if let response { return try await read(response) }
+
+        let request = try makeRequest()
+        if !streaming {
+            let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
+            guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
+            return try consume(data)
+        }
+
+        let (bytes, response) = try await session.bytes(for: request, delegate: RefuseRedirects())
+        guard let http = response as? HTTPURLResponse, !Task.isCancelled else {
+            bytes.task.cancel()
+            try Task.checkCancellation()
+            throw AgentError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            bytes.task.cancel()
+            // Only retry a rejection before reading any events.
+            guard [400, 406, 415, 422, 501].contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
+            streaming = false
+            return try await next()
+        }
+        guard response.mimeType == "text/event-stream" else {
+            // Some providers ignore stream: true. Use their answer without replaying the request.
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            try Task.checkCancellation()
+            streaming = false
+            return try consume(data)
+        }
+        return try await read(Response(task: bytes.task, iterator: bytes.makeAsyncIterator()))
+    }
+
+    /// Pull just one action per loop step. Keep the cursor across approval and
+    /// observation so the next index cannot bypass policy or the step budget.
+    private func read(_ current: Response) async throws -> Action {
+        response = nil
+        let task = current.task
+        defer { if response == nil { task.cancel() } }
+        return try await withTaskCancellationHandler {
+            var cursor = current
+            while cursor.stream.completed.isEmpty && !cursor.stream.finished {
+                guard let line = try await cursor.nextLine(),
+                      apiKey.isEmpty || !line.contains(apiKey) else { throw AgentError.invalidResponse }
+                try Task.checkCancellation()
+                _ = try cursor.stream.consume(line)
+            }
+            try Task.checkCancellation()
+            if cursor.stream.completed.isEmpty { return try report(cursor.stream.text) }
+            let call = cursor.stream.completed.removeFirst()
+            guard apiKey.isEmpty || ![call.id, call.name, call.arguments].contains(where: { $0.contains(apiKey) })
+            else { throw AgentError.invalidResponse }
+            let action = try call.decode()
+            callID = call.id
+            messages.append(["role": "assistant", "tool_calls": [call.message]])
+            if !cursor.stream.finished || !cursor.stream.completed.isEmpty { response = cursor }
+            return action
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func report(_ text: String) throws -> Action {
+        // Text after a tool result can only finish a run, never trigger another action.
+        guard !callID.isEmpty, !text.isEmpty, apiKey.isEmpty || !text.contains(apiKey)
+        else { throw AgentError.invalidResponse }
+        if text.hasPrefix("done\n"),
+           let final = try? Tool.decode(name: "done", arguments: String(text.dropFirst(5))) {
+            return final
+        }
+        return .done(String(text.prefix(4096)))
     }
 
     func consume(_ data: Data) throws -> Action {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]], choices.count == 1,
               let message = choices[0]["message"] as? [String: Any],
               message["role"] as? String == "assistant" else { throw AgentError.invalidResponse }
+        let finish = choices[0]["finish_reason"] as? String
+        guard choices[0]["finish_reason"] == nil || finish == "tool_calls" || finish == "stop"
+        else { throw AgentError.invalidResponse }
         let calls = message["tool_calls"] as? [[String: Any]] ?? []
-        if calls.isEmpty, !callID.isEmpty, choices[0]["finish_reason"] as? String == "stop",
-           let report = message["content"] as? String, !report.isEmpty {
-            // Text after a tool result can only finish a run, never trigger another action.
-            if report.hasPrefix("done\n"),
-               let final = try? Tool.decode(name: "done", arguments: String(report.dropFirst(5))) {
-                return final
-            }
-            return .done(String(report.prefix(4096)))
+        if calls.isEmpty, finish == "stop",
+           let text = message["content"] as? String {
+            return try report(text)
         }
         guard calls.count == 1, calls[0]["type"] as? String == "function",
               let id = calls[0]["id"] as? String, !id.isEmpty,

@@ -3,7 +3,7 @@ import Testing
 @testable import TandemCore
 
 @MainActor
-private final class Fixture: Planner, Executor {
+final class Fixture: Planner, Executor {
     var script: [Action]
     var actions = [Action]()
     var calls = [Action]()
@@ -28,8 +28,8 @@ private final class Fixture: Planner, Executor {
         return ActionResult("ok")
     }
 
-    func run(approval: @escaping Approval = { _, _ in false }) async -> Bool {
-        await AgentLoop.run(planner: self, executor: self, settings: settings, onEvent: { event in
+    func run(planner: Planner? = nil, approval: @escaping Approval = { _, _ in false }) async -> Bool {
+        await AgentLoop.run(planner: planner ?? self, executor: self, settings: settings, onEvent: { event in
             if case .call(let action) = event { self.calls.append(action) }
             if case .result(_, let status) = event { self.statuses.append(status) }
             if case .stopped(let message) = event { self.reason = message }

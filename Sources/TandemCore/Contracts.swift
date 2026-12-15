@@ -7,6 +7,12 @@ public struct Settings: Codable, Sendable, Equatable {
     public var maxSteps = 16
     public var timeoutSeconds = 120
     public var vision = false
+    // Previously saved settings omit this key.
+    private var stream: Bool?
+    public var streaming: Bool {
+        get { stream ?? true }
+        set { stream = newValue }
+    }
     public var allowedTools: Set<String>?
 
     func permits(_ name: String) -> Bool {
@@ -95,6 +101,11 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
 @MainActor public protocol Planner {
     func next() async throws -> Action
     func observe(_ result: ActionResult)
+    func cancel()
+}
+
+public extension Planner {
+    func cancel() {}
 }
 
 @MainActor public protocol Executor {

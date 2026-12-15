@@ -1,0 +1,171 @@
+import Foundation
+import Testing
+@testable import TandemCore
+
+private final class Stub: URLProtocol, @unchecked Sendable {
+    @MainActor static var respond: (Stub) -> Void = { _ in Issue.record("Unexpected request") }
+    let stopped = AsyncStream<Void>.makeStream()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Task { @MainActor in Self.respond(self) } }
+    override func stopLoading() { stopped.continuation.finish() }
+
+    var body: [String: Any] {
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            return (try? JSONSerialization.jsonObject(with: stream) as? [String: Any]) ?? [:]
+        }
+        return (try? JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any]) ?? [:]
+    }
+
+    func start(_ status: Int = 200, type: String = "text/event-stream; charset=utf-8") {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil,
+                                       headerFields: ["Content-Type": type])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    }
+
+    func send(_ text: String) { client?.urlProtocol(self, didLoad: Data(text.utf8)) }
+    func end() { client?.urlProtocolDidFinishLoading(self) }
+}
+
+private let list = #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"list_apps","arguments":"{}"}}]}}]}"# + "\r\n\r\n"
+private let second = #"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"type_text","arguments":"{\"text\":\"test\"}"}}]}}]}"# + "\n\n"
+private let finish = #"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"# + "\n\n"
+private let json = #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"list_apps","arguments":"{}"}}]}}]}"#
+
+@Suite(.serialized) @MainActor
+struct StreamingPlannerTests {
+    private func planner(_ settings: Settings = Settings(), respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [Stub.self]
+        config.timeoutIntervalForRequest = 3
+        Stub.respond = respond
+        return try ChatPlanner(goal: "test", settings: settings, apiKey: "", session: URLSession(configuration: config))
+    }
+
+    @Test func dispatchesBeforeDoneOrEndOfConnection() async throws {
+        let planner = try planner { stub in
+            let body = stub.body
+            #expect(body["stream"] as? Bool == true)
+            #expect(body["parallel_tool_calls"] as? Bool == false)
+            stub.start()
+            stub.send(": keep-alive\r\n\r\n" + list + finish)
+            // Deliberately leave the connection open.
+        }
+        #expect(try await planner.next() == .listApps)
+    }
+
+    @Test func everyIndexGoesThroughApproval() async throws {
+        var connection: Stub?
+        let planner = try planner { stub in
+            connection = stub
+            stub.start()
+            stub.send(list + second)
+        }
+        let fixture = Fixture([])
+        var approvals = [Action]()
+        let success = await AgentLoop.run(planner: planner, executor: fixture, settings: Settings(), onEvent: { event in
+            // The server does not complete index 1 until index 0 actually executes.
+            if case .result("list_apps", .ok) = event { connection?.send(finish) }
+        }, confirm: { action, _ in
+            approvals.append(action)
+            return false
+        })
+        #expect(!success)
+        #expect(approvals == [.typeText("test")])
+        #expect(fixture.actions == [.listApps])
+    }
+
+    @Test func invalidOrAbortedStreamNeverDispatchesOrRetries() async throws {
+        for stream in [
+            list, list + "data: [DONE]\n\n", list + "data: broken\n\n" + finish,
+            list.replacingOccurrences(of: "{}", with: "{") + finish,
+            list + finish.replacingOccurrences(of: "tool_calls", with: "length")
+        ] {
+            var requests = 0
+            let planner = try planner { stub in
+                requests += 1
+                stub.start()
+                stub.send(stream)
+                stub.end()
+            }
+            let fixture = Fixture([])
+            let result = await fixture.run(planner: planner)
+            #expect(!result)
+            #expect(requests == 1)
+            #expect(fixture.calls.isEmpty)
+            #expect(fixture.actions.isEmpty)
+            #expect(fixture.reason == AgentError.invalidResponse.localizedDescription ||
+                    fixture.reason == AgentError.invalidCall.localizedDescription)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopCancelsTheOpenRequest() async throws {
+        let (started, start) = AsyncStream<AsyncStream<Void>>.makeStream()
+        let planner = try planner { stub in
+            stub.start()
+            stub.send(list)
+            start.yield(stub.stopped.stream)
+            start.finish()
+        }
+        let fixture = Fixture([])
+        let task = Task { await fixture.run(planner: planner) }
+        var requests = started.makeAsyncIterator()
+        let stopped = try #require(await requests.next())
+        task.cancel()
+        #expect(await task.value == false)
+        for await _ in stopped {}
+        #expect(fixture.reason == "Cancelled.")
+        #expect(fixture.calls.isEmpty)
+        #expect(fixture.actions.isEmpty)
+    }
+
+    @Test func streamingDefaultsOnForExistingPreferencesAndCanBeDisabled() async throws {
+        var settings = Settings()
+        settings.instructions = "custom"
+        let old = try JSONEncoder().encode(settings)
+        settings = try JSONDecoder().decode(Settings.self, from: old)
+        #expect(settings.streaming)
+        #expect(settings.instructions == "custom")
+        settings.streaming = false
+        let saved = try JSONEncoder().encode(settings)
+        #expect(try !JSONDecoder().decode(Settings.self, from: saved).streaming)
+        let planner = try planner(settings) { stub in
+            let body = stub.body
+            #expect(body["stream"] == nil)
+            #expect(body["parallel_tool_calls"] as? Bool == false)
+            stub.start(type: "application/json")
+            stub.send(json)
+            stub.end()
+        }
+        #expect(try await planner.next() == .listApps)
+    }
+
+    @Test func fallsBackOnceAndRemembersForSubsequentRequests() async throws {
+        for reject in [true, false] {
+            var requests = 0
+            let planner = try planner { stub in
+                requests += 1
+                let body = stub.body
+                #expect((body["stream"] as? Bool ?? false) == (requests == 1))
+                if requests == (reject ? 3 : 2) {
+                    let messages = body["messages"] as? [[String: Any]]
+                    #expect(messages?.last?["tool_call_id"] as? String == "a")
+                }
+                if reject && requests == 1 {
+                    stub.start(400, type: "application/json")
+                } else {
+                    stub.start(type: "application/json")
+                    stub.send(json)
+                }
+                stub.end()
+            }
+            #expect(try await planner.next() == .listApps)
+            planner.observe(ActionResult("ok"))
+            #expect(try await planner.next() == .listApps)
+            #expect(requests == (reject ? 3 : 2))
+        }
+    }
+}
