@@ -145,7 +145,7 @@ final class ChatPlanner: Planner {
         }
         let task = bytes.task
         // Keep a potential key prefix private until the next fragment rules it out.
-        let holdBack = max(0, apiKey.count - 1)
+        let maxPrefix = max(0, apiKey.count - 1)
         var tail = ""
         let stream = try await withTaskCancellationHandler {
             defer { task.cancel() }
@@ -158,8 +158,10 @@ final class ChatPlanner: Planner {
                 if let text = try stream.consume(payload), !text.isEmpty {
                     let window = tail + text
                     guard apiKey.isEmpty || !window.contains(apiKey) else { throw AgentError.invalidResponse }
-                    let visible = window.dropLast(holdBack)
-                    tail = String(window.suffix(holdBack))
+                    var prefix = window.suffix(maxPrefix)
+                    while !prefix.isEmpty && !apiKey.starts(with: prefix) { prefix.removeFirst() }
+                    let visible = window[..<prefix.startIndex]
+                    tail = String(prefix)
                     if !visible.isEmpty { onEvent(.assistantText(String(visible))) }
                 }
             }

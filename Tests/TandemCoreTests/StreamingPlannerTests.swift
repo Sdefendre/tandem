@@ -117,6 +117,23 @@ struct StreamingPlannerTests {
         #expect(fixture.actions == [.listApps])
     }
 
+    @Test func shortNarrationStreamsImmediatelyWithALongKey() async throws {
+        var fragments = [String]()
+        let narration = ["Checking which ", "apps are running…"]
+        let planner = try planner(apiKey: String(repeating: "MARKER", count: 20), onEvent: { event in
+            if case .assistantText(let text) = event { fragments.append(text) }
+        }) { stub in
+            stub.start()
+            for part in narration {
+                stub.send(#"data: {"choices":[{"delta":{"content":"\#(part)"}}]}"# + "\n\n")
+            }
+            stub.send(list + finish)
+            stub.end()
+        }
+        #expect(try await planner.next() == .listApps)
+        #expect(fragments == narration)
+    }
+
     @Test func holdsBackSplitMarkerAndFlushesOnlySafeText() async throws {
         for echo in [true, false] {
             var fragments = [String]()
@@ -136,7 +153,7 @@ struct StreamingPlannerTests {
             } else {
                 #expect(try await planner.next() == .listApps)
                 #expect(fragments.joined() == "safe MARKET")
-                #expect(fragments.last == "ARKET")
+                #expect(fragments == ["safe ", "MARKET"])
             }
         }
     }
