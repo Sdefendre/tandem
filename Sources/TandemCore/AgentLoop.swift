@@ -7,8 +7,6 @@ enum AgentLoop {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
         let work = Task {
-            // A response may still be open during review or at the step limit.
-            defer { planner.cancel() }
             func check() throws {
                 try Task.checkCancellation()
                 if ContinuousClock.now >= deadline { throw CancellationError() }

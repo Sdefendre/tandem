@@ -20,12 +20,9 @@ final class ChatPlanner: Planner {
     private let session: URLSession
     private let onEvent: Trail
     private var streaming: Bool
-    private var response: Response?
 
     private struct Response {
-        let task: URLSessionTask
         var iterator: URLSession.AsyncBytes.AsyncIterator
-        var stream = ChatStream()
 
         // Decode only complete UTF-8 lines. Lossy decoding could change a tool argument.
         mutating func nextLine() async throws -> String? {
@@ -66,11 +63,6 @@ final class ChatPlanner: Planner {
         ]
     }
 
-    func cancel() {
-        response?.task.cancel()
-        response = nil
-    }
-
     private func makeRequest() throws -> URLRequest {
         let tools = Tool.all.filter { settings.permits($0.name) }
         var request = URLRequest(url: endpoint)
@@ -88,8 +80,6 @@ final class ChatPlanner: Planner {
 
     func next() async throws -> Action {
         try Task.checkCancellation()
-        if let response { return try await read(response) }
-
         let request = try makeRequest()
         let first = callID.isEmpty
         let start = ContinuousClock.now
@@ -130,39 +120,32 @@ final class ChatPlanner: Planner {
             streaming = false
             return try consume(data)
         }
-        return try await read(Response(task: bytes.task, iterator: bytes.makeAsyncIterator()))
-    }
-
-    /// Pull just one action per loop step. Keep the cursor across approval and
-    /// observation so the next index cannot bypass policy or the step budget.
-    private func read(_ current: Response) async throws -> Action {
-        response = nil
-        let task = current.task
-        defer { if response == nil { task.cancel() } }
-        return try await withTaskCancellationHandler {
-            var cursor = current
-            while cursor.stream.completed.isEmpty && !cursor.stream.finished {
+        let task = bytes.task
+        let stream = try await withTaskCancellationHandler {
+            defer { task.cancel() }
+            var cursor = Response(iterator: bytes.makeAsyncIterator())
+            var stream = ChatStream()
+            while !stream.finished {
                 guard let line = try await cursor.nextLine(),
                       apiKey.isEmpty || !line.contains(apiKey) else { throw AgentError.invalidResponse }
                 try Task.checkCancellation()
-                if let text = try cursor.stream.consume(line), !text.isEmpty {
-                    guard apiKey.isEmpty || !cursor.stream.text.contains(apiKey) else { throw AgentError.invalidResponse }
+                if let text = try stream.consume(line), !text.isEmpty {
+                    guard apiKey.isEmpty || !stream.text.contains(apiKey) else { throw AgentError.invalidResponse }
                     onEvent(.assistantText(text))
                 }
             }
-            try Task.checkCancellation()
-            if cursor.stream.completed.isEmpty { return try report(cursor.stream.text) }
-            let call = cursor.stream.completed.removeFirst()
-            guard apiKey.isEmpty || ![call.id, call.name, call.arguments].contains(where: { $0.contains(apiKey) })
-            else { throw AgentError.invalidResponse }
-            let action = try call.decode()
-            callID = call.id
-            messages.append(["role": "assistant", "tool_calls": [call.message]])
-            if !cursor.stream.finished || !cursor.stream.completed.isEmpty { response = cursor }
-            return action
+            return stream
         } onCancel: {
             task.cancel()
         }
+        try Task.checkCancellation()
+        guard let call = stream.completed else { return try report(stream.text) }
+        guard apiKey.isEmpty || ![call.id, call.name, call.arguments].contains(where: { $0.contains(apiKey) })
+        else { throw AgentError.invalidResponse }
+        let action = try call.decode()
+        callID = call.id
+        messages.append(["role": "assistant", "tool_calls": [call.message]])
+        return action
     }
 
     private func report(_ text: String) throws -> Action {

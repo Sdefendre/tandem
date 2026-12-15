@@ -31,7 +31,7 @@ private final class Stub: URLProtocol, @unchecked Sendable {
 }
 
 private let list = #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"list_apps","arguments":"{}"}}]}}]}"# + "\r\n\r\n"
-private let second = #"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"type_text","arguments":"{\"text\":\"test\"}"}}]}}]}"# + "\n\n"
+private let sensitive = #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"type_text","arguments":"{\"text\":\"test\"}"}}]}}]}"# + "\n\n"
 private let finish = #"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"# + "\n\n"
 private let json = #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"list_apps","arguments":"{}"}}]}}]}"#
 
@@ -84,25 +84,40 @@ struct StreamingPlannerTests {
         #expect(fixture.actions == [.listApps])
     }
 
-    @Test func everyIndexGoesThroughApproval() async throws {
-        var connection: Stub?
+    @Test func sensitiveCallRequiresApprovalAfterFinish() async throws {
         let planner = try planner { stub in
-            connection = stub
             stub.start()
-            stub.send(list + second)
+            stub.send(sensitive + finish)
         }
         let fixture = Fixture([])
         var approvals = [Action]()
-        let success = await AgentLoop.run(planner: planner, executor: fixture, settings: Settings(), onEvent: { event in
-            // The server does not complete index 1 until index 0 actually executes.
-            if case .result("list_apps", .ok) = event { connection?.send(finish) }
-        }, confirm: { action, _ in
+        let success = await fixture.run(planner: planner) { action, _ in
             approvals.append(action)
             return false
-        })
+        }
         #expect(!success)
         #expect(approvals == [.typeText("test")])
-        #expect(fixture.actions == [.listApps])
+        #expect(fixture.actions.isEmpty)
+    }
+
+    @Test func listAndDoneInOneResponseFailInBothModes() async throws {
+        let done = #"{"type":"function","id":"b","function":{"name":"done","arguments":"{\"message\":\"ok\"}"}}"#
+        let next = #"data: {"choices":[{"delta":{"tool_calls":[{"index":1,\#(done.dropFirst())]}}]}"# + "\n\n"
+        let buffered = json.replacingOccurrences(of: "}]}}", with: "}," + done + "]}}")
+        for streaming in [true, false] {
+            var settings = Settings()
+            settings.streaming = streaming
+            let planner = try planner(settings) { stub in
+                stub.start(type: streaming ? "text/event-stream" : "application/json")
+                stub.send(streaming ? list + next + finish : buffered)
+                stub.end()
+            }
+            let fixture = Fixture([])
+            #expect(await fixture.run(planner: planner) == false)
+            #expect(fixture.reason == AgentError.invalidResponse.localizedDescription)
+            #expect(fixture.calls.isEmpty)
+            #expect(fixture.actions.isEmpty)
+        }
     }
 
     @Test func invalidOrAbortedStreamNeverDispatchesOrRetries() async throws {
@@ -128,19 +143,6 @@ struct StreamingPlannerTests {
             #expect(fixture.reason == AgentError.invalidResponse.localizedDescription ||
                     fixture.reason == AgentError.invalidCall.localizedDescription)
         }
-    }
-
-    @Test func abortAfterIndexChangeDoesNotDispatchThePendingCall() async throws {
-        let planner = try planner { stub in
-            stub.start()
-            stub.send(list + second)
-            stub.end()
-        }
-        let fixture = Fixture([])
-        #expect(await fixture.run(planner: planner) == false)
-        #expect(fixture.calls == [.listApps])
-        #expect(fixture.actions == [.listApps])
-        #expect(fixture.reason == AgentError.invalidResponse.localizedDescription)
     }
 
     @Test(.timeLimit(.minutes(1))) func stopCancelsTheOpenRequest() async throws {

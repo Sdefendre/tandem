@@ -103,11 +103,6 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
 @MainActor public protocol Planner {
     func next() async throws -> Action
     func observe(_ result: ActionResult)
-    func cancel()
-}
-
-public extension Planner {
-    func cancel() {}
 }
 
 @MainActor public protocol Executor {

@@ -8,29 +8,44 @@ struct ChatStreamTests {
         for line in [
             ": ping", "",
             #"data: {"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a","type":"function"}]}}]}"#,
-            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"type_"}}]}}]}"#,
+            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"type_"}}]}}]}"#,
             #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"text","arguments":"{\"text\":\"hel"}}]}}]}"#,
-            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"lo\\"}}]}}]}"#,
+            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"type_text","arguments":"lo\\"}}]}}]}"#,
             #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"nworld\"}"}}]}}]}"#
         ] {
             _ = try stream.consume(line)
-            #expect(stream.completed.isEmpty)
+            #expect(stream.completed == nil)
         }
         _ = try stream.consume(#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)
         #expect(stream.finished)
-        #expect(stream.completed.first?.id == "ab")
-        #expect(try stream.completed.first?.decode() == .typeText("hello\nworld"))
+        #expect(stream.completed?.id == "a")
+        #expect(try stream.completed?.decode() == .typeText("hello\nworld"))
         _ = try stream.consume("data: [DONE]")
-        #expect(stream.completed.count == 1)
+        #expect(stream.completed != nil)
     }
 
-    @Test func advancingIndexSealsOnlyThePreviousCall() throws {
+    @Test func rejectsDuplicateBackwardsAndNonzeroIndices() {
+        for parts in [#"{"index":0},{"index":0}"#, #"{"index":0},{"index":1}"#, #"{"index":1}"#, #"{"index":-1}"#] {
+            var stream = ChatStream()
+            let frame = #"data: {"choices":[{"delta":{"tool_calls":[\#(parts)]}}]}"#
+            #expect(throws: AgentError.invalidResponse) { try stream.consume(frame) }
+            #expect(stream.completed == nil)
+        }
+    }
+
+    @Test func invalidFramesLeaveCallAndTextUnchanged() throws {
         var stream = ChatStream()
-        _ = try stream.consume(#"data:{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{}"}},{"index":1,"id":"b"}]}}]}"#)
-        #expect(!stream.finished)
-        #expect(try stream.completed.map { try $0.decode() } == [.listApps])
-        _ = try stream.consume(#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"get_ui_tree","arguments":"{}"}}]},"finish_reason":"stop"}]}"#)
-        #expect(try stream.completed.map { try $0.decode() } == [.listApps, .getUITree])
+        _ = try stream.consume(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{"}}]}}]}"#)
+        for line in [
+            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b"}]}}]}"#,
+            #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"_late"}}]}}]}"#,
+            #"data: {"choices":[{"delta":{"content":"ignored","tool_calls":[{"index":0,"function":{"arguments":"!"}}]},"finish_reason":"length"}]}"#
+        ] {
+            #expect(throws: AgentError.invalidResponse) { try stream.consume(line) }
+            #expect(!stream.finished && stream.text.isEmpty)
+        }
+        _ = try stream.consume(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"}"}}]},"finish_reason":"stop"}]}"#)
+        #expect(try stream.completed?.decode() == .listApps)
     }
 
     @Test func badFramesCannotFinishACall() throws {
@@ -43,7 +58,7 @@ struct ChatStreamTests {
             var stream = ChatStream()
             _ = try stream.consume(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{}"}}]}}]}"#)
             #expect(throws: AgentError.invalidResponse) { try stream.consume(line) }
-            #expect(stream.completed.isEmpty)
+            #expect(stream.completed == nil)
         }
     }
 
