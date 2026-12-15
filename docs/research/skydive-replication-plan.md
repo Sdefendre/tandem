@@ -138,10 +138,10 @@ try await stream.startCapture()
 
 ### Jarhead
 
-**Documented** — In his [December 14, 2026 reply to @saadkamal][jarpost], Kevin Liu (@kevskgs) described Jarhead as an open-source alternative he’d maintained for a couple of months. The [README at `2308cfbe`][jarreadme] describes the following behavior.
+**Documented** — In his [reply to @saadkamal][jarpost] on December 14, 2026 (ET), Kevin Liu (@kevskgs) described Jarhead as an open-source alternative he’d maintained for a couple of months. The [README at `2308cfbe`][jarreadme] describes the following behavior.
 
-- **Wake and voice.** While Jarhead sleeps, Apple’s on-device recognizer listens for “jarhead.” Touch ID, Apple Watch, the Mac password or a passphrase unlocks the session. Three failed attempts lock it for one minute. GPT-Live-1 listens while speaking. Saying “stop” interrupts the reply and the work but leaves the session open.
-- **Threads.** Up to three named threads can run alongside the main one. Each has its own budget and brain (Codex, Claude Code, an API key or a local model via Ollama, LM Studio or llama.cpp). Background work uses Apple events while the screen lane controls the UI.
+- **Wake and voice.** While Jarhead sleeps, Apple’s on-device recognizer can listen for a wake phrase such as “jarhead.” [Optional wake authentication][jarwake] accepts Touch ID, Apple Watch, the Mac password or a passphrase. Three failed attempts lock the wake gate for one minute. GPT-Live-1 listens while speaking. Saying “stop” interrupts the reply and the work but leaves the session open.
+- **Threads.** All threads use the same brain provider (e.g., Codex, Claude Code, a hosted API or a local model via Ollama, LM Studio or llama.cpp). When the provider supports parallel threads, up to three named threads can run alongside the main one, each with its own session and budget. Background work uses Apple events while the screen lane controls the UI.
 - **Controls.** Jarhead uses a Dynamic Island–style panel at the notch or a floating blob if no display has a notch. Each display has a click-through overlay for circles, arrows, rectangles, text and freehand strokes. Ctrl-Option-C lets the user circle a target to ask about it.
 - **Policy.** Jarhead runs safe actions, asks once per call that requires confirmation and blocks actions on its refuse list. Scoped grants can cover repeats, but sending, paying, deleting, posting and purchasing always require confirmation. An append-only ledger records each step.
 
@@ -179,7 +179,7 @@ try await stream.startCapture()
 
 ### Skydive Speech (unranked follow-up)
 
-**Documented** — In his [December 14, 2026 post][badejo], Ben Badejo said Skydive lacked spoken replies. He used Codex to build Skydive Speech and was fixing cutoffs as text streamed in. He planned a free release. The tool was unpublished at the time, with no repository to cite.
+**Documented** — In his [post][badejo] on December 14, 2026 (ET), Ben Badejo said Skydive lacked spoken replies. He used Codex to build Skydive Speech and was fixing cutoffs as text streamed in. He planned a free release. The post didn’t link to a repository.
 
 **Inference** — Keep spoken replies optional and low priority until live voice (rank 5) can detect interruptions. For streaming text-to-speech, buffer text until a sentence boundary arrives, then queue that sentence once as an [`AVSpeechUtterance`][utterance] with macOS’s built-in [`AVSpeechSynthesizer`][synth]. On barge-in or Stop, silence playback immediately and discard queued and incoming text from that reply.
 
@@ -267,7 +267,8 @@ try await stream.startCapture()
 [jarpost]: https://x.com/kevskgs/status/2132646838704771278
 [jarreadme]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/README.md#what-it-does
 [jarmit]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/LICENSE
-[jarshapes]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/README.md?plain=1#L215-L219
+[jarwake]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/apps/mac/README.md?plain=1#L360-L378
+[jarshapes]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/apps/mac/Sources/Jarhead/UI/Overlay/OverlayAnnotations.swift#L38-L43
 [jarprefire]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/README.md?plain=1#L366-L367
 [wakeauth]: https://developer.apple.com/documentation/localauthentication/lacontext/evaluatepolicy(_:localizedreason:reply:)
 [badejo]: https://x.com/BenjaminBadejo/status/2132626846844158179
