@@ -75,7 +75,7 @@ flowchart TB
 | 5 | Target-specific EAGLE-3 draft | [SafeAILab/EAGLE][eagle] + [AngelSlim head][angel] | [Apache-2.0 code][eagle-l], [Apache-2.0 head with notices][angel-l] | Potentially medium across model calls, acceptance dependent (inference) | Medium | llama-server behind `ChatPlanner` |
 | 6 | AX change notifications | [tmandry/AXSwift][axswift] | [MIT][axswift-l] | Medium on multi-step flows with observable changes (inference) | Medium | `MacExecutor` result verification |
 | 7 | History lookup, then independent Qwen draft | [llama.cpp][llama] + [Qwen3-0.6B][draft] | [MIT][llama-l] + [Apache-2.0][draftlic] | Medium to negative on short calls (inference) | Low | Server-only alternatives to rank 5 |
-| 8 | Bounded AX traversal | [StoicEnso/OpenSky][sky] | [MIT][sky-l] | Medium on slow or stale windows (inference) | Low | `AXReader.snapshot` |
+| 8 | Bounded AX traversal | [StoicEnso/opensky-computer-use][sky] | [MIT][sky-l] | Medium on slow or stale windows (inference) | Low | `AXReader.snapshot` |
 | 9 | Crop-only descriptions | [SmolVLM][smol] | [Apache-2.0 code][smol-l] and [weights][smolw] | Conditional on AX misses and a larger visual baseline (inference) | Medium | Local `Grounder` |
 | 10 | Native inference option | [MLX Swift LM][swiftlm] | [MIT][swiftlm-l] | Uncertain after model loading and contention (inference) | High | Alternate `Planner` or `Grounder` |
 
