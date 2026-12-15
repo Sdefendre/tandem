@@ -1,0 +1,4 @@
+{"event":"call","time":"2026-12-14T23:56:58Z","tool":"create_note"}
+{"event":"result","status":"ok","time":"2026-12-14T23:56:58Z","tool":"create_note"}
+{"event":"call","time":"2026-12-14T23:56:58Z","tool":"done"}
+{"event":"finished","time":"2026-12-14T23:56:58Z"}

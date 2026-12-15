@@ -1,0 +1,5 @@
+{"event":"call","time":"2026-12-14T23:55:04Z","tool":"open_url"}
+{"event":"confirmation","time":"2026-12-14T23:55:04Z","tool":"open_url"}
+{"event":"result","status":"failed","time":"2026-12-14T23:55:12Z","tool":"open_url"}
+{"event":"call","time":"2026-12-14T23:55:14Z","tool":"done"}
+{"event":"finished","time":"2026-12-14T23:55:14Z"}

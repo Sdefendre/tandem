@@ -1,0 +1,4 @@
+{"event":"call","time":"2026-12-14T23:57:17Z","tool":"list_apps"}
+{"event":"result","status":"ok","time":"2026-12-14T23:57:17Z","tool":"list_apps"}
+{"event":"call","time":"2026-12-14T23:57:17Z","tool":"done"}
+{"event":"finished","time":"2026-12-14T23:57:17Z"}

@@ -1,0 +1,5 @@
+{"event":"call","time":"2026-12-14T23:59:22Z","tool":"run_applescript"}
+{"event":"confirmation","time":"2026-12-14T23:59:22Z","tool":"run_applescript"}
+{"event":"result","status":"ok","time":"2026-12-14T23:59:26Z","tool":"run_applescript"}
+{"event":"call","time":"2026-12-14T23:59:26Z","tool":"done"}
+{"event":"finished","time":"2026-12-14T23:59:26Z"}

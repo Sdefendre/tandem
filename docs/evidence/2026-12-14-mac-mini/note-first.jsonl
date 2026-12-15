@@ -1,0 +1,3 @@
+{"event":"call","time":"2026-12-14T23:53:49Z","tool":"create_note"}
+{"event":"result","status":"ok","time":"2026-12-14T23:53:49Z","tool":"create_note"}
+{"event":"stopped","reason":"Expected exactly one tool call. Check the model's tool support.","time":"2026-12-14T23:54:46Z"}

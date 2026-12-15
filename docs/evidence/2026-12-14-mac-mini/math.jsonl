@@ -1,0 +1,3 @@
+{"event":"call","time":"2026-12-14T23:57:23Z","tool":"run_applescript"}
+{"event":"confirmation","time":"2026-12-14T23:57:23Z","tool":"run_applescript"}
+{"event":"stopped","reason":"Approval declined.","time":"2026-12-14T23:57:28Z"}

@@ -1,0 +1,5 @@
+com.apple.mail -600
+com.apple.iCal -1744
+com.apple.Safari -600
+com.apple.finder -1744
+com.apple.TextEdit -600

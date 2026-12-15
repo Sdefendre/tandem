@@ -1,0 +1,4 @@
+{"event":"call","folder":"downloads","time":"2026-12-14T23:55:30Z","tool":"open_folder"}
+{"event":"result","status":"failed","time":"2026-12-14T23:55:34Z","tool":"open_folder"}
+{"event":"call","time":"2026-12-14T23:55:35Z","tool":"done"}
+{"event":"finished","time":"2026-12-14T23:55:35Z"}
