@@ -14,13 +14,13 @@ struct LiveFrame: Sendable {
 // ScreenCaptureKit invokes the sample handler on queue. All selector state stays there.
 final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "tandem.capture")
-    private let channel = AsyncThrowingStream.makeStream(of: LiveFrame.self, bufferingPolicy: .bufferingNewest(1))
-    var frames: AsyncThrowingStream<LiveFrame, Error> { channel.stream }
+    private typealias Frames = AsyncThrowingStream<LiveFrame, Error>
+    private var channel: (stream: Frames, continuation: Frames.Continuation)? =
+        Frames.makeStream(bufferingPolicy: .bufferingNewest(1))
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let options: LiveVisionOptions
     private var selector: FrameSelector
     private var latestTime: UInt64 = 0
-    private var stopped = false
     private let onFailure: @Sendable () -> Void
 
     init(options: LiveVisionOptions, onFailure: @escaping @Sendable () -> Void) {
@@ -31,7 +31,7 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
 
     func latest() throws -> UInt64 {
         try queue.sync {
-            guard !stopped else { throw AgentError.captureFailed }
+            guard channel != nil else { throw AgentError.captureFailed }
             return latestTime
         }
     }
@@ -41,43 +41,42 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func next(after time: UInt64) async throws -> LiveFrame {
+        guard let channel = queue.sync(execute: { self.channel }) else { throw AgentError.captureFailed }
         let timer = Task {
             try await Task.sleep(for: .seconds(5))
             channel.continuation.finish(throwing: AgentError.frameTimeout)
         }
         defer { timer.cancel() }
-        for try await frame in frames where frame.capturedAt > time { return frame }
+        for try await frame in channel.stream where frame.capturedAt > time { return frame }
         try Task.checkCancellation()
         throw AgentError.captureFailed
     }
 
     func finish() {
-        queue.sync {
-            stopped = true
-            channel.continuation.finish()
-        }
+        queue.sync { close() }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { self.fail() }
+        queue.async { self.close(error: .captureFailed) }
     }
 
-    private func fail() {
-        guard !stopped else { return }
-        stopped = true
-        channel.continuation.finish(throwing: AgentError.captureFailed)
-        onFailure()
+    private func close(error: AgentError? = nil) {
+        guard let channel else { return }
+        self.channel = nil
+        selector = FrameSelector(threshold: options.threshold)
+        channel.continuation.finish(throwing: error)
+        if error != nil { onFailure() }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, !stopped, sampleBuffer.isValid,
+        guard type == .screen, channel != nil, sampleBuffer.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false)
                 as? [[SCStreamFrameInfo: Any]], let info = attachments.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
               let time = info[.displayTime] as? UInt64, let buffer = sampleBuffer.imageBuffer else { return }
         let dirty = (info[.dirtyRects] as? [NSValue]).map { !$0.isEmpty }
         do { try process(buffer, at: time, dirty: dirty) }
-        catch { fail() }
+        catch { close(error: .captureFailed) }
     }
 
     func process(_ buffer: CVPixelBuffer, at time: UInt64, dirty: Bool?) throws {
@@ -94,7 +93,7 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         let frame = LiveFrame(jpeg: jpeg, size: size, capturedAt: time,
                               selectionMS: Self.ms(time, selected), encodeMS: Self.ms(selected, encoded))
         latestTime = time
-        channel.continuation.yield(frame)
+        channel?.continuation.yield(frame)
     }
 
     private static func ms(_ start: UInt64, _ end: UInt64) -> Double {

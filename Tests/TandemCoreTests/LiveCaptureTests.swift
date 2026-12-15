@@ -27,16 +27,35 @@ struct LiveCaptureTests {
             try output.process(buffer(200), at: 2, dirty: true)
             try output.process(buffer(200), at: 3, dirty: false)
         }
-        output.finish()
-        var frames = [LiveFrame]()
-        for try await frame in output.frames { frames.append(frame) }
-        #expect(frames.count == 1)
-        let frame = try #require(frames.first)
+        defer { output.finish() }
+        let frame = try await output.next(after: 0)
         #expect(frame.capturedAt == 2)
         let source = try #require(CGImageSourceCreateWithData(frame.jpeg as CFData, nil))
         let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
         #expect(image.width == 130 && image.height == 72)
         #expect(frame.size == FrameSize(width: image.width, height: image.height))
+    }
+
+    @Test func stopDiscardsAnUnreadFrame() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
+        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        output.finish()
+        await #expect(throws: AgentError.captureFailed) { try await output.next(after: 0) }
+    }
+
+    @Test func refreshRejectsQueuedFramesAndAcceptsNewUnchangedPixels() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: {})
+        defer { output.finish() }
+        try output.queue.sync { try output.process(buffer(32), at: 1, dirty: nil) }
+        let first = try await output.next(after: 0)
+        #expect(first.capturedAt == 1)
+        output.refresh(after: 3)
+        try output.queue.sync {
+            try output.process(buffer(200), at: 2, dirty: true)
+            try output.process(buffer(32), at: 4, dirty: false)
+        }
+        let fresh = try await output.next(after: 3)
+        #expect(fresh.capturedAt == 4)
     }
 
     private func buffer(_ luma: UInt8) throws -> CVPixelBuffer {
