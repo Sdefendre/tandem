@@ -134,6 +134,26 @@ try await stream.startCapture()
 | [saadkamal/opensky][opensky] · [post][saad] | Cross-platform voice and text control | Study screen and speech updates |
 | [StoicEnso/opensky-computer-use][ihusan] · [post][openx] | Background tabs, Mac apps and desktop handoff | Compare explicit takeover |
 | [cristicretu/diri][diri] · [2.0 thread][dirix] | Background Mac actions with replay | Compare the action trail without retaining frames |
+| [Kevin-Liu-01/Jarhead][jarhead] · [site][jarsite] | Voice control for macOS with an AX-first Swift helper (“hands”) | Compare how background work and screen control share Stop |
+
+### Jarhead
+
+**Documented** — In his [December 14, 2026 reply to @saadkamal][jarpost], Kevin Liu (@kevskgs) described Jarhead as an open-source alternative he’d maintained for a couple of months. The [README at `2308cfbe`][jarreadme] describes the following behavior.
+
+- **Wake and voice.** While Jarhead sleeps, Apple’s on-device recognizer listens for “jarhead.” Touch ID, Apple Watch, the Mac password or a passphrase unlocks the session. Three failed attempts lock it for one minute. GPT-Live-1 listens while speaking. Saying “stop” interrupts the reply and the work but leaves the session open.
+- **Threads.** Up to three named threads can run alongside the main one. Each has its own budget and brain (Codex, Claude Code, an API key or a local model via Ollama, LM Studio or llama.cpp). Background work uses Apple events while the screen lane controls the UI.
+- **Controls.** Jarhead uses a Dynamic Island–style panel at the notch or a floating blob if no display has a notch. Each display has a click-through overlay for circles, arrows, rectangles, text and freehand strokes. Ctrl-Option-C lets the user circle a target to ask about it.
+- **Policy.** Jarhead runs safe actions, asks once per call that requires confirmation and blocks actions on its refuse list. Scoped grants can cover repeats, but sending, paying, deleting, posting and purchasing always require confirmation. An append-only ledger records each step.
+
+**Documented** — [Jarhead][jarmit] (Copyright (c) 2026 Kevin Liu) and [Tandem](../../LICENSE) both use MIT. Tandem can adapt the ideas and reuse code with Jarhead’s copyright and permission notices intact.
+
+### **Inference** — What Tandem can learn from Jarhead
+
+- **Parallel actions (§§1, 5).** Implement takeover and yield before running background tasks alongside a single screen controller. Give each thread its own approvals and Stop button. Keep a global Stop.
+- **Wake word (§3).** After local detection, request Touch ID through LocalAuthentication’s [`LAContext.evaluatePolicy`][wakeauth]. Unlocking a session grants no action approvals.
+- **Status and Stop (§§2, 5).** Show live capture status and Stop in the notch island or a floating control on Macs without a notch.
+- **Annotations (§4).** Use [Jarhead’s overlay shapes][jarshapes] to test placement and click-through across displays.
+- **Partial speech (§3).** Test Jarhead’s [120 ms prefire window][jarprefire] for previewing a circle when the partial transcript stabilizes. Cancel on correction. Wait for final intent and approval before acting.
 
 ## Ranked implementation plan
 
@@ -156,6 +176,12 @@ try await stream.startCapture()
 | 7. Bounded sequential batches | 3 × 2 = 6 | `batchReads` · `Tools.swift`, `ChatPlanner.swift`, `AgentLoop.swift`, `CLI/CLI.swift` | Start read-only. Decline child two, exhaust step budget and change focus. Require separate reviews and trail entries. | Turns and time per verified task, abandoned tails |
 
 **Inference** — Extend [`CoreTests`](../../Tests/TandemCoreTests/CoreTests.swift) and [`LoopTests`](../../Tests/TandemCoreTests/LoopTests.swift) with synthetic fixtures. Repeat disposable TextEdit, Finder and local canvas tasks on one unlocked Mac. Pin the display, model build and quantization unless varying that factor. Time with `ContinuousClock`, recording counts and durations only. Report median and p95 for screen change to click, approval wait and total task duration. Verify outcomes independently. Reject faster variants that reduce success or bypass a review.
+
+### Skydive Speech (unranked follow-up)
+
+**Documented** — In his [December 14, 2026 post][badejo], Ben Badejo said Skydive lacked spoken replies. He used Codex to build Skydive Speech and was fixing cutoffs as text streamed in. He planned a free release. The tool was unpublished at the time, with no repository to cite.
+
+**Inference** — Keep spoken replies optional and low priority until live voice (rank 5) can detect interruptions. For streaming text-to-speech, buffer text until a sentence boundary arrives, then queue that sentence once as an [`AVSpeechUtterance`][utterance] with macOS’s built-in [`AVSpeechSynthesizer`][synth]. On barge-in or Stop, silence playback immediately and discard queued and incoming text from that reply.
 
 [launch]: https://openai.com/index/meet-skydive/
 [card]: https://deploymentsafety.openai.com/gpt-6-1-terra/skydive
@@ -236,3 +262,14 @@ try await stream.startCapture()
 [openx]: https://x.com/ihusanadam00/status/2132524574159843488
 [diri]: https://github.com/cristicretu/diri
 [dirix]: https://x.com/cristicrtu/status/2132514689686884686
+[jarhead]: https://github.com/Kevin-Liu-01/Jarhead
+[jarsite]: https://jarhead.kevinliu.studio
+[jarpost]: https://x.com/kevskgs/status/2132646838704771278
+[jarreadme]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/README.md#what-it-does
+[jarmit]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/LICENSE
+[jarshapes]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/README.md?plain=1#L215-L219
+[jarprefire]: https://github.com/Kevin-Liu-01/Jarhead/blob/2308cfbeb050a9873c995655d202c730fa3a19e6/README.md?plain=1#L366-L367
+[wakeauth]: https://developer.apple.com/documentation/localauthentication/lacontext/evaluatepolicy(_:localizedreason:reply:)
+[badejo]: https://x.com/BenjaminBadejo/status/2132626846844158179
+[utterance]: https://developer.apple.com/documentation/avfaudio/avspeechutterance
+[synth]: https://developer.apple.com/documentation/avfaudio/avspeechsynthesizer
