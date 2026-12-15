@@ -1,8 +1,8 @@
 import Foundation
 
 public struct Settings: Codable, Sendable, Equatable {
-    public var baseURL = "https://api.openai.com/v1"
-    public var model = "gpt-4.1-mini"
+    public var baseURL = "http://127.0.0.1:18642/v1"
+    public var model = "Qwen3-1.7B-Q4_K_M"
     public var instructions = ""
     public var maxSteps = 16
     public var timeoutSeconds = 120
