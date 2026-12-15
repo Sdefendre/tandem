@@ -105,6 +105,35 @@ struct LiveCaptureTests {
         await output.finish()
     }
 
+    #if compiler(>=6.1)
+    @Test @available(macOS 15.4, *)
+    func cancelledReaderWaitsForResetBeforeAnImmediateRetry() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        let readerQueue = DispatchQueue(label: "tandem.test.reader")
+        let completed = DispatchSemaphore(value: 0)
+        let reader = Task(executorPreference: readerQueue) {
+            defer { completed.signal() }
+            return try await output.next(after: 0)
+        }
+
+        readerQueue.sync {} // Enqueue the wait on the capture queue before the canceller.
+        let canceller = Task(executorPreference: output.queue) {
+            readerQueue.sync {} // Let the registered reader suspend in stream.first.
+            reader.cancel()
+            // The reader can resume, but can't finish cleanup while we hold the capture queue.
+            readerQueue.sync {
+                #expect(completed.wait(timeout: .now()) == .timedOut)
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await reader.value }
+        let sample = Task(executorPreference: output.queue) { try output.process(buffer(32), at: 1) }
+        #expect(try await output.next(after: 0).capturedAt == 1)
+        try await sample.value
+        await canceller.value
+        await output.finish()
+    }
+    #endif
+
     @Test func refreshDiscardsUnreadFrameEvenForAnOlderCursor() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1) }

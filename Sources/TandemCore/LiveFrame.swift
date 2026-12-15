@@ -71,6 +71,11 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         latestTime = 0
     }
 
+    private func cancelWait(_ id: UUID) {
+        guard waitID == id else { return }
+        resetFrames(after: latestTime)
+    }
+
     func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> LiveFrame {
         try Task.checkCancellation()
         let id = UUID()
@@ -87,13 +92,14 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         let frame = try await withTaskCancellationHandler {
             try await stream.first { $0.capturedAt > time }
         } onCancel: {
-            self.queue.async {
-                guard self.waitID == id else { return }
-                self.resetFrames(after: self.latestTime)
-            }
+            self.queue.async { self.cancelWait(id) }
         }
         guard let frame else {
-            try Task.checkCancellation()
+            if Task.isCancelled {
+                // The stream can resume before onCancel queues its reset. Finish it before a retry.
+                await queued { $0.cancelWait(id) }
+                throw CancellationError()
+            }
             throw AgentError.captureFailed
         }
         let closed = await queued { output -> AgentError? in
