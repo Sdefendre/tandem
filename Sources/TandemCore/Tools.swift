@@ -51,8 +51,12 @@ struct Tool {
         return ["type": "function", "function": ["name": name, "description": description, "parameters": parameters]]
     }
 
+    static let maxArgumentBytes = 16_384
+
     static func decode(name: String, arguments: String) throws -> Action {
-        guard arguments.utf8.count <= 16_384,
+        // Foundation accepts trailing commas. Tool schemas only allow flat objects.
+        guard arguments.utf8.count <= maxArgumentBytes,
+              arguments.range(of: #",\s*}\s*$"#, options: .regularExpression) == nil,
               let tool = all.first(where: { $0.name == name }),
               let object = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any],
               Set(object.keys) == Set(tool.fields.keys) else { throw AgentError.invalidCall }
