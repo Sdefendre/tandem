@@ -21,7 +21,7 @@ open dist/Tandem.app
 .build/debug/tandem --permissions
 ```
 
-On the development Mac mini, a standalone Command Line Tools installation initially failed to locate `TestingMacros`. The following invocation passed all 14 tests. Plain `swift test` also passed on a subsequent build. Use this workaround if you see the same missing plugin error.
+On the development Mac mini, a standalone Command Line Tools installation initially failed to locate `TestingMacros`. The following invocation passed on that Mac. Plain `swift test` also passed on a subsequent build. Use this workaround if you see the same missing plugin error.
 
 ```sh
 swift test --disable-xctest -j 2 -Xswiftc -load-plugin-library -Xswiftc "$(xcode-select -p)/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"
@@ -65,7 +65,13 @@ Use the onboarding window to check and request access, or go to **System Setting
 
 ## CLI and providers
 
-For a hosted provider, pass the name of an already-set variable with `--key-env`, for example `--key-env OPENAI_API_KEY`. Set the provider using `--base-url` and `--model`. Never put a key in the goal, base URL, instructions or command arguments. Standard output is a JSON Lines trail without free-form arguments, raw UI text, model responses or images. It can include standard folder names and known foreground app IDs. A terminal shows the final report on standard error. Interactive approvals require a terminal and an explicit `y`. Redirected input and `--yes-destructive` cannot approve actions. Press Control-C to cancel. `--tools` restricts the advertised and executable tools to a comma-separated list plus `done`. Add `--vision` only for a model with image input. Exit status zero means the model called `done` or returned a completed text report after a tool result. Either can describe a blocker. Check the actual outcome.
+For a hosted provider, pass the name of an already-set variable with `--key-env`, for example `--key-env OPENAI_API_KEY`. Set the provider using `--base-url` and `--model`. Never put a key in the goal, base URL, instructions or command arguments.
+
+Standard output is a JSON Lines trail without free-form arguments, raw UI text, model responses or images. It can include standard folder names and known foreground app IDs. A terminal shows the final report on standard error. An interrupted result means execution started and its effect may be unknown. Check the target before retrying.
+
+Interactive approvals require a terminal and a fresh `y` after each prompt. Redirected input cannot approve an action. There is no blanket approval flag. If you switch to Terminal to answer, the CLI tries to bring the reviewed app back to the front for actions that depend on it. If the target check fails, the run stops. This focus handoff still needs verification on an unlocked desktop.
+
+Press Control-C to cancel. `--tools` restricts the advertised and executable tools to a comma-separated list plus `done`. Add `--vision` only for a model with image input. Exit status zero means the model called `done` or returned a completed text report after a tool result. Either can describe a blocker. Check the actual outcome.
 
 ### Endpoint examples
 
@@ -97,11 +103,12 @@ The planner requests one typed action at a time. After a tool observation, a pla
 
 ## Safety
 
-- The app stores API keys in Keychain by base URL. Other settings use local preferences. The CLI reads a named variable only when requested. Use HTTPS except for a trusted loopback server.
+- The app stores API keys in the macOS Keychain by validated base URL. A rebuilt ad-hoc app may need renewed access. Other settings use local preferences. The CLI reads a named variable only when requested. Use HTTPS except for a trusted loopback server.
 - The selected provider receives your goal, instructions and tool results. These can include app names, window text, document contents, script output and approved screenshots. Standard secure AX text fields are skipped, but other sensitive content may be visible. Close private windows first.
-- Every press, value replacement, coordinate click, script, URL visit and screenshot needs review. Most shortcuts and typing outside TextEdit also need approval. A few navigation shortcuts and ordinary TextEdit typing can run unattended. The policy is heuristic. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
+- Tandem asks before sending an Accessibility tree or screenshot to the provider, typing text, replacing a value, pressing a control, clicking a position, running a script or visiting a URL. Most shortcuts need approval too.
+- Without asking, the model can list or open apps, open a standard Finder folder, create a temporary note, wait, finish or use a limited set of shortcuts (`cmd+n`, `cmd+shift+g`, `cmd+option+l`, `cmd+l`, Tab and arrow keys). Shortcut effects vary by app. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
 - AppleScript is powerful and runs with your user privileges. Review the whole script. The Stop button cancels the agent task and requests termination of an active helper. It cannot recall events, stop external processes already started or interrupt a synchronous macOS call mid-flight.
-- Runs default to 16 steps and 120 seconds, bounded at 100 steps and 1,800 seconds. The UI tree can miss custom controls. Shortcuts use US virtual key positions. Coordinate clicks and screenshots are limited to the main display. Focus can change between checking a target and posting an event.
+- Runs default to 16 steps and 120 seconds. Both interfaces allow up to 100 steps. Settings allows 10–600 seconds for the whole run. The CLI accepts 1–1,800 seconds. The UI tree can miss custom controls. Shortcuts use US virtual key positions. Coordinate clicks and screenshots are limited to the main display. Focus can change between checking a target and posting an event.
 
 ## Current limits
 

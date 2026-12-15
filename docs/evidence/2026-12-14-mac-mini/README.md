@@ -17,7 +17,9 @@ Each CLI run restricted tools to the relevant action and `done`. A finished even
 | Show Downloads | Finder accepted the folder request. Focus failed and the folder view could not be verified. | [CLI](finder.jsonl) |
 | Visit a web page | The operator reviewed and approved opening only `https://example.org/` in Safari. Safari launched. Page load, focus and link clicking remain unverified. | [CLI](safari.jsonl) |
 
-The operator here was the coding agent manually reviewing the two non-destructive CLI prompts during the test. No blanket approval was used. Several attempts stopped on malformed or parallel calls. For the final note and process checks we explicitly asked the model to call one tool alone, then answer in plain English. The parser only accepts final text after an observation. The screenshots below came from a real app session. A [separate CLI check](default-model.jsonl) used the built-in endpoint and model defaults after cleanup.
+The coding agent answered three prompts through a terminal session. It declined one proposed script and approved two actions individually, the arithmetic expression and the Safari visit. The terminal check demonstrates interactive input. It cannot establish that the operator was human.
+
+These runs preceded the final review changes to focus handling, fresh terminal input, UI-tree consent, typing consent and interrupted-result reporting. Several attempts stopped on malformed or parallel calls. For the final note and process checks we explicitly asked the model to call one tool alone, then answer in plain English. The parser only accepts final text after an observation. The screenshots below came from a real app session. A [separate CLI check](default-model.jsonl) used the built-in endpoint and model defaults after cleanup.
 
 ## Permissions and captures
 
