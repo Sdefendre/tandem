@@ -24,7 +24,7 @@ enum Permission: CaseIterable, Identifiable {
 
     var purpose: String {
         switch self {
-        case .accessibility: "Required. Lets Tandem read and operate controls in other apps, and lets Esc Esc stop a task from any app."
+        case .accessibility: "Read and operate controls in other apps and detect two Escape presses to stop a task."
         case .screenRecording: "Only for Vision. Lets Tandem capture a screenshot after you approve sending it."
         case .microphone: "Only for dictating a goal."
         case .speech: "Only for dictation. Turns your speech into text."
@@ -118,6 +118,7 @@ struct PermissionsView: View {
         }
         .padding(24)
         .frame(width: 540, alignment: .leading)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -145,8 +146,10 @@ private struct PermissionRow: View {
                     HStack {
                         if status == .notRequested {
                             Button("Request Access") { Task { await permission.request() } }
+                                .buttonStyle(PermissionButton(primary: true))
                         }
                         Button("Open System Settings") { NSWorkspace.shared.open(permission.settingsURL) }
+                            .buttonStyle(PermissionButton(primary: false))
                     }
                 }
             }
@@ -179,5 +182,17 @@ private struct PermissionRow: View {
         case .denied: "Denied: turn it on in System Settings"
         case .unavailable: "This build can't ask for it (missing usage description)"
         }
+    }
+}
+
+private struct PermissionButton: ButtonStyle {
+    let primary: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .foregroundStyle(primary ? Color.black : Color.primary)
+            .background(primary ? Color.mint : Color.primary.opacity(0.1), in: Capsule())
+            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }

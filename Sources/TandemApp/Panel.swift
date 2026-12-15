@@ -111,7 +111,7 @@ struct PanelView: View {
     private var input: some View {
         Group {
             Divider().frame(height: 20)
-            TextField("What should I do?", text: $model.goal)
+            TextField("Task", text: $model.goal, prompt: Text("What should I do?").foregroundColor(.white.opacity(0.72)))
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .focused($fieldFocused)

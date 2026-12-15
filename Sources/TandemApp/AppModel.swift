@@ -118,7 +118,7 @@ final class AppModel {
 
     private func captureTarget() {
         guard let front = NSWorkspace.shared.frontmostApplication,
-              front.processIdentifier != getpid() else { return }
+              front.processIdentifier != getpid(), front.bundleIdentifier != "com.apple.loginwindow" else { return }
         target = front
         targetName = front.localizedName
     }
