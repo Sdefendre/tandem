@@ -44,4 +44,47 @@ struct SpeechEndpointTests {
         for frame in 1...80 where endpoint.append(buffer) { boundaries.append(frame) }
         #expect(boundaries == [35])
     }
+
+    /// Run on generated speech with one second of appended digital silence.
+    /// The transcript signal is simulated. No microphone or Speech permission is needed.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_AUDIO_FIXTURE"] != nil))
+    func spokenRequestHasExactlyOneEndpointAfterSpeech() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["TANDEM_AUDIO_FIXTURE"])
+        let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+        let format = file.processingFormat
+        let count = AVAudioFrameCount(format.sampleRate * 0.02)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count))
+        var endpoint = SpeechEndpoint()
+        var elapsed: Double = 0
+        var lastSound: Double = 0
+        var boundaries = [Double]()
+        while file.framePosition < file.length {
+            try file.read(into: buffer, frameCount: count)
+            try #require(buffer.frameLength > 0)
+            elapsed += Double(buffer.frameLength) / format.sampleRate
+            let samples = try #require(buffer.floatChannelData)
+            for channel in 0..<Int(format.channelCount) {
+                let values = UnsafeBufferPointer(start: samples[channel], count: Int(buffer.frameLength))
+                if values.contains(where: { abs($0) > 0.01 }) {
+                    endpoint.receivedTranscript()
+                    lastSound = elapsed
+                }
+            }
+            if endpoint.append(buffer) { boundaries.append(elapsed) }
+        }
+        buffer.frameLength = count
+        let samples = try #require(buffer.floatChannelData)
+        for channel in 0..<Int(format.channelCount) {
+            samples[channel].update(repeating: 0, count: Int(count))
+        }
+        for _ in 0..<50 {
+            elapsed += Double(count) / format.sampleRate
+            if endpoint.append(buffer) { boundaries.append(elapsed) }
+        }
+        #expect(lastSound > 0)
+        #expect(boundaries.count == 1)
+        let delay = try #require(boundaries.first) - lastSound
+        print("Endpoint after last audible fixture block", delay, "seconds")
+        #expect((0.60...0.80).contains(delay))
+    }
 }

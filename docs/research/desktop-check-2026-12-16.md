@@ -34,3 +34,31 @@ After the user refreshed access for the rebuilt app, the running Permissions win
 Guide targeted TextEdit and successfully performed an approved Accessibility inspection and highlight. The model repeated its previous Act answer instead of reporting the note contents. A separate live-vision attempt was stopped during review, before a frame was sent. The panel showed cancellation, and the original model and screenshot preferences were restored.
 
 A spoken Calendar launch initially triggered an unrelated inspection. The follow-up source revision routes narrowly matched launch requests locally and isolates Guide history from Act. With the endpoint deliberately set to an unused loopback port, the rebuilt CLI opened Calendar from the spoken wording and Calculator from a second request. The action trail reported the intended foreground bundle IDs. All 56 core and 5 app tests passed with the local model enabled, including cancellation into a revised draft. These source changes require a new app build and renewed grants for ad-hoc signing.
+
+## Voice release 9f8e4ed
+
+[Vegaflow](https://vegaflow.dev/) describes a hands-free session with pause submission, local speech and follow-ups. Tandem accepts one utterance per activation. It asks Apple Speech for on-device recognition when supported. Otherwise Apple may process audio. Recent task context is bounded and held in memory. It does not train a personal model.
+
+On macOS 27.3 and Swift 6.4.2, all 59 core and 10 app checks passed across the local and voice runs, including the separately gated Calculator test. The panel received a partial Calendar phrase, then a final Calculator request. It verified Calculator in front after 207 ms and ignored duplicate callbacks. That interval begins after transcription. A separate audio test detected a single endpoint 714 ms after the last 20 ms block containing a sample above 0.01 in magnitude. The test simulates the presence of a transcript. Neither check measures a live user speaking through the microphone.
+
+```sh
+mkdir -p dist
+say -o dist/voice-fixture.aiff 'Can you please open my calculator?'
+TANDEM_AUDIO_FIXTURE="$PWD/dist/voice-fixture.aiff" swift test --filter SpeechEndpointTests
+TANDEM_VOICE_E2E=1 swift test --filter VoiceTests
+```
+
+The second test command activates Calculator. For a live check, choose Act, activate the mic and say “Open Calculator”. Pause without pressing Return, then check the foreground app and count the launches in the trail. Check that switching to typing before the pause leaves an editable draft.
+
+## Synthetic visual recognition
+
+[Christian Sparks describes two Skydive Fast tests](https://x.com/csparks1919/status/2132942884378972233) involving rapid number recall and clicking a green target. The following narrower probe grades independent images using Tandem’s chat transport. It performs no clicks, captures no windows and excludes capture, human review, tool planning and action time. Live vision in Tandem is read-only. These numbers cannot establish visual update rate or time to click.
+
+Start a fresh instance of `scripts/local-vision.sh` and run `TANDEM_VISUAL_PROBE=1 swift test --filter VisualProbeTests` once. Repeating the test on a warm server can reuse cached images. The test issues serial requests and scores exact answers after trimming whitespace and ignoring case. Each target row has three circles, either one green or all red. All 32 JPEGs are distinct. The test checks for at least one correct answer per group. Use the printed scores to assess accuracy.
+
+| Qwen3-VL 2B Q8 input | Exact digit strings | Median request | Correct target or none | Median request |
+| --- | --- | --- | --- | --- |
+| 224 × 224 | 8/8 | 134 ms | 8/8 | 116 ms |
+| 448 × 448 | 3/8 | 373 ms | 8/8 | 350 ms |
+
+This small result favors testing compact, targeted inputs. It gives no evidence that shrinking full desktop images will preserve small text.
