@@ -89,8 +89,14 @@ struct PanelView: View {
                             .help("Stops the current task, then returns its request as an editable draft")
                     }
                     if model.isListening {
-                        Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
-                            .lineLimit(1).truncationMode(.head)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
+                                .lineLimit(1).truncationMode(.head)
+                            Text(model.runAfterSpeaking ? "Runs when you pause" : "Review before running")
+                                .font(.caption).foregroundStyle(.mint)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Button { model.toggleListening() } label: {
                             Image(systemName: "keyboard")
                                 .font(.title3)
@@ -189,7 +195,7 @@ struct PanelView: View {
             .buttonStyle(.plain)
             .keyboardShortcut("d", modifiers: .command)
             .accessibilityLabel("Switch to dictation")
-            .help("Dictate a task (Command-D)")
+            .help(model.runAfterSpeaking ? "Speak a task. It runs when you pause (Command-D)." : "Dictate a draft (Command-D)")
             Button { model.submit() } label: {
                 Image(systemName: "arrow.up").font(.title3.bold())
                     .foregroundStyle(.black).frame(width: 38, height: 38)

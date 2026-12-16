@@ -34,7 +34,7 @@ enum LocalLaunchRouter {
     }
 
     static func action(for request: String) -> Action? {
-        let normalized = request
+        var normalized = request
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,14 +42,23 @@ enum LocalLaunchRouter {
 
         // Exact utterance shapes only. In particular, this rejects "open Calendar
         // and Mail", file paths, URLs, and an app name followed by any argument.
-        let prefixes = ["open up ", "open ", "launch ", "start ",
-                        "please open ", "can you open ", "could you open "]
+        normalized = normalized.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        for phrase in ["hey tandem, ", "tandem, ", "can you ", "could you ", "would you ", "please "]
+            where normalized.hasPrefix(phrase) {
+            normalized.removeFirst(phrase.count)
+        }
+        if normalized.hasSuffix(" please") {
+            normalized.removeLast(" please".count)
+            if normalized.last == "," { normalized.removeLast() }
+        }
+        let prefixes = ["open up ", "open ", "launch ", "start ", "bring up ", "pull up ", "switch to "]
         guard let prefix = prefixes.first(where: { normalized.hasPrefix($0) }) else { return nil }
         var app = String(normalized.dropFirst(prefix.count))
         for article in ["my ", "the "] where app.hasPrefix(article) {
             app.removeFirst(article.count)
             break
         }
+        if app.hasSuffix(" app") { app.removeLast(4) }
         return applications[app].map(Action.openApp)
     }
 }

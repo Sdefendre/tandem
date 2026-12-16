@@ -7,13 +7,17 @@ struct CoreTests {
         #expect(LocalLaunchRouter.action(for: "Can you open my calendar,") == .openApp("Calendar"))
         #expect(LocalLaunchRouter.action(for: "Open my Calendar,") == .openApp("Calendar"))
         #expect(LocalLaunchRouter.action(for: "LAUNCH the system settings?") == .openApp("System Settings"))
+        for request in ["Can you please open my Calendar?", "Tandem, bring up my calendar app.",
+                        "Pull up Calendar, please!", "Switch to   Calendar"] {
+            #expect(LocalLaunchRouter.action(for: request) == .openApp("Calendar"))
+        }
         #expect(LocalLaunchRouter.action(for: "open up Calendar") == .openApp("Calendar"))
         #expect(Agent.handlesLocally("Open Calendar", settings: Settings()))
         var restricted = Settings()
         restricted.allowedTools = ["get_ui_tree"]
         #expect(!Agent.handlesLocally("Open Calendar", settings: restricted))
         #expect(LocalLaunchRouter.action(for: "start TextEdit.") == .openApp("TextEdit"))
-        for request in ["open Calendar and Mail", "open /Applications/Calendar.app", "open https://example.com", "open Calendar tomorrow", "can you please open my Calendar", "open unknown app"] {
+        for request in ["open Calendar and Mail", "open /Applications/Calendar.app", "open https://example.com", "open Calendar tomorrow", "can you please open my Calendar and make an event", "open unknown app"] {
             #expect(LocalLaunchRouter.action(for: request) == nil)
         }
     }

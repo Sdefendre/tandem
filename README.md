@@ -58,13 +58,19 @@ Press **Control–Option–Space** to show or hide the panel. Type a goal or cho
 
 ### Using the panel
 
-Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press Command–D to switch between dictation and typing. Use the arrow to submit a spoken draft while listening, or switch back to typing to edit it. During a run, choose **Revise** to cancel and return the original request to the field. Check for changes already made before submitting the revision. The X minimizes the panel. Stop or two presses of Escape cancel a running task. Typing, clicking or scrolling in another app during execution also stops the run. Moving the pointer away from its planned position interrupts pointer motion.
+Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem requests a final transcript after roughly 700 ms of quiet and runs it once. Each microphone activation handles one request. Normal approval prompts still apply.
+
+Click the keyboard or press Command–D while listening to edit before running. Stop, Escape and minimizing cancel automatic submission. Saying “cancel” or “never mind” as the whole utterance discards that utterance. Turn off **Run After Speaking** in the menu bar to dictate drafts. The arrow sends the words currently displayed.
+
+During a run, choose **Revise** to cancel and return the original request to the field. Check for changes already made before submitting the revision. The X minimizes the panel. Stop or two presses of Escape cancel a running task. Typing, clicking or scrolling in another app during execution also stops the run. Moving the pointer away from its planned position interrupts pointer motion.
 
 A follow-up includes recent completed requests and answers for the current endpoint, model and tool profile, up to eight turns and 2,500 characters. **New task** clears the in-memory history across providers. The panel menu shows the current model and host. [Live local window vision](docs/live-vision.md) requires a vision-capable local model and explicit approval for each selected frame.
 
 Simple launch requests such as “Open Calendar” use a local list of known applications in Act mode. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
 
 ### Local end-to-end checks
+
+Run `TANDEM_VOICE_E2E=1 swift test --filter VoiceTests` on an unlocked desktop to inject a partial and final transcription and verify only the requested Calculator app opens. This exercises actual macOS app activation without microphone input. For a physical microphone test, say “Open Calculator” in Act mode, pause without pressing Return, and check that Calculator comes forward and the trail contains one launch. Repeat with Command–D during speech and check that the draft stays editable.
 
 With the local Qwen server running on port 18642, use `TANDEM_LOCAL_E2E=1 swift test` or set that variable on the TestingMacros workaround above. These optional tests show the real panel, send a running-app list to the local provider, check a follow-up, stop a run and create a uniquely marked temporary file. Finder may open. The test removes only its matching disposable file. Normal tests do not require a model server.
 
