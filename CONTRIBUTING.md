@@ -9,11 +9,16 @@ Start with the [local build and Qwen setup](README.md#run-locally). It includes 
 | Area | Useful files | What helps |
 | --- | --- | --- |
 | UI | `Sources/TandemApp/Panel.swift`, `Callout.swift`, `HotKey.swift` | Improve keyboard access, readability and behavior across displays. |
+| Voice input | `Sources/TandemCore/Speech.swift`, `SpeechEndpoint.swift`, `Sources/TandemApp/AppModel.swift` | Test silence, final transcripts, corrections and cancellation. |
 | Model integrations | `Sources/TandemCore/ChatPlanner.swift` | Add a sanitized response fixture and verify the planner safely rejects malformed or parallel actions. |
 | Tool drivers | `Sources/TandemCore/Tools.swift`, `Contracts.swift`, `MacExecutor.swift` | Keep decoding, execution, approval and the visible trail in sync. |
-| Tests | `Tests/TandemCoreTests/` | Cover cancellation, stale UI targets, permission failures or tree pruning without accessing personal data. |
+| Tests | `Tests/TandemCoreTests/`, `Tests/TandemAppTests/` | Cover cancellation, stale UI targets, permission failures or tree pruning without accessing personal data. |
 
 Pick a [first contribution](https://github.com/Sdefendre/tandem/issues/1) or propose a focused improvement. Keep each change small enough to review independently.
+
+## Keep the docs current
+
+When a change affects setup, controls, permissions or defaults, update the [README](README.md) in the same change. Update the [live vision guide](docs/live-vision.md) when capture or review behavior changes. Record measured results in a dated note under `docs/research/` with reproduction steps, environment and any untested stages. Keep historical results tied to the build that produced them.
 
 ## Verify a change
 
@@ -25,6 +30,10 @@ swift test
 scripts/bundle-app.sh debug
 ```
 
-For a visual or automation change, launch the bundle with `open dist/Tandem.app` and use an unlocked desktop with disposable content. Grant only the required permissions yourself in System Settings. Never automate a consent prompt. Check that rejecting a sensitive action leaves the target untouched and that Stop interrupts the run.
+If you already have an authorized ad-hoc build, run `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh debug` for the bundling step and open `dist/preview/Tandem.app`. This preserves the installed copy. See [permissions](README.md#permissions) for signing and reauthorization.
+
+For a visual or automation change, launch the bundle and use an unlocked desktop with disposable content. Grant only the required permissions yourself in System Settings. Never automate a consent prompt. Check that rejecting a sensitive action leaves the target untouched and that Stop interrupts the run.
+
+For voice or vision changes, use the [desktop checks](docs/research/desktop-check-2026-12-16.md). Report separately whether you used synthesized audio, injected transcripts, a physical microphone or a live window.
 
 Describe what you changed, your macOS and Swift versions, tests run, model used and any missing permissions. Distinguish a successful tool call from an observed outcome. Review screenshots and logs for private data. Keep keys out of commits, examples, logs and issue reports.

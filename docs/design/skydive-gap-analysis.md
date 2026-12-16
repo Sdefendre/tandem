@@ -4,6 +4,8 @@
 
 Tandem can plan a step, ask for consent, dispatch a tool and show a result. The menu bar’s **Stop Task** command can cancel a run even when the panel is hidden. Pressing the start shortcut again toggles the panel while the agent keeps working. Skydive’s [launch post][launch] and [Help Center][help] disagree about the second press. Our first priority for Tandem is to make the shortcut itself stop an active run.
 
+> **16 December update.** The comparison below preserves the original release baseline. The [desktop integration checks](../research/desktop-check-2026-12-16.md) cover subsequent work on voice submission after a pause, Guide and Act, follow-ups, revision and read-only window vision. See the [panel guide](../../README.md#using-the-panel) for current controls.
+
 ## How to read the comparison
 
 The product rows use OpenAI’s [launch post][launch], [feature guide][guide] and [Mac setup instructions][help], plus [The Verge’s launch report][verge]. The video rows use the supplied scene notes separately. They describe a design reference, with no assumption that the scenes shipped.
