@@ -1,0 +1,98 @@
+import AppKit
+import Testing
+@testable import TandemApp
+@testable import TandemCore
+
+@MainActor
+@Suite(.serialized)
+struct PanelTests {
+    @Test func pointerTakeover() {
+        #expect(!Input.pointerMoved(from: .zero, to: CGPoint(x: 1, y: -1)))
+        #expect(Input.pointerMoved(from: .zero, to: CGPoint(x: 6, y: 6)))
+    }
+
+    @Test func guideRestrictsExecution() throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let app = AppModel(defaults: defaults)
+        app.guideOnly = true
+        #expect(app.runSettings.permits("highlight"))
+        #expect(app.runSettings.permits("get_ui_tree"))
+        for tool in ["press", "type_text", "open_app", "create_note", "click_at", "run_applescript", "set_value", "key_combo"] {
+            #expect(!app.runSettings.permits(tool))
+        }
+        app.guideOnly = false
+        #expect(app.runSettings.permits("press"))
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_LOCAL_E2E"] == "1"))
+    func localPanel() async throws {
+        _ = NSApplication.shared
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        var settings = TandemCore.Settings()
+        settings.allowedTools = ["list_apps"]
+        settings.timeoutSeconds = 30
+        defaults.set(try JSONEncoder().encode(settings), forKey: "settings")
+        let app = AppModel(defaults: defaults)
+        app.showPanel()
+        defer { app.hidePanel() }
+        #expect(app.panel.isVisible)
+        app.goal = "Call list_apps alone. Is Finder running? Report only Finder's status."
+        app.submit()
+        #expect(app.isRunning)
+        while app.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(app.trail.contains { $0.kind == .success && $0.title == "list_apps succeeded" })
+        #expect(app.trail.last?.kind == .finished)
+        #expect(app.trail.last?.detail.localizedCaseInsensitiveContains("Finder") == true)
+        #expect(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").isEmpty == false)
+        if let path = ProcessInfo.processInfo.environment["TANDEM_PANEL_EVIDENCE"] {
+            try await Task.sleep(for: .milliseconds(400))
+            let view = try #require(app.panel.contentView)
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        app.goal = "Call list_apps again. Report the same application's status by name."
+        app.submit()
+        while app.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(app.trail.last?.kind == .finished)
+        #expect(app.trail.last?.detail.localizedCaseInsensitiveContains("Finder") == true)
+        app.goal = "Check again."
+        app.submit()
+        app.stop()
+        while app.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(app.trail.last?.kind == .stopped)
+        app.resetSession()
+        #expect(app.trail.isEmpty)
+        #expect(app.goal.isEmpty)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_LOCAL_E2E"] == "1"))
+    func createDisposableNote() async throws {
+        _ = NSApplication.shared
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        var settings = TandemCore.Settings()
+        settings.allowedTools = ["create_note"]
+        settings.maxSteps = 3
+        settings.timeoutSeconds = 30
+        defaults.set(try JSONEncoder().encode(settings), forKey: "settings")
+        let app = AppModel(defaults: defaults)
+        let folder = FileManager.default.temporaryDirectory
+        func files() throws -> Set<URL> {
+            Set(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasPrefix("Tandem-") && $0.pathExtension == "txt" })
+        }
+        let before = try files()
+        let marker = "Tandem local check " + String(UUID().uuidString.prefix(6))
+        app.showPanel()
+        defer { app.hidePanel() }
+        app.goal = "Create one temporary note with the exact text '\(marker)' using create_note once. Then finish."
+        app.submit()
+        while app.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+        if app.trail.last?.kind == .stopped { print("Note run stopped", app.trail.map(\.title), app.trail.last?.detail ?? "") }
+        let matches = try files().subtracting(before).filter { (try? String(contentsOf: $0, encoding: .utf8)) == marker }
+        #expect(matches.count == 1)
+        #expect(app.trail.filter { $0.kind == .success && $0.title == "create_note succeeded" }.count == 1)
+        #expect(app.trail.last?.kind == .finished)
+        for file in matches { try FileManager.default.removeItem(at: file) }
+    }
+}

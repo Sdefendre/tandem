@@ -5,7 +5,12 @@ configuration="${1:-release}"
 case "$configuration" in debug|release) ;; *) echo 'Expected debug or release' >&2; exit 2 ;; esac
 swift build -c "$configuration" -j 2
 bin="$(swift build -c "$configuration" --show-bin-path)"
-app="$PWD/dist/Tandem.app"
+destination="${TANDEM_OUTPUT_DIR:-$PWD/dist}"
+identity="${TANDEM_SIGN_IDENTITY:--}"
+mkdir -p "$destination"
+stage=$(mktemp -d "$destination/.stage.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/Tandem.app"
 mkdir -p "$app/Contents/MacOS"
 for name in TandemApp TandemScript; do
     install -m 755 "$bin/$name" "$app/Contents/MacOS/$name"
@@ -30,7 +35,26 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - "$app/Contents/MacOS/TandemScript"
-codesign --force --sign - "$app"
+codesign --force --sign "$identity" "$app/Contents/MacOS/TandemScript"
+codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
-echo "$app"
+target="$destination/Tandem.app"
+if [[ -e "$target" ]]; then
+    if diff -qr "$target" "$app" >/dev/null; then
+        echo "$target (unchanged)"
+        exit 0
+    fi
+    if [[ "$identity" == - && "${TANDEM_REPLACE_ADHOC:-0}" != 1 ]]; then
+        echo "A changed ad-hoc build can invalidate macOS permissions. Keeping $target." >&2
+        echo "Set TANDEM_OUTPUT_DIR to a fresh folder or TANDEM_REPLACE_ADHOC=1 to replace and back up the existing build." >&2
+        exit 1
+    fi
+    backup=$(mktemp -d "$destination/.previous.XXXXXXXX")
+    mv "$target" "$backup/Tandem.app"
+    echo "Previous app saved in $backup"
+fi
+if ! mv "$app" "$target"; then
+    if [[ -n "${backup:-}" ]]; then mv "$backup/Tandem.app" "$target"; fi
+    exit 1
+fi
+echo "$target"

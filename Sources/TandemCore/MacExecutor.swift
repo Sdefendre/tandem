@@ -11,13 +11,24 @@ final class MacExecutor: Executor {
     private var inspected: pid_t?
     private var front: NSRunningApplication? { workspace.frontmostApplication }
 
+    var inspectedWindow: WindowTarget? {
+        guard AXIsProcessTrusted(), let pid = owner, inspected == pid, front?.processIdentifier == pid,
+              let window else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        guard let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute),
+              CFEqual(window, current), let bounds = AXReader.bounds(window) else { return nil }
+        return WindowTarget(pid: pid, bounds: bounds, title: AXReader.read(window, kAXTitleAttribute) as? String,
+                            element: window)
+    }
+
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
 
     func context(for action: Action) -> String {
         guard let app = front else { return "No foreground app" }
         let target = "\(app.localizedName ?? "App") (\(app.processIdentifier))"
         switch action {
-        case .press(let id), .setValue(let id, _):
+        case .press(let id), .setValue(let id, _), .highlight(let id):
             guard let info = tree?.descriptions[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
         default: return target
@@ -72,6 +83,18 @@ final class MacExecutor: Executor {
             return ActionResult(context(for: action) + "\n" + snapshot.text)
         }
 
+        // Guidance is intentionally non-mutating and preserves the verified snapshot.
+        // A later action still rechecks the target before doing anything.
+        if case .highlight = action {
+            guard owner == pid, let current, let window, CFEqual(window, current),
+                  let node = tree?.elements[highlightID(action)],
+                  let info = tree?.descriptions[highlightID(action)],
+                  info == AXReader.attributes(node), let point = AXReader.center(node)
+            else { return failure("Element changed. Inspect the UI again.") }
+            let label = info.title.isEmpty ? info.role : info.title
+            highlight(point, "Here: " + String(label.prefix(48)))
+            return ActionResult("Highlighted \(highlightID(action)). No click or other change was made.")
+        }
         defer { tree = nil }
         try Task.checkCancellation()
         guard front?.processIdentifier == pid else { return failure("Focus changed.") }
@@ -123,6 +146,11 @@ final class MacExecutor: Executor {
         return ActionResult("Action dispatched. Inspect the UI to verify.")
     }
 
+    private func highlightID(_ action: Action) -> String {
+        guard case .highlight(let id) = action else { return "" }
+        return id
+    }
+
     private func open(_ name: String) async throws -> ActionResult {
         guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
         let installed = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
@@ -152,17 +180,18 @@ final class MacExecutor: Executor {
 
 @MainActor
 public enum Agent {
-    public static func run(goal: String, settings: Settings, apiKey: String,
+    public static func run(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context)
             let executor = MacExecutor()
             executor.highlight = highlight
-            return await AgentLoop.run(planner: planner, executor: executor, settings: settings,
+            let live = settings.liveVision ? LiveObservation(executor: executor, options: settings.liveOptions) : nil
+            return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
                                        onEvent: onEvent, confirm: confirm)
         } catch {
-            onEvent(.stopped(AgentError.invalidEndpoint.localizedDescription))
+            onEvent(.stopped(((error as? AgentError) ?? .invalidEndpoint).localizedDescription))
             return false
         }
     }

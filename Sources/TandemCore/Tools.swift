@@ -2,9 +2,20 @@ import Foundation
 
 enum AgentError: Error, Equatable, LocalizedError {
     case invalidCall, invalidEndpoint, invalidResponse, http(Int), network, stepLimit
+    case remoteVision, invalidVision
+    case recordingDenied, windowChanged, captureFailed, frameTimeout
+    case declined, invalidBenchmarkResponse
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
+        case .remoteVision: "Live vision requires a loopback provider."
+        case .invalidVision: "Live vision requires vision, get_ui_tree, screenshot and valid capture settings."
+        case .recordingDenied: "Screen Recording permission required."
+        case .windowChanged: "Cannot uniquely identify the inspected window. Inspect the front window again."
+        case .captureFailed: "Live window capture failed."
+        case .frameTimeout: "No fresh complete window frame arrived."
+        case .declined: "Approval declined."
+        case .invalidBenchmarkResponse: "The benchmark expected one nonempty model answer."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
         case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."
         case .http(let status): "Provider returned HTTP \(status). Check the endpoint, model and API key."
@@ -37,6 +48,7 @@ struct Tool {
         Tool("type_text", "Type literal text into the focused field.", ["text": "string"]),
         Tool("key_combo", "One US shortcut, e.g. cmd+n, cmd+shift+g, return.", ["keys": "string"]),
         Tool("click_at", "Fallback click in global screen points.", ["x": "integer", "y": "integer"]),
+        Tool("highlight", "Point to a recently inspected accessibility element without clicking or changing anything.", ["id": "string"]),
         Tool("screenshot", "Inspect main display only when the UI tree is insufficient."),
         Tool("run_applescript", "Run AppleScript with approval. Never use a shell.", ["script": "string"]),
         Tool("wait", "Pause for 1 to 5000 milliseconds.", ["milliseconds": "integer"]),
@@ -78,6 +90,7 @@ struct Tool {
         case "type_text": return .typeText(try string("text"))
         case "key_combo": return .keyCombo(try string("keys"))
         case "click_at": return try .clickAt(x: integer("x"), y: integer("y"))
+        case "highlight": return .highlight(try string("id"))
         case "screenshot": return .screenshot
         case "run_applescript": return .runAppleScript(try string("script"))
         case "wait":

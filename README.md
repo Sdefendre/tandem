@@ -56,7 +56,21 @@ curl -fsS http://127.0.0.1:18642/health
 
 Press **Control–Option–Space** to show or hide the panel. Type a goal or choose the microphone, then submit it. Inspect actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel.
 
+### Using the panel
+
+Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press Command–D to switch between dictation and typing. Review the draft before submitting. The X minimizes the panel. Stop or two presses of Escape cancel a running task. Typing, clicking or scrolling in another app during execution also stops the run. Moving the pointer away from its planned position interrupts pointer motion.
+
+A follow-up includes recent completed requests and answers for the current endpoint and model, up to eight turns and 2,500 characters. **New task** clears the in-memory history across providers. The panel menu shows the current model and host. [Live local window vision](docs/live-vision.md) requires a vision-capable local model and explicit approval for each selected frame.
+
+### Local end-to-end checks
+
+With the local Qwen server running on port 18642, use `TANDEM_LOCAL_E2E=1 swift test` or set that variable on the TestingMacros workaround above. These optional tests show the real panel, send a running-app list to the local provider, check a follow-up, stop a run and create a uniquely marked temporary file. Finder may open. The test removes only its matching disposable file. Normal tests do not require a model server.
+
 ## Permissions
+
+The build script stages and verifies the app before installing it. A changed ad-hoc build can invalidate macOS grants even if System Settings still shows the old switches enabled. Use `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh release` to try a separate build. To replace an existing ad-hoc build and keep a backup, set `TANDEM_REPLACE_ADHOC=1`. For ongoing development, set `TANDEM_SIGN_IDENTITY` to a valid code signing identity from your Keychain and use it consistently. Switching signing identities can require fresh approvals.
+
+If reopening does not restore access, use **Show this copy in Finder** in Permissions. Remove the obsolete entry for the affected permission in System Settings, add this app again and relaunch. Check the app's own Permissions window after relaunch.
 
 | Permission | What it enables |
 | --- | --- |

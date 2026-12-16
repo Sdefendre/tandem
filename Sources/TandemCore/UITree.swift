@@ -74,6 +74,11 @@ enum AXReader {
     }
 
     static func center(_ node: AXUIElement) -> CGPoint? {
+        guard let frame = bounds(node) else { return nil }
+        return CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    static func bounds(_ node: AXUIElement) -> CGRect? {
         guard let position = read(node, kAXPositionAttribute), let size = read(node, kAXSizeAttribute),
               CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
         else { return nil }
@@ -82,7 +87,7 @@ enum AXReader {
         guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
               AXValueGetValue(size as! AXValue, .cgSize, &extent),
               extent.width > 0, extent.height > 0 else { return nil }
-        return CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
+        return CGRect(origin: origin, size: extent)
     }
 
     static func attributes(_ node: AXUIElement) -> UIAttributes {

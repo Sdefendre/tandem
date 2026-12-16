@@ -17,7 +17,10 @@ final class SettingsForm {
     }
 
     var endpoint: String? { ProviderEndpoint(draft.baseURL)?.account }
-    var canSave: Bool { endpoint != nil && !draft.model.trimmingCharacters(in: .whitespaces).isEmpty }
+    var canSave: Bool {
+        endpoint != nil && !draft.model.trimmingCharacters(in: .whitespaces).isEmpty
+            && (!draft.liveVision || (ProviderEndpoint(draft.baseURL)?.isLoopback == true && draft.vision && draft.liveOptions.isValid))
+    }
 
     func refreshKeyState() {
         keyStored = endpoint.flatMap { try? KeychainStore.contains(account: $0) } ?? false
@@ -84,6 +87,25 @@ struct SettingsView: View {
                 }
                 Section("Agent") {
                     Toggle("Allow screenshots for vision models with approval", isOn: $form.draft.vision)
+                        .disabled(form.draft.liveVision)
+                    Toggle("Live local window vision", isOn: $form.draft.liveVision)
+                    if form.draft.liveVision {
+                        Text("Guide mode only. Tandem captures one inspected window and asks before sending each selected image to your local vision model. The default Qwen text model cannot read images.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if ProviderEndpoint(form.draft.baseURL)?.isLoopback != true {
+                            Text("Choose a loopback provider before saving live vision.")
+                                .font(.caption).foregroundStyle(.red)
+                        }
+                        Text("Each frame uses the screenshot approval prompt.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Stepper("Frames per second \(form.draft.liveOptions.fps)", value: $form.draft.liveOptions.fps, in: 1...10)
+                        Stepper("Maximum frame edge \(form.draft.liveOptions.maxEdge) px", value: $form.draft.liveOptions.maxEdge, in: 64...4096, step: 64)
+                        Stepper("Change threshold \(form.draft.liveOptions.threshold)", value: $form.draft.liveOptions.threshold, in: 1...255)
+                        HStack {
+                            Text("JPEG quality \(Int((form.draft.liveOptions.jpegQuality * 100).rounded()))%")
+                            Slider(value: $form.draft.liveOptions.jpegQuality, in: 0...1, step: 0.05)
+                        }
+                    }
                     Stepper("Max steps \(form.draft.maxSteps)", value: $form.draft.maxSteps, in: 1...100)
                     Stepper("Run timeout \(form.draft.timeoutSeconds) s",
                             value: $form.draft.timeoutSeconds, in: 10...600, step: 10)
@@ -127,6 +149,9 @@ struct SettingsView: View {
         .frame(width: 540, height: 640)
         // A key typed for one endpoint must not be saved under another.
         .onChange(of: form.draft.baseURL) { form.apiKey = "" }
+        .onChange(of: form.draft.liveVision) { _, enabled in
+            if enabled { form.draft.vision = true }
+        }
         .task(id: form.draft.baseURL) {
             guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
             form.refreshKeyState()

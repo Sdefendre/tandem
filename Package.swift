@@ -14,6 +14,7 @@ let package = Package(
         .executableTarget(name: "TandemApp", dependencies: ["TandemCore"]),
         .executableTarget(name: "TandemCLI", dependencies: ["TandemCore"]),
         .executableTarget(name: "TandemScript"),
+        .testTarget(name: "TandemAppTests", dependencies: ["TandemApp", "TandemCore"]),
         .testTarget(name: "TandemCoreTests", dependencies: ["TandemCore"])
     ]
 )

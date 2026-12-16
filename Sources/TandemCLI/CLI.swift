@@ -6,8 +6,11 @@ import TandemCore
 struct CLI {
     static let usage = """
     tandem --permissions
-    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision]
+    tandem vision-bench [--base-url URL] [--model NAME] [--max-edges 448,768,1280] [--frames 5]
+    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision | --live-vision]
+           [--live-fps 2] [--live-max-edge 768] [--live-threshold 8] [--live-quality 0.75]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
+    Live vision is read-only and loopback-only. Inspect one window and review each image.
     JSONL on stdout. Use a terminal for interactive review. No blanket approval.
     """
 
@@ -84,31 +87,68 @@ struct CLI {
     @MainActor static func main() async {
         var args = CommandLine.arguments.dropFirst()
         if args.first == "--permissions" { Permissions.report(); return }
+        let benchmark = args.first == "vision-bench"
+        if benchmark { args = args.dropFirst() }
         if args.first == "--help" { print(usage); return }
         var config = Settings()
+        var maxEdges = [448, 768, 1280]
+        var frames = 5
+        if benchmark {
+            config.baseURL = "http://127.0.0.1:18652/v1"
+            config.model = "local-vlm"
+            config.vision = true
+            config.liveVision = true
+        }
         var key = ""
+        var hasLiveOptions = false
         while let option = args.first, option.hasPrefix("--") {
             args = args.dropFirst()
             if option == "--vision" { config.vision = true; continue }
+            if option == "--live-vision" {
+                config.vision = true
+                config.liveVision = true
+                continue
+            }
+            if option.hasPrefix("--live-") { hasLiveOptions = true }
             guard let value = args.popFirst() else { say(usage); exit(2) }
             switch option {
             case "--base-url": config.baseURL = value
             case "--model": config.model = value
-            case "--instructions": config.instructions = value
+            case "--live-fps": config.liveOptions.fps = Int(value) ?? 0
+            case "--live-max-edge" where !benchmark: config.liveOptions.maxEdge = Int(value) ?? 0
+            case "--max-edges" where benchmark:
+                maxEdges = value.split(separator: ",", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+            case "--frames" where benchmark: frames = Int(value) ?? 0
+            case "--live-threshold": config.liveOptions.threshold = Int(value) ?? 0
+            case "--live-quality": config.liveOptions.jpegQuality = Double(value) ?? -1
+            case "--instructions" where !benchmark: config.instructions = value
             case "--tools": config.allowedTools = Set(value.split(separator: ",").map(String.init))
             case "--key-env":
                 guard let raw = getenv(value), raw.pointee != 0 else { say("Key variable is unset."); exit(2) }
                 key = String(cString: raw)
-            case "--max-steps": config.maxSteps = Int(value) ?? 0
-            case "--timeout": config.timeoutSeconds = Int(value) ?? 0
+            case "--max-steps" where !benchmark: config.maxSteps = Int(value) ?? 0
+            case "--timeout" where !benchmark: config.timeoutSeconds = Int(value) ?? 0
             default: say(usage); exit(2)
             }
         }
-        guard args.count == 1, let goal = args.first, !goal.isEmpty,
+        let goal = args.first ?? ""
+        guard benchmark ? args.isEmpty : (args.count == 1 && !goal.isEmpty),
+              (1...100).contains(frames), maxEdges.allSatisfy({ (64...4096).contains($0) }),
+              (!hasLiveOptions || config.liveVision), config.liveOptions.isValid,
               (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
         else { say(usage); exit(2) }
+        // The CLI needs a WindowServer connection before ScreenCaptureKit constructs a window filter.
+        if config.liveVision { _ = NSApplication.shared }
         let work = Task {
-            await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: record, confirm: approve)
+            if config.liveVision, isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 {
+                say("Live vision enabled. Bring the window to inspect to the front within 3 seconds.")
+                do { try await Task.sleep(for: .seconds(3)) } catch { return false }
+            }
+            if benchmark {
+                return await VisionBenchmark.run(settings: config, apiKey: key, maxEdges: maxEdges, frames: frames,
+                                                  confirm: approve, report: log)
+            }
+            return await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: record, confirm: approve)
         }
         signal(SIGINT, SIG_IGN)
         let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)

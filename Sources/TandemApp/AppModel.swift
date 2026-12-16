@@ -25,6 +25,18 @@ struct PendingApproval: Identifiable {
 final class AppModel {
     private(set) var settings: AgentSettings
     private(set) var hotKey: HotKeySpec
+    var guideOnly = false
+
+    var runSettings: AgentSettings {
+        var profile = settings
+        if guideOnly || profile.liveVision {
+            let readOnly: Set<String> = ["get_ui_tree", "highlight", "list_apps", "wait", "screenshot"]
+            profile.allowedTools = profile.allowedTools?.intersection(readOnly) ?? readOnly
+            profile.instructions += "\nGuide mode. Explain and point to controls in the current app. Never perform a change."
+        }
+        return profile
+    }
+
     var goal = ""
     var notice: String?
     var hotKeyError: String?
@@ -46,6 +58,9 @@ final class AppModel {
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
     @ObservationIgnored private var panelStorage: FloatingPanel?
+    @ObservationIgnored private var conversations: [ConversationScope: [ConversationTurn]] = [:]
+    @ObservationIgnored private var activeRequest = ""
+    @ObservationIgnored private var activeScope: ConversationScope?
     private let windows = WindowHost()
 
     private enum Keys {
@@ -53,8 +68,7 @@ final class AppModel {
         static let hotKey = "hotKey"
     }
 
-    init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
         settings = defaults.data(forKey: Keys.settings)
             .flatMap { try? JSONDecoder().decode(AgentSettings.self, from: $0) } ?? AgentSettings()
         hotKey = defaults.data(forKey: Keys.hotKey)
@@ -75,6 +89,7 @@ final class AppModel {
             hotKeyError = "\(hotKey.label) is taken by another app. Record a different shortcut."
         }
         installEscapeMonitors()
+        installTakeoverMonitor()
         if Permission.accessibility.status != .granted { showPermissions() }
     }
 
@@ -135,7 +150,7 @@ final class AppModel {
         guard !text.isEmpty, !isRunning else { return }
         notice = nil
         stopListening()
-        let settings = self.settings
+        let settings = runSettings
         guard let endpoint = ProviderEndpoint(settings.baseURL) else {
             notice = "Check the provider URL in Settings."
             showSettings()
@@ -155,6 +170,8 @@ final class AppModel {
             return
         }
         captureTarget()
+        activeRequest = text
+        activeScope = ConversationScope(settings: settings)
         goal = ""
         trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
         lastEscape = 0
@@ -168,6 +185,7 @@ final class AppModel {
             } else {
                 _ = await Agent.run(
                     goal: text, settings: settings, apiKey: apiKey,
+                    context: activeScope.flatMap { conversations[$0] } ?? [],
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason in await self.requestApproval(action, reason) })
@@ -207,6 +225,24 @@ final class AppModel {
         isRunning = false
         isStopping = false
         panelStorage?.allowsKey = true
+        if panelStorage?.isVisible == true, !isListening {
+            focusRequest += 1
+        }
+    }
+
+    /// Starts a clean conversation. A running task remains the only authority that
+    /// can change the desktop, so reset is intentionally unavailable until it ends.
+    func resetSession() {
+        guard !isRunning else { return }
+        stopListening()
+        conversations.removeAll()
+        goal = ""
+        notice = nil
+        trail.removeAll()
+        target = nil
+        targetName = nil
+        activeRequest = ""
+        activeScope = nil
     }
 
     private func record(_ event: AgentEvent) {
@@ -222,7 +258,12 @@ final class AppModel {
             case .failed: append(.failure, "\(name) failed")
             case .interrupted: append(.info, "\(name) interrupted", "Check the target before retrying. The action may have taken effect.")
             }
-        case .finished(let summary): append(.finished, "Finished", summary)
+        case .finished(let summary):
+            append(.finished, "Finished", summary)
+            if let activeScope, !activeRequest.isEmpty {
+                conversations[activeScope, default: []].append(ConversationTurn(request: activeRequest, report: summary))
+                conversations[activeScope] = ConversationContext.bounded(conversations[activeScope] ?? [])
+            }
         case .stopped(let reason): append(.stopped, "Stopped", reason)
         }
     }
@@ -258,6 +299,21 @@ final class AppModel {
         pending = nil
         append(approved ? .success : .info, approved ? "Approved by you" : "Not approved")
         continuation.resume(returning: approved)
+    }
+
+    // Stop before the next step if the user takes control of another app.
+    // Pointer movement alone only interrupts active pointer motion.
+    private func installTakeoverMonitor() {
+        let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            guard !isAgentSynthetic(event), !isUserEscape(event) else { return }
+            if event.type == .keyDown && event.keyCode == escapeKeyCode { return }
+            MainActor.assumeIsolated {
+                guard let self, self.isRunning, !self.isStopping, self.pending == nil else { return }
+                self.notice = "You took control. Check the last action before continuing."
+                self.stop()
+            }
+        }) { monitors.append(monitor) }
     }
 
     // MARK: Esc Esc

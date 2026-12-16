@@ -1,5 +1,19 @@
 import Foundation
 
+public struct LiveVisionOptions: Codable, Sendable, Equatable {
+    public var fps = 2
+    public var maxEdge = 768
+    public var threshold = 8
+    public var jpegQuality = 0.75
+
+    public init() {}
+
+    public var isValid: Bool {
+        (1...10).contains(fps) && (64...4096).contains(maxEdge)
+            && (1...255).contains(threshold) && (0...1).contains(jpegQuality)
+    }
+}
+
 public struct Settings: Codable, Sendable, Equatable {
     public var baseURL = "http://127.0.0.1:18642/v1"
     public var model = "Qwen3-1.7B-Q4_K_M"
@@ -7,21 +21,49 @@ public struct Settings: Codable, Sendable, Equatable {
     public var maxSteps = 16
     public var timeoutSeconds = 120
     public var vision = false
+    /// Opt-in, read-only capture of one inspected window for a loopback-only provider.
+    public var liveVision = false
+    public var liveOptions = LiveVisionOptions()
     public var allowedTools: Set<String>?
 
     func permits(_ name: String) -> Bool {
         if name == "done" { return true }
+        if liveVision && !["list_apps", "get_ui_tree", "wait", "screenshot", "highlight"].contains(name) { return false }
         if name == "screenshot" && !vision { return false }
         return allowedTools?.contains(name) ?? true
     }
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = try values.decode(String.self, forKey: .baseURL)
+        model = try values.decode(String.self, forKey: .model)
+        instructions = try values.decode(String.self, forKey: .instructions)
+        maxSteps = try values.decode(Int.self, forKey: .maxSteps)
+        timeoutSeconds = try values.decode(Int.self, forKey: .timeoutSeconds)
+        vision = try values.decode(Bool.self, forKey: .vision)
+        allowedTools = try values.decodeIfPresent(Set<String>.self, forKey: .allowedTools)
+        liveVision = try values.decodeIfPresent(Bool.self, forKey: .liveVision) ?? false
+        liveOptions = try values.decodeIfPresent(LiveVisionOptions.self, forKey: .liveOptions) ?? LiveVisionOptions()
+    }
+
+    func provider() throws -> ProviderEndpoint {
+        guard let provider = ProviderEndpoint(baseURL) else { throw AgentError.invalidEndpoint }
+        if liveVision {
+            guard provider.isLoopback else { throw AgentError.remoteVision }
+            guard permits("screenshot"), permits("get_ui_tree"), liveOptions.isValid else {
+                throw AgentError.invalidVision
+            }
+        }
+        return provider
+    }
 }
 
 public enum Action: Sendable, Equatable {
     case openFolder(String), createNote(String), openURL(String)
     case listApps, openApp(String), getUITree, press(String), setValue(id: String, value: String)
-    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), screenshot
+    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), highlight(String), screenshot
     case runAppleScript(String), wait(milliseconds: Int), done(String)
 
     public var name: String {
@@ -37,6 +79,7 @@ public enum Action: Sendable, Equatable {
         case .typeText: "type_text"
         case .keyCombo: "key_combo"
         case .clickAt: "click_at"
+        case .highlight: "highlight"
         case .screenshot: "screenshot"
         case .runAppleScript: "run_applescript"
         case .wait: "wait"
@@ -46,7 +89,7 @@ public enum Action: Sendable, Equatable {
 
     public var requiresForeground: Bool {
         switch self {
-        case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .screenshot: true
+        case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .highlight, .screenshot: true
         case .listApps, .openApp, .openURL, .openFolder, .createNote, .runAppleScript, .wait, .done: false
         }
     }
@@ -58,6 +101,7 @@ public enum Action: Sendable, Equatable {
         case .openFolder(let s), .createNote(let s), .openURL(let s): s
         case .openApp(let s), .press(let s), .typeText(let s), .keyCombo(let s),
              .runAppleScript(let s), .done(let s): s
+        case .highlight(let id): id
         case .setValue(let id, let value): "\(id) → \(value)"
         case .clickAt(let x, let y): "(\(x), \(y))"
         case .wait(let ms): "\(ms) ms"

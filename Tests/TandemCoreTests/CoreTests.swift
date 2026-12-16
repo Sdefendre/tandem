@@ -3,6 +3,27 @@ import Testing
 @testable import TandemCore
 
 struct CoreTests {
+    @Test func conversationContextIsBoundedAndProviderScoped() throws {
+        let settings = Settings()
+        let scope = try #require(ConversationScope(settings: settings))
+        #expect(scope.model == settings.model)
+        #expect(scope.provider == "http://127.0.0.1:18642/v1")
+        let turns = (0..<12).map { ConversationTurn(request: "request \($0)", report: "report \($0)") }
+        let bounded = ConversationContext.bounded(turns)
+        #expect(bounded.count == ConversationContext.maximumTurns)
+        #expect(bounded.first?.request == "request 4")
+        #expect(bounded.last?.report == "report 11")
+
+        var otherProvider = settings
+        otherProvider.baseURL = "https://example.org/v1"
+        otherProvider.model = "other-model"
+        #expect(scope != ConversationScope(settings: otherProvider))
+
+        let oversized = (0..<4).map { _ in ConversationTurn(request: String(repeating: "r", count: 800), report: String(repeating: "s", count: 800)) }
+        let capped = ConversationContext.bounded(oversized)
+        #expect(capped.count == 1)
+        #expect(capped.map { $0.request.count + $0.report.count }.reduce(0, +) <= ConversationContext.maximumCharacters)
+    }
     @Test func testDangerousActionsRequireReview() {
         for label in ["Send", "Delete…", "Buy", "Pay", "Purchase", "Place order", "Empty Trash", "Checkout", "OK"] {
             #expect(Policy.reason(for: .press("e1"), context: label) != nil)
@@ -20,6 +41,7 @@ struct CoreTests {
         #expect(Policy.reason(for: .getUITree, context: "Mail") != nil)
         #expect(Policy.reason(for: .typeText("notes"), context: "TextEdit (21)") != nil)
         #expect(Policy.reason(for: .keyCombo("cmd+n"), context: "TextEdit") == nil)
+        #expect(Policy.reason(for: .highlight("e2"), context: "TextEdit") == nil)
     }
 
     @Test func testToolSchemasMatchDecoders() throws {
@@ -35,6 +57,7 @@ struct CoreTests {
             ("type_text", #"{"text":"hi"}"#, .typeText("hi")),
             ("key_combo", #"{"keys":"cmd+n"}"#, .keyCombo("cmd+n")),
             ("click_at", #"{"x":16,"y":42}"#, .clickAt(x: 16, y: 42)),
+            ("highlight", #"{"id":"e2"}"#, .highlight("e2")),
             ("screenshot", "{}", .screenshot),
             ("run_applescript", #"{"script":"return 2"}"#, .runAppleScript("return 2")),
             ("wait", #"{"milliseconds":50}"#, .wait(milliseconds: 50)),
@@ -52,7 +75,8 @@ struct CoreTests {
         for (name, args) in [("unknown", "{}"), ("press", "{"), ("press", "{}"),
                              ("press", #"{"id":3}"#), ("get_ui_tree", #"{"extra":0}"#),
                              ("wait", #"{"milliseconds":true}"#), ("wait", #"{"milliseconds":-1}"#),
-                             ("wait", #"{"milliseconds":5001}"#), ("click_at", #"{"x":1.5,"y":1}"#)] {
+                             ("wait", #"{"milliseconds":5001}"#), ("click_at", #"{"x":1.5,"y":1}"#),
+                             ("highlight", #"{"id":3}"#)] {
             #expect(throws: (any Error).self) { try Tool.decode(name: name, arguments: args) }
         }
     }

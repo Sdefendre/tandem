@@ -26,6 +26,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
         model.launch()
+        if Permission.accessibility.status == .granted || CommandLine.arguments.contains("--show-panel") {
+            model.showPanel()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        model.showPanel()
+        return false
     }
 }
 

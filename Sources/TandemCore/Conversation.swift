@@ -1,0 +1,52 @@
+import Foundation
+
+/// A small, provider-scoped record of completed requests. It deliberately contains
+/// only the request and the final report: UI observations, screenshots, tool calls,
+/// and credentials never cross task boundaries.
+public struct ConversationTurn: Codable, Sendable, Equatable {
+    public let request: String
+    public let report: String
+
+    public init(request: String, report: String) {
+        self.request = Self.clip(request, limit: 4_000)
+        self.report = Self.clip(report, limit: 4_000)
+    }
+
+    private static func clip(_ value: String, limit: Int) -> String {
+        String(value.prefix(limit))
+    }
+}
+
+/// Identifies a conversational boundary without ever incorporating an API key.
+public struct ConversationScope: Hashable, Sendable {
+    public let provider: String
+    public let model: String
+
+    public init?(settings: Settings) {
+        guard let endpoint = ProviderEndpoint(settings.baseURL) else { return nil }
+        provider = endpoint.account
+        model = settings.model
+    }
+}
+
+public enum ConversationContext {
+    public static let maximumTurns = 8
+    /// The bundled local Qwen profile has a 4,096-token context window. Keeping
+    /// prior text below this ceiling leaves room for the system rules, a new goal,
+    /// tools, and live observations.
+    public static let maximumCharacters = 2_500
+
+    /// Keeps newest complete turns and a bounded amount of text, so a long-running
+    /// session cannot silently grow a provider request without limit.
+    public static func bounded(_ turns: [ConversationTurn]) -> [ConversationTurn] {
+        var kept: [ConversationTurn] = []
+        var remaining = maximumCharacters
+        for turn in turns.reversed() {
+            let size = turn.request.count + turn.report.count
+            guard kept.count < maximumTurns, size <= remaining else { continue }
+            kept.append(turn)
+            remaining -= size
+        }
+        return kept.reversed()
+    }
+}
