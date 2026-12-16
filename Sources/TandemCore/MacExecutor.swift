@@ -180,13 +180,24 @@ final class MacExecutor: Executor {
 
 @MainActor
 public enum Agent {
+    public static func handlesLocally(_ request: String, settings: Settings) -> Bool {
+        LocalLaunchRouter.permittedAction(for: request, settings: settings) != nil
+    }
+
     public static func run(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context)
             let executor = MacExecutor()
             executor.highlight = highlight
+            // Keep this ahead of provider setup so an exact, local app-launch request
+            // remains useful when a remote provider is unavailable. Guide and other
+            // restricted profiles cannot take this route because open_app is denied.
+            if let action = LocalLaunchRouter.permittedAction(for: goal, settings: settings) {
+                return await AgentLoop.run(planner: LocalLaunchPlanner(action: action), executor: executor,
+                                           settings: settings, onEvent: onEvent, confirm: confirm)
+            }
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context)
             let live = settings.liveVision ? LiveObservation(executor: executor, options: settings.liveOptions) : nil
             return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
                                        onEvent: onEvent, confirm: confirm)

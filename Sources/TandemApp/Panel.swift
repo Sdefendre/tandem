@@ -82,6 +82,11 @@ struct PanelView: View {
                     Spacer()
                     if model.isRunning {
                         Text("Esc twice to stop").font(.caption).foregroundStyle(.secondary)
+                        Button("Revise") { model.stopAndRevise() }
+                            .buttonStyle(.bordered)
+                            .disabled(model.isStopping)
+                            .accessibilityLabel("Stop and revise the current request")
+                            .help("Stops the current task, then returns its request as an editable draft")
                     }
                     if model.isListening {
                         Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
@@ -95,6 +100,16 @@ struct PanelView: View {
                         .keyboardShortcut("d", modifiers: .command)
                         .accessibilityLabel("Switch to typing")
                         .help("Switch to typing (Command-D)")
+                        Button { model.submitDictation() } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(Color.mint)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Submit spoken task")
+                        .help("Stop dictation and submit this task")
+                        .disabled(model.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     Button {
                         if model.isListening { model.stopListening() } else { model.stop() }

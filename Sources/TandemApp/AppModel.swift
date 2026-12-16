@@ -49,6 +49,9 @@ final class AppModel {
     private(set) var isRecordingHotKey = false
     private(set) var targetName: String?
     private(set) var focusRequest = 0
+    /// Shown after an explicit stop-to-edit request. It reminds the user that cancellation
+    /// cannot undo a completed input and that the edited draft still needs a fresh submit.
+    private(set) var revisionContext: String?
 
     @ObservationIgnored private var continuation: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var runTask: Task<Void, Never>?
@@ -61,6 +64,7 @@ final class AppModel {
     @ObservationIgnored private var conversations: [ConversationScope: [ConversationTurn]] = [:]
     @ObservationIgnored private var activeRequest = ""
     @ObservationIgnored private var activeScope: ConversationScope?
+    @ObservationIgnored private var reviseAfterStopping = false
     private let windows = WindowHost()
 
     private enum Keys {
@@ -149,25 +153,30 @@ final class AppModel {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
         notice = nil
+        revisionContext = nil
         stopListening()
         let settings = runSettings
-        guard let endpoint = ProviderEndpoint(settings.baseURL) else {
-            notice = "Check the provider URL in Settings."
-            showSettings()
-            return
-        }
         let apiKey: String
-        do {
-            // The key is looked up by the exact base URL, so a key is never sent to another endpoint.
-            apiKey = try KeychainStore.read(account: endpoint.account) ?? ""
-        } catch {
-            notice = "Couldn't read the API key from the Keychain."
-            return
-        }
-        guard !apiKey.isEmpty || endpoint.isLoopback else {
-            notice = "No API key is saved for \(settings.baseURL). Add one in Settings."
-            showSettings()
-            return
+        if Agent.handlesLocally(text, settings: settings) {
+            apiKey = ""
+        } else {
+            guard let endpoint = ProviderEndpoint(settings.baseURL) else {
+                notice = "Check the provider URL in Settings."
+                showSettings()
+                return
+            }
+            do {
+                // The key is looked up by the exact base URL, so a key is never sent to another endpoint.
+                apiKey = try KeychainStore.read(account: endpoint.account) ?? ""
+            } catch {
+                notice = "Couldn't read the API key from the Keychain."
+                return
+            }
+            guard !apiKey.isEmpty || endpoint.isLoopback else {
+                notice = "No API key is saved for \(settings.baseURL). Add one in Settings."
+                showSettings()
+                return
+            }
         }
         captureTarget()
         activeRequest = text
@@ -203,6 +212,23 @@ final class AppModel {
         runTask?.cancel()
     }
 
+    /// Cancels the current run, then returns its original request as an editable draft.
+    /// It deliberately never starts another run. The user must review and submit the
+    /// revised text, preserving the usual approval and execution safeguards.
+    func stopAndRevise() {
+        guard isRunning, !isStopping else { return }
+        reviseAfterStopping = true
+        stop()
+    }
+
+    /// Stops dictation and submits the currently transcribed draft once. The caller is a
+    /// visible user control, so a live transcript can never execute just by ending speech.
+    func submitDictation() {
+        guard isListening else { return }
+        stopListening()
+        submit()
+    }
+
     /// Gives keyboard focus back to the app the user was in before the agent starts typing.
     private func handFocusToTarget() async {
         if panel.isKeyWindow {
@@ -225,7 +251,15 @@ final class AppModel {
         isRunning = false
         isStopping = false
         panelStorage?.allowsKey = true
-        if panelStorage?.isVisible == true, !isListening {
+        if reviseAfterStopping {
+            reviseAfterStopping = false
+            goal = activeRequest
+            revisionContext = "Stopped. Some actions may already have run. Edit the request, verify the target, then submit when ready."
+            notice = revisionContext
+            // Stopping to edit is an explicit request to reclaim the panel, so restore
+            // keyboard focus only after the cancelled task has completely ended.
+            showPanel()
+        } else if panelStorage?.isVisible == true, !isListening {
             focusRequest += 1
         }
     }
@@ -243,6 +277,8 @@ final class AppModel {
         targetName = nil
         activeRequest = ""
         activeScope = nil
+        revisionContext = nil
+        reviseAfterStopping = false
     }
 
     private func record(_ event: AgentEvent) {

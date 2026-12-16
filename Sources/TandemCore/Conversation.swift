@@ -21,11 +21,17 @@ public struct ConversationTurn: Codable, Sendable, Equatable {
 public struct ConversationScope: Hashable, Sendable {
     public let provider: String
     public let model: String
+    private let allowedTools: Set<String>?
+    private let vision: Bool
+    private let liveVision: Bool
 
     public init?(settings: Settings) {
         guard let endpoint = ProviderEndpoint(settings.baseURL) else { return nil }
         provider = endpoint.account
         model = settings.model
+        allowedTools = settings.allowedTools
+        vision = settings.vision
+        liveVision = settings.liveVision
     }
 }
 
@@ -43,7 +49,7 @@ public enum ConversationContext {
         var remaining = maximumCharacters
         for turn in turns.reversed() {
             let size = turn.request.count + turn.report.count
-            guard kept.count < maximumTurns, size <= remaining else { continue }
+            guard kept.count < maximumTurns, size <= remaining else { break }
             kept.append(turn)
             remaining -= size
         }

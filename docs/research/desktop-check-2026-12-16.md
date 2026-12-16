@@ -26,3 +26,11 @@ These checks do not establish physical keyboard operation, human approval clicks
 ## Local vision check
 
 The preinstalled Qwen3-VL 2B Q8 model and matching projector ran on 127.0.0.1 port 18652. The release CLI successfully requested list_apps from this model. A separate local image request read the real panel PNG. The transcript included “Finder is running.” but also repeated the heading and misidentified it as the final status on a narrower question. Treat its output as fallible. This was a saved-panel check, not a live desktop stream.
+
+## Installed release and follow-up checks
+
+After the user refreshed access for the rebuilt app, the running Permissions window and a new Launch Services probe both confirmed all four grants. The installed release transcribed speech and ran a typed Finder check. A disposable note created through the floating panel was selected in Finder and opened in TextEdit. The exact contents matched on screen and on disk. The test document was closed and cleaned up.
+
+Guide targeted TextEdit and successfully performed an approved Accessibility inspection and highlight. The model repeated its previous Act answer instead of reporting the note contents. A separate live-vision attempt was stopped during review, before a frame was sent. The panel showed cancellation, and the original model and screenshot preferences were restored.
+
+A spoken Calendar launch initially triggered an unrelated inspection. The follow-up source revision routes narrowly matched launch requests locally and isolates Guide history from Act. With the endpoint deliberately set to an unused loopback port, the rebuilt CLI opened Calendar from the spoken wording and Calculator from a second request. The action trail reported the intended foreground bundle IDs. All 56 core and 5 app tests passed with the local model enabled, including cancellation into a revised draft. These source changes require a new app build and renewed grants for ad-hoc signing.

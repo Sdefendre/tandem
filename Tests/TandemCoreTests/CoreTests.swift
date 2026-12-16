@@ -3,6 +3,20 @@ import Testing
 @testable import TandemCore
 
 struct CoreTests {
+    @Test @MainActor func localLaunchRouterAcceptsOnlySimpleCommonAppRequests() {
+        #expect(LocalLaunchRouter.action(for: "Can you open my calendar,") == .openApp("Calendar"))
+        #expect(LocalLaunchRouter.action(for: "Open my Calendar,") == .openApp("Calendar"))
+        #expect(LocalLaunchRouter.action(for: "LAUNCH the system settings?") == .openApp("System Settings"))
+        #expect(LocalLaunchRouter.action(for: "open up Calendar") == .openApp("Calendar"))
+        #expect(Agent.handlesLocally("Open Calendar", settings: Settings()))
+        var restricted = Settings()
+        restricted.allowedTools = ["get_ui_tree"]
+        #expect(!Agent.handlesLocally("Open Calendar", settings: restricted))
+        #expect(LocalLaunchRouter.action(for: "start TextEdit.") == .openApp("TextEdit"))
+        for request in ["open Calendar and Mail", "open /Applications/Calendar.app", "open https://example.com", "open Calendar tomorrow", "can you please open my Calendar", "open unknown app"] {
+            #expect(LocalLaunchRouter.action(for: request) == nil)
+        }
+    }
     @Test func conversationContextIsBoundedAndProviderScoped() throws {
         let settings = Settings()
         let scope = try #require(ConversationScope(settings: settings))
@@ -24,6 +38,21 @@ struct CoreTests {
         #expect(capped.count == 1)
         #expect(capped.map { $0.request.count + $0.report.count }.reduce(0, +) <= ConversationContext.maximumCharacters)
     }
+    @Test @MainActor func guideKeepsActionHistorySeparate() throws {
+        var settings = Settings()
+        let act = try #require(ConversationScope(settings: settings))
+        let question = try ChatPlanner(goal: "Is Finder open?", settings: settings, apiKey: "")
+        #expect(!question.requiresObservedAction)
+        let action = try ChatPlanner(goal: "Could you please create a note?", settings: settings, apiKey: "")
+        #expect(action.requiresObservedAction)
+        settings.allowedTools = ["highlight", "get_ui_tree", "list_apps"]
+        #expect(act != ConversationScope(settings: settings))
+        let guide = try ChatPlanner(goal: "Open the menu", settings: settings, apiKey: "")
+        #expect(!guide.requiresObservedAction)
+        let recent = ConversationTurn(request: String(repeating: "b", count: 2600), report: "new")
+        #expect(ConversationContext.bounded([ConversationTurn(request: "a", report: "stale"), recent]).isEmpty)
+    }
+
     @Test func testDangerousActionsRequireReview() {
         for label in ["Send", "Delete…", "Buy", "Pay", "Purchase", "Place order", "Empty Trash", "Checkout", "OK"] {
             #expect(Policy.reason(for: .press("e1"), context: label) != nil)
@@ -139,6 +168,15 @@ struct CoreTests {
     #expect(try planner.consume(report) == .done("press Delete"))
     let truncated = Data(#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}"#.utf8)
     #expect(throws: AgentError.invalidResponse) { try planner.consume(truncated) }
+
+    let wrapped = Data(#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done\n<message>Note created successfully.</message>"}}]}"#.utf8)
+    #expect(try planner.consume(wrapped) == .done("Note created successfully."))
+}
+
+@Test @MainActor func explicitRequestsNeedAnActionButInstructionalQuestionsDoNot() throws {
+    let settings = Settings()
+    #expect(try ChatPlanner(goal: "Create a temporary note.", settings: settings, apiKey: "").requiresObservedAction)
+    #expect(!(try ChatPlanner(goal: "How do I create a temporary note?", settings: settings, apiKey: "").requiresObservedAction))
 }
 
 @Test func approvalShowsHiddenCharactersAndAllArguments() {

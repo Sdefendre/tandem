@@ -139,6 +139,15 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
 @MainActor public protocol Planner {
     func next() async throws -> Action
     func observe(_ result: ActionResult)
+    /// Whether this request explicitly asked Tandem to carry out a desktop action.
+    var requiresObservedAction: Bool { get }
+    /// A clarification or an honest blocker may conclude an execution request before an action runs.
+    func allowsCompletionWithoutAction(_ summary: String) -> Bool
+}
+
+public extension Planner {
+    var requiresObservedAction: Bool { false }
+    func allowsCompletionWithoutAction(_ summary: String) -> Bool { true }
 }
 
 @MainActor public protocol Executor {
