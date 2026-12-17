@@ -20,7 +20,8 @@ No events reach the desktop. A stand-in executor replaces `MacExecutor`:
 
 Each `Responder.swift` also supplies `approveAll`, because this branch's `Approval` takes the sharing notice
 as a separate argument and `main`'s doesn't. The renders don't show the approval card, because approvals are
-granted automatically.
+granted automatically. Before capture, the harness scrolls the trail to its latest rows,
+because the trail's own scroll-to-bottom animation doesn't run when the screen is locked.
 
 `render.sh` compiles a temporary copy of the app sources with `swiftc`, without the package or `.build`. In
 that copy it removes the menu bar app's `@main` and drops `private` from `AppModel.record` and the `trail`

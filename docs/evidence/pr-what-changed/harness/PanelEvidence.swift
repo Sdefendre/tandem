@@ -67,6 +67,18 @@ private func settle(_ seconds: TimeInterval) {
     RunLoop.main.run(until: Date().addingTimeInterval(seconds))
 }
 
+/// Scrolls every NSScrollView under the hosting view to its bottom (the trail's latest rows).
+@MainActor private func scrollTrailsToBottom(_ view: NSView) {
+    if let sv = view as? NSScrollView, let doc = sv.documentView {
+        let clip = sv.contentView
+        let maxY = max(0, doc.frame.height - clip.bounds.height)
+        let y = doc.isFlipped ? maxY : 0
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        sv.reflectScrolledClipView(clip)
+    }
+    for sub in view.subviews { scrollTrailsToBottom(sub) }
+}
+
 @main
 struct PanelEvidence {
     @MainActor static func main() async throws {
@@ -96,6 +108,8 @@ struct PanelEvidence {
                                 onEvent: { model.record($0) }, confirm: approveAll)
         // Don't replace rootView here: a new hierarchy would rebuild the trail scrolled to the top.
         settle(0.8)
+        scrollTrailsToBottom(host)
+        settle(0.3)
 
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width),
                                             pixelsHigh: Int(size.height), bitsPerSample: 8, samplesPerPixel: 4,
