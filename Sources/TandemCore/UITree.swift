@@ -5,6 +5,7 @@ struct UIAttributes: Equatable {
     var role: String
     var title = ""
     var value = ""
+    var identifier = ""
     var secure = false
     var focused = false
     var enabled = true
@@ -16,13 +17,15 @@ struct UITree<Node> {
     var elements = [String: Node]()
     var descriptions = [String: UIAttributes]()
     var lines = [String]()
+    var incomplete = false
     var text: String { lines.joined(separator: "\n") }
 
     init(root: Node, depthLimit: Int = 10, countLimit: Int = 160,
          attributes: (Node) -> UIAttributes, children: (Node) -> [Node]) {
         var budget = countLimit
         func visit(_ node: Node, _ depth: Int) {
-            guard budget > 0, depth <= depthLimit, !Task.isCancelled else { return }
+            guard !Task.isCancelled, budget > 0 else { incomplete = true; return }
+            guard depth <= depthLimit else { return }
             budget -= 1
             let info = attributes(node)
             guard !info.secure else { return }
@@ -40,7 +43,7 @@ struct UITree<Node> {
             }
             if depth < depthLimit {
                 for child in children(node) {
-                    if budget <= 0 { break }
+                    if Task.isCancelled || budget <= 0 { incomplete = true; break }
                     visit(child, depth + 1)
                 }
             }
@@ -101,9 +104,11 @@ enum AXReader {
         }
         let title = read(node, kAXTitleAttribute) as? String ?? ""
         let description = read(node, kAXDescriptionAttribute) as? String ?? ""
+        let identifier = read(node, kAXIdentifierAttribute) as? String ?? ""
         let raw = read(node, kAXValueAttribute)
         return UIAttributes(role: role, title: title.isEmpty ? description : title,
                             value: raw as? String ?? (raw as? NSNumber)?.stringValue ?? "",
+                            identifier: identifier,
                             focused: read(node, kAXFocusedAttribute) as? Bool ?? false,
                             enabled: read(node, kAXEnabledAttribute) as? Bool ?? true,
                             selected: read(node, kAXSelectedAttribute) as? Bool ?? false)
