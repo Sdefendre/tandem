@@ -174,4 +174,79 @@ struct CorrectionTests {
             try AppleSpeechTranscriber.onDevice(supported: false, required: true)
         }
     }
+
+    @Test func spokenOpenersDoNotHideAnActionCorrection() {
+        for text in ["Actually, create a note instead", "No, open Desktop instead", "Wait, click Cancel",
+                     "Instead, save it to Documents", "Also open Safari", "Okay... no. Sorry, just open Notes",
+                     "and then type hello"] {
+            #expect(ChatPlanner.intent(of: text) == .act, "\(text)")
+        }
+        for text in ["actually just keep it open", "No, the March one", "Wait.", "Also the second tab", ""] {
+            #expect(ChatPlanner.intent(of: text) == .other, "\(text)")
+        }
+        for text in ["Don't create anything, just explain how", "Actually, do not open it", "No need to save it",
+                     "Stop, never mind", "Okay, forget the note"] {
+            #expect(ChatPlanner.intent(of: text) == .withdraw, "\(text)")
+        }
+    }
+
+    @Test func chatPlannerSeesAPrefixedActionCorrection() throws {
+        let planner = try ChatPlanner(goal: "What is in this folder?", settings: Settings(), apiKey: "")
+        _ = planner.correct("Actually, create a note instead")
+        #expect(planner.requiresObservedAction && planner.executionRequests == 1)
+    }
+
+    @Test func aWithdrawnActionNoLongerNeedsToRun() throws {
+        let planner = try ChatPlanner(goal: "Create a note with today's tasks", settings: Settings(), apiKey: "")
+        #expect(planner.requiresObservedAction)
+        _ = planner.correct("Don't create anything, just explain how")
+        #expect(!planner.requiresObservedAction)
+        #expect(planner.allowsCompletionWithoutAction("Open Notes and choose File > New Note."))
+        _ = planner.correct("Actually, create it after all")
+        #expect(planner.requiresObservedAction)
+    }
+
+    private func roles(_ planner: ChatPlanner, liveImage: Data? = nil) throws -> [[String: Any]] {
+        let messages = try #require(try planner.requestBody(liveImage: liveImage)["messages"] as? [[String: Any]])
+        let roles = messages.compactMap { $0["role"] as? String }
+        #expect(!zip(roles, roles.dropFirst()).contains { $0 == "user" && $1 == "user" }, "\(roles)")
+        return messages
+    }
+
+    @Test func correctionsJoinATrailingTextMessage() throws {
+        let planner = try ChatPlanner(goal: "Summarize the report", settings: Settings(), apiKey: "")
+        _ = planner.correct("use the March report")
+        _ = planner.correct("and keep it short")
+        let last = try #require(try roles(planner).last)
+        #expect(last["content"] as? String == "Summarize the report\nUser correction while running: use the March report"
+            + "\nUser correction while running: and keep it short")
+    }
+
+    @Test func correctionsJoinATrailingImageMessage() throws {
+        var settings = Settings()
+        settings.vision = true
+        let planner = try ChatPlanner(goal: "Read the window", settings: settings, apiKey: "")
+        let call = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"screenshot","arguments":"{}"}}]}}]}"#
+        _ = try planner.consume(Data(call.utf8))
+        planner.observe(ActionResult("shot", image: Data([1])))
+        _ = planner.correct("look at the sidebar")
+        let parts = try #require(try roles(planner).last?["content"] as? [[String: Any]])
+        #expect(parts.map { $0["type"] as? String } == ["image_url", "text"])
+        #expect(parts.last?["text"] as? String == "User correction while running: look at the sidebar")
+    }
+
+    @Test func aLiveImageJoinsATrailingCorrection() throws {
+        var settings = Settings()
+        settings.vision = true
+        settings.liveVision = true
+        let planner = try ChatPlanner(goal: "Read the window", settings: settings, apiKey: "")
+        let call = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"t1","type":"function","function":{"name":"get_ui_tree","arguments":"{}"}}]}}]}"#
+        _ = try planner.consume(Data(call.utf8))
+        planner.observe(ActionResult("tree"))
+        _ = planner.correct("look at the sidebar")
+        let parts = try #require(try roles(planner, liveImage: Data([2])).last?["content"] as? [[String: Any]])
+        #expect(parts.map { $0["type"] as? String } == ["text", "image_url"])
+        _ = try planner.consume(Data(call.utf8), showedWindow: true)
+        _ = try roles(planner)
+    }
 }
