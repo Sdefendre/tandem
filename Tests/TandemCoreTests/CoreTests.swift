@@ -82,11 +82,11 @@ struct CoreTests {
             Node(attributes: UIAttributes(role: "AXTextField", value: "private", secure: true), children: [leaf]),
             Node(attributes: UIAttributes(role: "AXStaticText", value: "a\nb"))
         ])
-        let tree = UITree(root: root, attributes: \.attributes, children: \.children)
+        let tree = UITree(root: root, attributes: \.attributes, children: { $0.children })
         #expect(tree.text == "[e1] AXWindow \"Editor\"\n  [e2] AXButton \"Save\"\n [e3] AXStaticText \"a\\nb\"")
         #expect(tree.elements["e2"]?.attributes.title == "Save")
-        #expect(UITree(root: root, depthLimit: 0, attributes: \.attributes, children: \.children).lines.count == 1)
-        #expect(UITree(root: root, countLimit: 2, attributes: \.attributes, children: \.children).lines.count == 1)
+        #expect(UITree(root: root, depthLimit: 0, attributes: \.attributes, children: { $0.children }).lines.count == 1)
+        #expect(UITree(root: root, countLimit: 2, attributes: \.attributes, children: { $0.children }).lines.count == 1)
     }
 }
 

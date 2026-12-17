@@ -207,6 +207,32 @@ struct ChangeCheckTests {
                 == "Partial comparison (window too large to read fully); no change confirmed.")
     }
 
+    /// Every way a read can leave elements out marks the tree incomplete.
+    @Test func treeMarksEveryCutoff() {
+        // Node n has children 10n+1 ... 10n+k, where k comes from `counts`.
+        func tree(_ counts: [Int: Int], depthLimit: Int = 10, failing: Int? = nil) -> UITree<Int> {
+            UITree(root: 0, depthLimit: depthLimit, attributes: { UIAttributes(role: "AXButton", title: "\($0)") },
+                   children: { node in node == failing ? nil : (0..<(counts[node] ?? 0)).map { node * 10 + 1 + $0 } })
+        }
+        #expect(!tree([0: 2, 1: 1]).incomplete)
+        #expect(tree([0: 2, 1: 1], depthLimit: 1).incomplete)
+        #expect(!tree([0: 2], depthLimit: 1).incomplete)
+        #expect(tree([0: 2, 1: 1], failing: 1).incomplete)
+        let wide = UITree(root: -1, attributes: { UIAttributes(role: "AXButton", title: "\($0)") },
+                          children: { $0 == -1 ? Array(0..<81) : [] })
+        #expect(wide.incomplete)
+        #expect(wide.lines.count == 81)
+    }
+
+    /// A control inserted above 80 siblings pushes the last one past the child limit. It wasn't removed.
+    @Test func childLimitReportsPartialNotRemoved() async throws {
+        let desktop = FormDesktop()
+        desktop.windows[1] = (1...80).map { button("Row \($0)") }
+        desktop.react = { _, nodes in nodes.insert(untitled("Saved", role: "AXStaticText"), at: 0) }
+        let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("cmd+s"))
+        #expect(result.text == "1 change in a partial comparison: added static text 'Saved'")
+    }
+
     // MARK: MacExecutor sequence: capture, guard, dispatch, settle, capture, compare
 
     /// Typing "hello" succeeded, then Tab moved focus and the app cleared the field.

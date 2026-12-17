@@ -20,12 +20,13 @@ struct UITree<Node> {
     var incomplete = false
     var text: String { lines.joined(separator: "\n") }
 
-    init(root: Node, depthLimit: Int = 10, countLimit: Int = 160,
-         attributes: (Node) -> UIAttributes, children: (Node) -> [Node]) {
+    /// `children` returns nil when the read failed. The tree is `incomplete` when anything was left out:
+    /// a failed read, children past `childLimit` or `depthLimit`, the node budget, or cancellation.
+    init(root: Node, depthLimit: Int = 10, countLimit: Int = 160, childLimit: Int = 80,
+         attributes: (Node) -> UIAttributes, children: (Node) -> [Node]?) {
         var budget = countLimit
         func visit(_ node: Node, _ depth: Int) {
             guard !Task.isCancelled, budget > 0 else { incomplete = true; return }
-            guard depth <= depthLimit else { return }
             budget -= 1
             let info = attributes(node)
             guard !info.secure else { return }
@@ -41,11 +42,13 @@ struct UITree<Node> {
                 }
                 lines.append(line)
             }
-            if depth < depthLimit {
-                for child in children(node) {
-                    if Task.isCancelled || budget <= 0 { incomplete = true; break }
-                    visit(child, depth + 1)
-                }
+            guard let nested = children(node) else { incomplete = true; return }
+            if nested.isEmpty { return }
+            if depth >= depthLimit || nested.count > childLimit { incomplete = true }
+            guard depth < depthLimit else { return }
+            for child in nested.prefix(childLimit) {
+                if Task.isCancelled || budget <= 0 { incomplete = true; break }
+                visit(child, depth + 1)
             }
         }
         visit(root, 0)
@@ -114,10 +117,14 @@ enum AXReader {
                             selected: read(node, kAXSelectedAttribute) as? Bool ?? false)
     }
 
-    static func children(_ node: AXUIElement) -> [AXUIElement] {
+    /// Up to 81 children, one past the tree's limit so a longer list shows as cut off. Nil when the read
+    /// failed for a reason other than the element having no children.
+    static func children(_ node: AXUIElement) -> [AXUIElement]? {
         var array: CFArray?
-        guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 80, &array) == .success
-        else { return [] }
-        return array as? [AXUIElement] ?? []
+        switch AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 81, &array) {
+        case .success: return array as? [AXUIElement] ?? []
+        case .noValue, .attributeUnsupported: return []
+        default: return nil
+        }
     }
 }
