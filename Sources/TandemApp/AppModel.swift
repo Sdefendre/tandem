@@ -17,6 +17,8 @@ struct PendingApproval: Identifiable {
     let id = UUID()
     let action: Action
     let reason: String
+    /// Shown on its own line, outside the truncated reason.
+    let disclosure: String?
     /// Approve stays inert until then, so clicks queued before the card appeared can't land on it.
     let unlocksAt = ProcessInfo.processInfo.systemUptime + 0.8
 }
@@ -170,7 +172,7 @@ final class AppModel {
                     goal: text, settings: settings, apiKey: apiKey,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     onEvent: { event in self.record(event) },
-                    confirm: { action, reason in await self.requestApproval(action, reason) })
+                    confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
             }
             runEnded()
         }
@@ -235,8 +237,8 @@ final class AppModel {
     // MARK: Approval
 
     /// Suspends the agent until the user decides. Cancellation, Stop or a newer request resolve it as declined.
-    private func requestApproval(_ action: Action, _ reason: String) async -> Bool {
-        let request = PendingApproval(action: action, reason: reason)
+    private func requestApproval(_ action: Action, _ reason: String, _ disclosure: String?) async -> Bool {
+        let request = PendingApproval(action: action, reason: reason, disclosure: disclosure)
         let id = request.id
         let approved = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in

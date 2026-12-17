@@ -25,14 +25,12 @@ enum AgentLoop {
                         throw AgentError.invalidCall
                     }
                     let target = executor.context(for: action)
-                    // A change report quotes window text, so it follows the get_ui_tree rule: only for a step
-                    // the user reviewed, with that tool allowed. The review says so.
-                    let sharesText = action.checksChanges && settings.permits("get_ui_tree")
+                    // Kept apart from the reason, which quotes untrusted window text and may be cut short.
+                    let disclosure = Policy.changeDisclosure(for: action, settings: settings)
                     var reviewed = false
-                    if var reason = Policy.reason(for: action, context: target) {
-                        if sharesText { reason += " — its result shares changed window text with the provider." }
-                        onEvent(.confirmation(action, reason))
-                        let approved = await confirm(action, reason)
+                    if let reason = Policy.reason(for: action, context: target) {
+                        onEvent(.confirmation(action, [disclosure, reason].compactMap { $0 }.joined(separator: "\n")))
+                        let approved = await confirm(action, reason, disclosure)
                         try check()
                         guard approved else {
                             onEvent(.stopped("Approval declined."))
@@ -55,7 +53,7 @@ enum AgentLoop {
                         onEvent(.result(action.name, status: cancelled ? .interrupted : .failed))
                         throw error
                     }
-                    if let change = result.change, !(reviewed && sharesText) {
+                    if let change = result.change, !(reviewed && disclosure != nil) {
                         result = ActionResult(change.withheld.summary, failed: result.failed, change: change.withheld)
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))

@@ -113,7 +113,9 @@ public enum AgentEvent: Sendable {
 }
 
 public typealias Trail = @MainActor (AgentEvent) -> Void
-public typealias Approval = @MainActor (Action, String) async -> Bool
+/// Asks the user to approve an action. The second argument is the reason, which can quote untrusted window
+/// text. The third is a fixed notice that approval UIs must show on its own line, never inside the reason.
+public typealias Approval = @MainActor (Action, String, String?) async -> Bool
 
 @MainActor public protocol Planner {
     func next() async throws -> Action
@@ -126,6 +128,14 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
 }
 
 public enum Policy {
+    public static let changeNotice = "Approving also shares the window text this step changes with the provider."
+
+    /// A change report quotes window text, so it follows the get_ui_tree rule: it is shared only for a step
+    /// the user reviews, with that tool allowed, and the review says so.
+    public static func changeDisclosure(for action: Action, settings: Settings) -> String? {
+        action.checksChanges && settings.permits("get_ui_tree") ? changeNotice : nil
+    }
+
     public static func reason(for action: Action, context: String) -> String? {
         switch action {
         case .getUITree: return "Send accessible window text from \(context) to the configured provider?"

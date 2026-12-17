@@ -163,6 +163,12 @@ private struct ApprovalCard: View {
             Label("Review before Tandem continues", systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
+            if let disclosure = request.disclosure {
+                // Fixed text, laid out in full whatever the reason below contains.
+                Label(disclosure, systemImage: "text.bubble")
+                    .font(.callout.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(Action.reveal(request.reason)).font(.callout).lineLimit(3)
             ScrollView {
                 Text(request.action.reviewText)
