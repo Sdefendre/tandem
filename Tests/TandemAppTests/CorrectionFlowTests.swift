@@ -155,11 +155,61 @@ struct CorrectionFlowTests {
         source.error?("Speech recognition did not finish. Check the draft before running it.")
         #expect(!app.isListening && app.isRunning)
         #expect(app.corrections.pending.isEmpty, "A partial never joins the run")
-        #expect(app.goal == "Use the March")
         #expect(app.notice?.contains("follow-up draft") == true)
         try await finishStopped()
         #expect(app.goal == "Use the March", "Never runs by itself")
         #expect(provider.requests.count == 1)
+    }
+
+    private func failRecognition(after partial: String) async throws {
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.error != nil }
+        source.text?(partial)
+        source.error?("Speech recognition did not finish.")
+    }
+
+    @Test func followUpDraftKeepsSpokenOrder() async throws {
+        try await startRun()
+        speak("Use the March report")
+        try await failRecognition(after: "and the April")
+        speak("then compare them")
+        provider.reply(#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"d1","type":"function","function":{"name":"done","arguments":"{\"message\":\"Done.\"}"}}]}}]}"#)
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.goal == "Use the March report and the April then compare them")
+    }
+
+    @Test func reviseKeepsASavedPartial() async throws {
+        try await startRun()
+        try await failRecognition(after: "Use the March")
+        app.stopAndRevise()
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.goal == "What is on screen right now? Use the March")
+    }
+
+    @Test func reviseStaysAvailableWhileSpeakingACorrection() async throws {
+        try await startRun()
+        app.beginListening(with: SpokenCorrection())
+        #expect(app.isCorrecting && app.showsRevise)
+        app.stopAndRevise()
+        #expect(!app.isListening)
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(!app.showsRevise && app.goal == "What is on screen right now?")
+    }
+
+    @Test func inFlightCorrectionIsExposedUntilApplied() async throws {
+        try await startRun()
+        speak("Use the March report instead")
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c1"))
+        try await until { provider.requests.count == 2 }
+        #expect(app.corrections.sending == ["Use the March report instead"] && app.corrections.pending.isEmpty)
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c2"))
+        try await until { provider.requests.count == 3 }
+        #expect(app.corrections.sending.isEmpty)
+        try await finishStopped()
     }
 
     @Test func missingSpeechAccessDuringARunNeverOpensPermissions() async throws {

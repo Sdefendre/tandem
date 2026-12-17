@@ -8,8 +8,8 @@ import Observation
 @MainActor @Observable
 public final class Corrections {
     public private(set) var pending: [String] = []
-    /// Handed to the planner, but its request has not succeeded yet.
-    private var sending: [String] = []
+    /// Handed to the planner, but its request has not succeeded yet. Too late to discard.
+    public private(set) var sending: [String] = []
 
     public init() {}
 

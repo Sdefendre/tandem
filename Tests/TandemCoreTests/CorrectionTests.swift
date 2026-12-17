@@ -251,6 +251,16 @@ struct CorrectionTests {
         _ = try roles(planner)
     }
 
+    @Test func foldedCorrectionsAreVisibleWhileTheirRequestIsInFlight() {
+        let run = CorrectableRun([])
+        let corrections = Corrections()
+        corrections.add("use Safari")
+        corrections.fold(into: run)
+        #expect(corrections.pending.isEmpty && corrections.sending == ["use Safari"])
+        corrections.applied(onEvent: { _ in })
+        #expect(corrections.sending.isEmpty)
+    }
+
     @Test func onlyAMovedPointerIsATakeover() throws {
         try Input.checkPointer(expected: .zero, actual: CGPoint(x: 1, y: 1))
         #expect(throws: AgentError.takeover) { try Input.checkPointer(expected: .zero, actual: CGPoint(x: 9, y: 9)) }

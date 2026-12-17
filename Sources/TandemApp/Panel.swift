@@ -89,11 +89,6 @@ struct PanelView: View {
                         .disabled(model.isStopping)
                         .accessibilityLabel("Speak a correction")
                         .help("Speak a correction. It joins the running task at its next step.")
-                        Button("Revise") { model.stopAndRevise() }
-                            .buttonStyle(.bordered)
-                            .disabled(model.isStopping)
-                            .accessibilityLabel("Stop and revise the current request")
-                            .help("Stops the current task, then returns its request as an editable draft")
                     }
                     if model.isListening {
                         VStack(alignment: .leading, spacing: 3) {
@@ -130,6 +125,14 @@ struct PanelView: View {
                         .help(model.isCorrecting ? "Add these words to the running task" : "Stop dictation and submit this task")
                         .disabled((model.isCorrecting ? model.correctionDraft : model.goal)
                             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if model.showsRevise {
+                        Button("Revise") { model.stopAndRevise() }
+                            .buttonStyle(.bordered)
+                            .fixedSize()
+                            .disabled(model.isStopping)
+                            .accessibilityLabel("Stop and revise the current request")
+                            .help("Stops the current task, then returns its request as an editable draft")
                     }
                     Button {
                         if model.isRunning { model.stop() } else { model.stopListening() }
@@ -174,8 +177,9 @@ struct PanelView: View {
                     if let request = model.pending {
                         ApprovalCard(request: request, model: model)
                     }
-                    if !model.corrections.pending.isEmpty {
-                        QueuedCorrections(texts: model.corrections.pending, discard: model.corrections.discard)
+                    if !model.corrections.pending.isEmpty || !model.corrections.sending.isEmpty {
+                        QueuedCorrections(sending: model.corrections.sending, texts: model.corrections.pending,
+                                          discard: model.corrections.discard)
                     }
                     if !model.trail.isEmpty {
                         TrailView(entries: model.trail)
@@ -338,14 +342,22 @@ private final class HumanClickButton: NSButton {
 // MARK: Corrections
 
 private struct QueuedCorrections: View {
+    let sending: [String]
     let texts: [String]
     let discard: (Int, String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Label("Correction queued for the next step", systemImage: "clock")
+            Label(texts.isEmpty ? "Sending correction" : "Correction queued for the next step", systemImage: "clock")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.mint)
+            ForEach(Array(sending.enumerated()), id: \.offset) { _, text in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Text("Sending…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             ForEach(Array(texts.enumerated()), id: \.offset) { index, text in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
