@@ -31,7 +31,7 @@ private final class Fixture: Planner, Executor {
     func run(approval: @escaping Approval = { _, _ in false }) async -> Bool {
         await AgentLoop.run(planner: self, executor: self, settings: settings, onEvent: { event in
             if case .call(let action) = event { self.calls.append(action) }
-            if case .result(_, let status) = event { self.statuses.append(status) }
+            if case .result(_, let status, _) = event { self.statuses.append(status) }
             if case .stopped(let message) = event { self.reason = message }
         }, confirm: approval)
     }

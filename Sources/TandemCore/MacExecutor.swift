@@ -9,6 +9,7 @@ final class MacExecutor: Executor {
     private var window: AXUIElement?
     private var owner: pid_t?
     private var inspected: pid_t?
+    private let windows = FrontWindow()
     private var front: NSRunningApplication? { workspace.frontmostApplication }
 
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
@@ -57,9 +58,7 @@ final class MacExecutor: Executor {
         guard let pid = front?.processIdentifier, pid != ProcessInfo.processInfo.processIdentifier else {
             return failure("Activate another app first.")
         }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.4)
-        let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute)
+        let current = AXReader.window(of: pid)
         if case .getUITree = action {
             tree = nil
             guard let current else { return failure("No accessible front window.") }
@@ -73,6 +72,7 @@ final class MacExecutor: Executor {
         }
 
         defer { tree = nil }
+        let before = await windows.capture()
         try Task.checkCancellation()
         guard front?.processIdentifier == pid else { return failure("Focus changed.") }
         switch action {
@@ -120,7 +120,7 @@ final class MacExecutor: Executor {
         default: throw AgentError.invalidCall
         }
         try await Task.sleep(for: .milliseconds(180))
-        return ActionResult("Action dispatched. Inspect the UI to verify.")
+        return await windows.result(since: before)
     }
 
     private func open(_ name: String) async throws -> ActionResult {
@@ -147,6 +147,16 @@ final class MacExecutor: Executor {
             try Task.checkCancellation()
             return failure("Launch failed.")
         }
+    }
+}
+
+/// Reads the frontmost app's focused or main window with the same pruned tree as get_ui_tree.
+private struct FrontWindow: WindowSource {
+    func capture() async -> WindowState? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let window = AXReader.window(of: pid) else { return nil }
+        let tree = await AXReader.snapshot(WindowReference(element: window)).tree
+        return WindowState(app: pid, window: CFHash(window), nodes: tree.ordered)
     }
 }
 

@@ -25,7 +25,12 @@ enum AgentLoop {
                         throw AgentError.invalidCall
                     }
                     let target = executor.context(for: action)
-                    if let reason = Policy.reason(for: action, context: target) {
+                    // A change report quotes window text, so it follows the get_ui_tree rule: only for a step
+                    // the user reviewed, with that tool allowed. The review says so.
+                    let sharesText = action.checksChanges && settings.permits("get_ui_tree")
+                    var reviewed = false
+                    if var reason = Policy.reason(for: action, context: target) {
+                        if sharesText { reason += " — its result shares changed window text with the provider." }
                         onEvent(.confirmation(action, reason))
                         let approved = await confirm(action, reason)
                         try check()
@@ -37,9 +42,10 @@ enum AgentLoop {
                             onEvent(.stopped("Target changed during approval."))
                             return false
                         }
+                        reviewed = true
                     }
                     try check()
-                    let result: ActionResult
+                    var result: ActionResult
                     do {
                         result = try await executor.execute(action)
                     } catch {
@@ -49,7 +55,10 @@ enum AgentLoop {
                         onEvent(.result(action.name, status: cancelled ? .interrupted : .failed))
                         throw error
                     }
-                    onEvent(.result(action.name, status: result.failed ? .failed : .ok))
+                    if let change = result.change, !(reviewed && sharesText) {
+                        result = ActionResult(change.withheld.summary, failed: result.failed, change: change.withheld)
+                    }
+                    onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))
                     try check()
                     planner.observe(result)
                 }

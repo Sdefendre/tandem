@@ -51,6 +51,14 @@ public enum Action: Sendable, Equatable {
         }
     }
 
+    /// UI actions whose result reports what changed in the front window.
+    public var checksChanges: Bool {
+        switch self {
+        case .press, .setValue, .typeText, .keyCombo, .clickAt: true
+        default: false
+        }
+    }
+
     // Only for the local UI. Never log arguments, observations or model output.
     public var detail: String {
         switch self {
@@ -65,15 +73,29 @@ public enum Action: Sendable, Equatable {
     }
 }
 
+/// What changed in the front window after a UI action.
+public struct ChangeReport: Sendable, Equatable {
+    /// Can name elements and quote values. Shared only under the get_ui_tree approval rule.
+    public let summary: String
+    /// Change counts and kinds only, never window text, so logs may record it.
+    public let counts: String
+
+    var withheld: ChangeReport {
+        ChangeReport(summary: summary == counts ? counts : counts + "; text withheld pending approval", counts: counts)
+    }
+}
+
 public struct ActionResult: Sendable {
     public let text: String
     public let image: Data?
     public let failed: Bool
+    public let change: ChangeReport?
 
-    public init(_ text: String, image: Data? = nil, failed: Bool = false) {
+    public init(_ text: String, image: Data? = nil, failed: Bool = false, change: ChangeReport? = nil) {
         self.text = text
         self.image = image
         self.failed = failed
+        self.change = change
     }
 }
 
@@ -84,7 +106,8 @@ public enum ToolStatus: String, Sendable {
 public enum AgentEvent: Sendable {
     case call(Action)
     case confirmation(Action, String)
-    case result(String, status: ToolStatus) // tool name only
+    /// Tool name, plus the change report the provider received. Log only its counts.
+    case result(String, status: ToolStatus, change: ChangeReport? = nil)
     case finished(String)
     case stopped(String)
 }

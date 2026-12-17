@@ -7,6 +7,8 @@ struct UIAttributes: Equatable {
     var value = ""
     var secure = false
     var focused = false
+    var enabled = true
+    var selected = false
 }
 
 // Share traversal and pruning between real AX elements and small in-memory fixtures.
@@ -73,6 +75,13 @@ enum AXReader {
         return (object as! AXUIElement)
     }
 
+    /// The focused or main window of `pid`, read with the executor's AX messaging timeout.
+    static func window(of pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        return element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
+    }
+
     static func center(_ node: AXUIElement) -> CGPoint? {
         guard let position = read(node, kAXPositionAttribute), let size = read(node, kAXSizeAttribute),
               CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
@@ -95,7 +104,9 @@ enum AXReader {
         let raw = read(node, kAXValueAttribute)
         return UIAttributes(role: role, title: title.isEmpty ? description : title,
                             value: raw as? String ?? (raw as? NSNumber)?.stringValue ?? "",
-                            focused: read(node, kAXFocusedAttribute) as? Bool ?? false)
+                            focused: read(node, kAXFocusedAttribute) as? Bool ?? false,
+                            enabled: read(node, kAXEnabledAttribute) as? Bool ?? true,
+                            selected: read(node, kAXSelectedAttribute) as? Bool ?? false)
     }
 
     static func children(_ node: AXUIElement) -> [AXUIElement] {

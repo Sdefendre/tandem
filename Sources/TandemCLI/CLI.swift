@@ -33,8 +33,9 @@ struct CLI {
             }
             log(fields)
         case .confirmation(let action, _): log(["event": "confirmation", "tool": action.name])
-        case .result(let tool, let status):
+        case .result(let tool, let status, let change):
             var fields = ["event": "result", "tool": tool, "status": status.rawValue]
+            if let change { fields["change"] = change.counts } // counts and kinds only, never window text
             // Public demo evidence can include a small allowlist of observed application IDs.
             let allowed = ["com.apple.TextEdit", "com.apple.finder", "com.apple.calculator", "com.apple.Safari",
                            "com.apple.iCal", "com.apple.mail", "com.apple.systempreferences", "com.apple.Preview"]
