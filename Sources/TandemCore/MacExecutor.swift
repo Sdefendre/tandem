@@ -158,15 +158,17 @@ final class MacExecutor: Executor {
         try await desktop.settle()
         try Task.checkCancellation()
         let report: ChangeReport
+        let now = desktop.window(of: pid)
         if desktop.front?.pid != pid {
             report = UIDiff.plain("Frontmost app changed; windows not compared.")
-        } else if let now = desktop.window(of: pid) {
+        } else if let before, let now, now == before.window {
             let after = await desktop.snapshot(now, of: pid, keep: false)?.state
             // A cancelled read is cut short. Comparing it would report elements that are still there as removed.
             try Task.checkCancellation()
             report = UIDiff.report(before, after)
         } else {
-            report = UIDiff.report(before, nil)
+            // Another window, or none, is in front now. Report that without reading it.
+            report = UIDiff.report(before, now.map { WindowState(app: pid, window: $0, nodes: []) })
         }
         return ActionResult(report.summary, change: report)
     }

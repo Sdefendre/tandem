@@ -244,6 +244,15 @@ struct ChangeCheckTests {
         #expect(reinspect.text == "Element changed. Inspect the UI again.")
     }
 
+    /// The action opens another window of the same app: it is reported, never read.
+    @Test func newWindowAfterDispatchIsNotRead() async throws {
+        let desktop = FormDesktop()
+        desktop.react = { _, _ in desktop.frontWindow = 2 }
+        let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("cmd+s"))
+        #expect(result.text == "Front window changed; not compared.")
+        #expect(desktop.reads == [FormDesktop.Read(window: 1, pid: 42)])
+    }
+
     /// Focus flickers to another app during the before snapshot: only the approved app is read, and
     /// nothing is sent.
     @Test func focusFlickerReadsOnlyTheApprovedApp() async throws {
