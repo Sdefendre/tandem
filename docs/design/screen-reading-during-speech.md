@@ -4,94 +4,123 @@
 
 ## Goal
 
-Today Tandem waits until speech ends, submits the transcript and only then looks at the screen. The [gap analysis](skydive-gap-analysis.md) marks **Acting during speech** and **Follow-up instructions** as missing. It ranks live perception with a microphone (item 9) at 5 × 2 = 10. The [replication plan](../research/skydive-replication-plan.md) (§3, ranked row 5, "Live partial speech") proposes streaming provisional transcripts to a cancellable planner while withholding effects until intent is final.
+On `main`, dictation fills an editable draft that the user must submit (`AppModel.toggleListening` and `submit` in `Sources/TandemApp/AppModel.swift`). #10 adds `runAfterSpeaking` (default on), which submits after a pause. In both cases Tandem looks at the screen only after a run starts and the user approves an inspection. The [gap analysis](skydive-gap-analysis.md) marks **Acting during speech** and **Follow-up instructions** as missing. It ranks live perception with a microphone (item 9) at 5 × 2 = 10. The [replication plan](../research/skydive-replication-plan.md) (§3, ranked row 5) proposes provisional transcripts feeding a cancellable planner, with effects held until intent is final.
 
-This doc narrows that to one goal: **do the read-only work of perception during speech, so the first action can start sooner after speech ends.** Tandem still waits for the final transcript and normal approval before acting.
+This doc narrows that to one goal: **do local, read-only preparation while the user speaks, so the first action can start sooner after they stop.** Acting still waits for submitted intent and normal approval.
 
-An X post by @milindlabs (16 December 2026) argues that perception, reasoning, speech and execution must run concurrently: listen at once, read the screen during speech, predict intent, verify the target, act, observe and allow interruption. That is opinion, not evidence. This plan adopts only the read-only parts.
+An X post by @milindlabs (16 December 2026) argues that perception, reasoning, speech and execution should run concurrently. That is opinion, not evidence. This plan adopts only the local, read-only parts.
 
-## Sequencing and assumptions
+## Start conditions
 
-This work starts **after #10 and #11 are settled (merged or closed)**. It builds on their types as they land, and is revised if they change.
+Work starts only when **all** of these have landed on `main`, and the plan is revised against what actually merged:
 
-- **#10** (`codex/tandem-desktop-integration`, draft) adds `SpeechEndpoint` (`Sources/TandemCore/SpeechEndpoint.swift`). It ends a turn after 0.7 s of microphone quiet once a transcript exists. `AppleSpeechTranscriber` already sets `shouldReportPartialResults = true` on `main` (`Sources/TandemCore/Speech.swift`). #10 feeds its audio into `SpeechEndpoint` and adds window capture through `LiveObservation` and `FrameSelector` (`LiveObservation.swift`, `FrameSelection.swift`, from #7).
-- **#11** (`feat/mid-run-voice-corrections`, stacked on #10) adds the `Corrections` queue (`Sources/TandemCore/Corrections.swift`). `AgentLoop` folds the queue into the planner at step boundaries through `Planner.correct(_:)`. Stop, double Escape, takeover and Revise discard the queue.
-- **#12** (`feat/secret-redaction`) adds `SecretRedactor`. It redacts in `ChatPlanner.body()` and blacks out secrets in screenshots. This plan assumes #12 is merged.
-- **Post-action "what changed" checks** (`feat/what-changed-checks`, in progress, not yet pushed at the time of writing). Assumed merged, so a fast first action is still followed by an observed result.
+- **#10** (`codex/tandem-desktop-integration`, draft). It adds `SpeechEndpoint` (`Sources/TandemCore/SpeechEndpoint.swift`), which ends a turn after about 0.7 s of microphone quiet once a transcript exists. It also adds `runAfterSpeaking`, plus `LiveObservation`, `LiveFrame`/`FrameOutput` and `FrameSelector` (`Sources/TandemCore/`). This plan depends on **#10's copies** of the capture files. #7 is still open, and its versions differ. `AppleSpeechTranscriber` already sets `shouldReportPartialResults = true` on `main` (`Sources/TandemCore/Speech.swift`).
+- **#11** (`feat/mid-run-voice-corrections`, stacked on #10). It adds the `Corrections` queue (`Sources/TandemCore/Corrections.swift`), which is folded in at step boundaries through `Planner.correct(_:)`. It also adds on-device-only correction speech.
+- **#12** (`feat/secret-redaction`). It adds `SecretRedactor` for request text and still screenshots.
+- **Post-action "what changed" checks** (`feat/what-changed-checks`, in progress and not yet on origin).
 
-If #10 or #11 closes unmerged, this doc must be rewritten against whatever replaces them.
+If #12 or the what-changed checks don't land, Stage 3 is dropped. Stages 1–2 can still be measured, but they stay behind a default-off flag. If #10 or #11 closes unmerged, this doc is rewritten.
 
-## Baseline numbers already in the repo
+## Baseline numbers
 
-These come from [`docs/research/desktop-check-2026-12-16.md`](https://github.com/Sdefendre/tandem/blob/codex/tandem-desktop-integration/docs/research/desktop-check-2026-12-16.md) on #10:
+From #10's [`docs/research/desktop-check-2026-12-16.md`](https://github.com/Sdefendre/tandem/blob/codex/tandem-desktop-integration/docs/research/desktop-check-2026-12-16.md):
 
-- **714 ms**: `SpeechEndpoint` detected the end of generated `say` audio in an opt-in test that simulates a transcript.
-- **207 ms**: Calculator was verified in front, measured from an injected final transcript.
+- **714 ms**: `SpeechEndpoint` detected the end of generated `say` audio in a test that simulates a transcript.
+- **207 ms**: Calculator was verified in front, measured from an injected final transcript. That path uses `LocalLaunchRouter`, not provider planning.
 
-Neither number covers a live user speaking into a microphone. Speech end to first action has never been measured end to end. Stage 0 adds that measurement.
+### Measured baseline (16 December 2026)
 
-## Hard rule for every stage
+**This is a local measurement, not end-to-end speech-to-action.** Owner's run on a MacBook Pro (M4 Pro, macOS 27.3).
 
-Before the final transcript and normal approval, Tandem may only do work that stays on the Mac and changes nothing.
+- **Method:** the release CLI was built from `main` at `cecefc2` in a clean worktree. The model was Qwen3-1.7B-Q4_K_M on llama-server at 127.0.0.1 with the README settings, behind a loopback timing proxy that logged each chat request. A pty driver timestamped the JSONL events. There were 5 runs per task, with tools restricted per task. The driver answered the `open_url` approval, and that time (about 0.30 s) is excluded.
+- **Goal submitted → first action completed** (median / p95 of 5):
 
-- **No side effects.** No clicks, keys, AX value writes, app launches, scripts or file writes. No speculative clicks, even on a "likely" target.
-- **Nothing leaves the Mac unapproved.** Tandem may read an AX tree or live frame locally. Sending it to any provider, including a loopback one, still needs the existing per-tree or per-image approval (`Policy.reason` in `Sources/TandemCore/Contracts.swift`). Approving a tree or image during speech does not approve any later action.
-- **Partial transcripts never become goals.** Only the final transcript (or a typed submit) starts a run. #11 already applies this rule to corrections.
-- **Everything is cancellable.** A new partial that changes the verb or target, a correction, barge-in, Stop, double Escape, takeover or Revise drops all warmed state in the same generation. The cancel path from #11 is extended to cover it.
+  | Task | Tool | Median | p95 | OK |
+  | --- | --- | --- | --- | --- |
+  | Show Downloads | `open_folder` | 354 ms | 461 ms | 5/5 |
+  | Open example.org in Safari | `open_url` | 448 ms | 567 ms | 5/5 |
+  | "Open TextEdit." | `open_app` | 352 ms | 440 ms | 5/5 |
+
+  With the goal "Open TextEdit and report whether it is in front.", the model returned `open_app` and `done` together on the first turn, and Tandem rejected it. That task went 0/5 (10 runs across two instruction variants).
+- **Per step (median):** the first planner request took 164–232 ms (prompt about 410 tokens, mostly cached). Action execution took 151–190 ms and the final `done` request 180–276 ms. Whole runs took 535–732 ms.
+- **`SpeechEndpoint`** (#10 at `8fb69b3`, synthesized `say` fixtures for the three task phrases): it fired 0.659 s, 0.689 s and 0.680 s after the last audible block.
+- **Not measured:** Apple Speech's final-result latency on a live microphone, because the test process has no Speech Recognition grant. So speech end → first action is at least the endpoint delay (about 0.66–0.69 s), plus recognition finalization (unmeasured), plus about 0.35–0.45 s.
+
+No end-to-end live-microphone measurement is documented. **Inference:** the endpoint delay and recognition finalization are the larger, less-known costs. The planner prompt is already mostly cached. So prompt prefill (Stage 3) has the least room to help.
+
+## Rules for every stage
+
+Before **submitted intent** and normal approval, Tandem may only do work that stays on the Mac and changes nothing.
+
+- **No side effects.** No clicks, keys, AX writes, launches, scripts or file writes. No speculative clicks.
+- **Nothing leaves the Mac before submit.** There are no exceptions and no per-provider opt-in. #10's `Contracts.swift` already rejects remote live vision.
+- **What counts as intent.** An automatic start uses only a final transcript (`runAfterSpeaking`, or a correction ending on a pause in #11). An explicit user submit (Return or the arrow) of the visible text also counts, even if that text is still a partial. #11's `AppModel` allows this. Tandem never starts a run on a partial by itself.
+- **One teardown for every abandoned listening session.** Each listening session gets a session ID and a **generation** counter. The counter increments whenever warmed state is invalidated. Any warmed state, capture callback or late result tagged with an older session or generation is discarded. The listening-session teardown in `AppModel` owns the cleanup, not `stop()`, because `stop()` requires an active run. It fires on:
+  - saying "cancel" or "never mind"
+  - switching to typing
+  - hiding the panel or pressing the start shortcut
+  - Escape
+  - a recognition error or the 3 s final-result timeout
+  - the final transcript becoming a draft with `runAfterSpeaking` off
+
+  During a run, Stop, double Escape, takeover and Revise also reach it through #11's discard path.
+- **What a new partial clears.** A partial that changes the verb or target clears **candidates** (Stage 2) only. Window snapshots are cleared only by the staleness rules below.
 
 ## Stages
 
-### Stage 0: measure first
+### Stage 0: measure end to end
 
-- **During speech:** nothing new. Tandem records timestamps for speech onset, `SpeechEndpoint` firing, final transcript, first planner request, approval shown and first action dispatched.
-- **Not allowed:** any new behavior. This stage only measures.
-- **Files likely touched:** `Speech.swift`, `App/AppModel.swift`, `AgentLoop.swift`. Add `RunMetrics.swift` (gap-analysis item 4). Use `ContinuousClock`. Store durations and tool names only.
-- **Test and measure:** a unit test with an injected transcriber and a fake clock checks event order. On one unlocked Mac, run repeated spoken Calculator, Finder and TextEdit tasks (the fixtures from #10). Report median and p95 for **speech end to first action**, with human approval wait reported separately. This becomes the baseline for Stages 1 to 3.
+- **Records:** timestamps for the last voiced audio block (from `SpeechEndpoint`'s level check), endpoint fired, final result, submit (automatic or explicit), first planner request start and end, approval shown and resolved, and first action dispatched and completed. Uses `ContinuousClock` in a new `Sources/TandemCore/RunMetrics.swift` (gap-analysis item 4). Stores durations and tool names only.
+- **Metric:** last voiced audio → first action completed, minus approval wait. Report median and p95.
+- **Files:** `Speech.swift`, `SpeechEndpoint.swift`, `AgentLoop.swift`, `Sources/TandemApp/AppModel.swift`.
+- **Test:** an injected transcriber and a fake clock check event order. **Fixtures:** spoken fixtures that go through provider planning (the three tasks above), separate from the `LocalLaunchRouter` Calculator path. One run uses a live microphone on a Mac with the Speech grant, to cover recognition finalization.
 
-### Stage 1: warm the screen on speech onset
+### Stage 1: warm the screen locally on the first partial
 
-- **During speech:** on the first partial transcript, take a local `AXReader.snapshot` of the frontmost window (`UITree.swift`). If live vision is on, start `LiveObservation` on that window so `FrameSelector` already holds a fresh frame when speech ends. Both stay in memory. A window switch, PID change or material frame change (`FrameSelector`) marks the snapshot stale. A stale snapshot is retaken or dropped, never reused.
-- **Not allowed:** sending the tree or frame anywhere. These are the same reads Tandem already does after submit. Only the timing changes.
-- **Cancel:** Stop, barge-in, takeover or Revise stops capture and clears buffers, as `LiveObservation` already does on Stop.
-- **Files likely touched:** `App/AppModel.swift` (onset hook), `UITree.swift`, `LiveObservation.swift`, a new `SpeechPrefetch.swift` holding the warmed state per session ID and generation.
-- **Test and measure:** with a fake transcriber and fake capture source, assert that zero provider requests are made before the final transcript, and that Stop clears the buffers. Measure the Stage 0 metric again. Also count **wasted prefetch**: snapshots taken but discarded because they went stale or were cancelled.
+- **New behavior:** today the window read happens only after the user approves `getUITree` (`AgentLoop` → `MacExecutor` → `AXReader.snapshot`). Live capture starts only after a successful inspection (#10 `docs/live-vision.md`). This stage moves a **local** AX read of the frontmost window to the first partial, under a default-off setting. If live vision is also on, it adds a new capture-start path, so that `FrameOutput` holds a frame. Starting capture shows macOS's screen-recording indicator. The panel shows a "reading screen locally" state next to the microphone.
+- **Not allowed:** sending the tree or frame anywhere. Warmed data is not an approval. The run must still ask for and get approval before anything is sent.
+- **Staleness:** a snapshot is bound to session, generation, PID and window, and has a short maximum age (value set from Stage 1 data). A window switch, PID change, age expiry or material frame change discards it. **At submit, the AX tree is always re-read or checked again** before reuse, which covers same-window content changes with live vision off. A draft submitted later always gets a fresh read.
+- **Files:** `Sources/TandemApp/AppModel.swift`, `UITree.swift`, `LiveObservation.swift`, `LiveFrame.swift`, and a new `Sources/TandemCore/SpeechPrefetch.swift`.
+- **Test and measure:** with fake transcriber and capture sources, zero provider requests are made before submit. Each teardown trigger clears buffers and stops capture. Late capture callbacks are dropped. Replacing a same-window text field's content forces a re-read. Measure the Stage 0 metric and **wasted prefetch**: snapshots discarded unused.
 
 ### Stage 2: pre-resolve candidate targets from stable partials
 
-- **During speech:** when consecutive partials agree on a verb and object (e.g. "open … Calculator", "click … Save"), match the object against the warmed AX snapshot and the running apps. The matcher runs locally and the result is a ranked candidate list. It may highlight a candidate with the existing `Callout` marker only if that element came from an already-approved observation, as in the replication plan's §3 Save / Save As example. This is an inference about how Jarhead's 120 ms prefire window could map to Tandem. That window is not measured here.
-- **Not allowed:** dispatching anything. The planner still chooses the action from the final transcript. The candidates are a hint, and the action is checked against a fresh target before dispatch.
-- **Cancel:** a partial that changes the verb or object clears the candidates and the marker. So does a correction (Save → Save As) or any stop path.
-- **Files likely touched:** `SpeechPrefetch.swift`, `LocalLaunchRouter.swift` (#10 already routes launch requests narrowly and locally), `App/Callout.swift`, `MacExecutor.swift`.
-- **Test and measure:** replay scripted partial sequences, including corrections, pauses and a target that vanishes mid-speech. Count **wrong commits**: actions whose target differs from the final-intent target. The target is zero, and any nonzero count blocks the stage. Report the Stage 0 metric and wasted prefetch.
+- **During speech:** when consecutive partials agree on verb and object ("open … Calculator", "click … Save"), match the object locally against the warmed snapshot and running apps. The result is a ranked candidate list that never leaves the Mac. It shortens the target check after submit and lets `LocalLaunchRouter` answer narrow launch requests immediately.
+- **Highlight:** a `Callout` marker is allowed only **during an active run** (a #11 correction), on an element from an observation approved earlier in that run. On the first utterance there is no such approval, so there is no highlight. **Inference:** this is how Jarhead's 120 ms prefire window (replication plan §3) could map to Tandem. That window isn't measured here.
+- **Not allowed:** dispatching. The planner still chooses the action from submitted intent, against a fresh target check.
+- **Files:** `SpeechPrefetch.swift`, `LocalLaunchRouter.swift`, `Sources/TandemApp/Callout.swift`, `MacExecutor.swift`.
+- **Test and measure:** replay partial sequences with corrections (Save → Save As), pauses and a target that vanishes. Count **wrong commits** (an action target that differs from the submitted intent's target). Any wrong commit blocks the stage. Also report the Stage 0 metric and wasted prefetch.
 
-### Stage 3: prefill the planner with approved screen context
+### Stage 3 (gated experiment): prefill during a correction
 
-- **During speech:** if the user has already approved the warmed tree or frame for this run, send it with the system prompt so the provider can prefill its prompt cache, leaving no goal and requesting no tool call. For llama-server this means reusing its prompt cache. The replication plan tracks `cache_n` and prefill time (ranked row 3). Whether this saves time on the local Qwen setup is untested and is an inference.
-- **Not allowed:** prefilling with unapproved context. Prefill goes to loopback providers only (`ProviderEndpoint.isLoopback`) unless the user opts in per provider. It always passes through `SecretRedactor` (#12). It never sends partial transcripts.
-- **Cancel:** an in-flight prefill is cancelled and its cache entry ignored on Stop or a stale snapshot. Cache entries are per run and never persisted.
-- **Files likely touched:** `ChatPlanner.swift`, `AgentLoop.swift`, `SpeechPrefetch.swift`.
-- **Test and measure:** a loopback fake provider asserts the request order (prefill, then the real request), that the prefill has no transcript, and that no prefill is sent before approval or after Stop. Report the Stage 0 metric with and without prefill, prompt tokens reused and wasted prefill requests.
+Stage 3 runs only if Stage 0 shows the first planner request is a meaningful share of the metric. The baseline above suggests it may not be.
+
+- **Scope:** only for a correction spoken during an active run, with a loopback provider, using redacted **text** from observations already approved in that run. No images until live-frame masking exists. There is no first-utterance prefill, because no approval exists yet. No partial transcripts are sent.
+- **Prompt layout (inference from #10's `ChatPlanner`):** messages go system prompt, history, goal, then tool results and images. llama-server reuses only the longest matching prefix. So the cache gain comes only if approved screen context sits before the new correction text. That means changing the planner's message order, which needs its own review.
+- **Cache safety:** enable only after showing that the cache is isolated per run and not persisted (no slot save path). The replication plan's row 3 lists these requirements. Cancel in-flight prefill on teardown or staleness.
+- **Files:** `ChatPlanner.swift`, `AgentLoop.swift`, `SpeechPrefetch.swift`.
+- **Test and measure:** a loopback fake provider checks request order and confirms no transcript, no image and nothing before approval or after teardown. Report the metric with and without prefill, `cache_n` and wasted prefill requests.
 
 ## Privacy and safety
 
-- **Local-only audio.** Use on-device Apple Speech only, as #11 already requires for corrections (`requiresOnDevice: true`). If on-device recognition is unavailable, these stages stay off. Audio is never streamed to a model.
-- **Redaction.** Everything that leaves the Mac goes through `SecretRedactor` (#12), with the limits listed in that PR (front-app AX text only, no OCR).
-- **Approval per image and tree.** This is unchanged. Warming moves reads earlier, not approvals.
-- **Stale-snapshot invalidation.** Each warmed artifact is bound to a session ID, generation, PID and window. Any mismatch discards it. The "what changed" checks confirm the result after the action.
-- **No speculative clicks.** Highlights are local, click-through and drawn only on approved elements.
-- **Visible state.** The panel shows when listening and screen warming are active. Stop stays visible during dictation, as the replication plan's §3 recommends.
+- **Local-only audio.** Use on-device Apple Speech only (`requiresOnDevice: true`, as #11 does). If on-device recognition is unavailable, these stages stay off.
+- **Redaction gap.** #12 masks request text in `ChatPlanner.body()` and still screenshots in `Input.capture`. It skips JPEG data URLs as already redacted, and #10's live frames are encoded separately in `LiveFrame.swift`. **Live frames are therefore unmasked** until an integration task adds masking to that path and verifies it. Until then, no stage sends or prefills a live frame.
+- **Approval per image and tree** is unchanged. Warming moves local reads earlier. It never moves approvals earlier.
+- **Staleness.** Use the binding, age limit and re-check at submit described in Stage 1. The what-changed checks confirm the result after acting.
+- **No speculative clicks.** Highlights are local, click-through and drawn only on elements approved in the current run.
+- **Visible state.** The panel shows listening and local screen reading. Stop stays visible during dictation (replication plan §3).
 
 ## Non-goals
 
-- Wake word or always-on listening. #11 also excludes these.
-- Cloud audio streaming or audio tokens sent to a model.
-- Acting before the final transcript, or batching approvals for speed.
-- Continuous full-desktop video. Capture stays window-scoped, as in #7 and #10.
+- Wake word or always-on listening.
+- Cloud audio streaming or audio sent to a model.
+- Remote disclosure before submit, or batched approvals.
+- Continuous full-desktop video. Capture stays window-scoped.
 
 ## Open questions
 
-1. When is a partial "stable"? Is it N agreeing revisions, a time window, or both? This needs replayed real speech, not `say` fixtures.
-2. Should warming start on the first partial or on raw voice onset? Raw onset is earlier but warms the screen for noise. Wasted prefetch decides this.
-3. Does prompt-cache prefill help a 1.7B model on `--ctx-size 4096` (README), or is the gain lost to cache eviction?
-4. How does this interact with #11 corrections spoken during a run, when the screen is changing because of Tandem's own actions?
-5. Does approval during speech belong in the UI at all, or should Stage 3 apply only to already-approved observations from earlier in the same run?
+1. When is a partial "stable"? N agreeing revisions, a time window, or both? This needs real speech, not `say` fixtures.
+2. Should warming start on the first partial or on raw voice onset? Wasted prefetch decides.
+3. What maximum snapshot age balances reuse against staleness?
+4. Should there ever be an approval UI during speech, for first-utterance context? This plan says no, for now.
+5. How do corrections behave while Tandem's own actions are changing the screen?
