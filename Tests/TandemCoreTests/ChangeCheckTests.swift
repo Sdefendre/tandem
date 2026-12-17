@@ -32,6 +32,7 @@ private final class FormDesktop: Desktop {
 
     var pid: pid_t = 42
     var frontPID: pid_t = 42
+    var noApp = false
     var frontWindow = 1
     var windows: [Int: [UIAttributes]] = [1: [field("", focused: true), button()], 2: [button("Replace")]]
     var countLimit = 160
@@ -43,7 +44,7 @@ private final class FormDesktop: Desktop {
     var react: (@MainActor (Action, inout [UIAttributes]) -> Void)?
 
     var trusted: Bool { true }
-    var front: (pid: pid_t, name: String)? { (frontPID, frontPID == pid ? "Form" : "Other") }
+    var front: (pid: pid_t, name: String)? { noApp ? nil : (frontPID, frontPID == pid ? "Form" : "Other") }
 
     func window(of pid: pid_t) -> WindowID? { pid == self.pid ? WindowID(tag: frontWindow) : nil }
 
@@ -382,6 +383,21 @@ struct ChangeCheckTests {
         let result = try await executor.execute(.typeText("hi"))
         #expect(result.text == "Target changed after approval.")
         #expect(desktop.dispatched.isEmpty && desktop.reads.isEmpty)
+    }
+
+    /// Approved while no app was in front, then an app appears: it was never approved.
+    @Test func approvalWithoutAnAppDoesNotBindALaterOne() async throws {
+        for action: Action in [.typeText("hi"), .getUITree, .keyCombo("tab")] {
+            let desktop = FormDesktop()
+            let executor = MacExecutor(desktop: desktop)
+            desktop.noApp = true
+            #expect(executor.context(for: action) == "No foreground app")
+            #expect(executor.context(for: action) == "No foreground app")
+            desktop.noApp = false
+            let result = try await executor.execute(action)
+            #expect(result.text == "Target changed after approval.")
+            #expect(desktop.dispatched.isEmpty && desktop.reads.isEmpty)
+        }
     }
 
     @Test func reviewedStepWithoutTreeToolSendsOnlyCounts() async {

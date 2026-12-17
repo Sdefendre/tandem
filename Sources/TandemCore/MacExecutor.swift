@@ -46,7 +46,7 @@ final class MacExecutor: Executor {
     /// Windows named in approval contexts, in first-seen order. Their position is the window's label.
     private var seen = [WindowID]()
     /// The app and window the latest context named. A step runs only against them.
-    private var bound: (pid: pid_t, window: WindowID?)?
+    private var bound: (pid: pid_t?, window: WindowID?)?
 
     init(desktop: Desktop = LiveDesktop(), ownPID: pid_t = ProcessInfo.processInfo.processIdentifier) {
         self.desktop = desktop
@@ -61,7 +61,11 @@ final class MacExecutor: Executor {
     }
 
     func context(for action: Action) -> String {
-        guard let app = desktop.front else { return "No foreground app" }
+        guard let app = desktop.front else {
+            // Approved with no app in front: an app that appears later was never approved.
+            if action.requiresForeground { bound = (nil, nil) }
+            return "No foreground app"
+        }
         var target = "\(app.name) (\(app.pid))"
         if action.requiresForeground {
             // Naming the window binds approval to it: AgentLoop stops when the context changes during approval.
