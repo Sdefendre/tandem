@@ -44,19 +44,31 @@ final class MacExecutor: Executor {
             try await Task.sleep(for: .milliseconds(ms))
             return ActionResult("Waited.")
         case .screenshot:
-            guard let inspected, inspected == front?.processIdentifier else {
+            guard let inspected, inspected == front?.processIdentifier,
+                  inspected != ProcessInfo.processInfo.processIdentifier else {
                 return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
             }
-            // Black out secrets that the front app's Accessibility text places on screen.
+            // Black out secrets that the app's Accessibility text places on screen. The capture holds only
+            // this app's windows. Fail closed whenever some of that text could have no known position.
             guard AXIsProcessTrusted() else { return failure("Accessibility is required to redact screenshots.") }
             let app = AXUIElementCreateApplication(inspected)
             AXUIElementSetMessagingTimeout(app, 0.4)
-            var boxes = [SecretRedactor.TextBox]()
-            for window in AXReader.read(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
-                boxes += await AXReader.textBoxes(WindowReference(element: window))
+            guard let windows = AXReader.read(app, kAXWindowsAttribute) as? [AXUIElement], !windows.isEmpty else {
+                return failure("Could not read the app's windows to check the screenshot for secrets.")
             }
-            try Task.checkCancellation()
-            return try await Input.capture(covering: SecretRedactor.cover(boxes))
+            var boxes = [SecretRedactor.TextBox]()
+            for (index, window) in windows.enumerated() {
+                let read = await AXReader.textBoxes(WindowReference(element: window), index: index)
+                try Task.checkCancellation()
+                guard read.complete else {
+                    return failure("Too much window content to check for secrets. Screenshot refused; use get_ui_tree.")
+                }
+                boxes += read.boxes
+            }
+            guard let frames = SecretRedactor.cover(boxes) else {
+                return failure("A secret on screen has no known position. Screenshot refused.")
+            }
+            return try await Input.capture(app: inspected, covering: frames)
         case .done: throw AgentError.invalidCall
         default: break
         }

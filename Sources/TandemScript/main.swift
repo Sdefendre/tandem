@@ -13,4 +13,17 @@ if let failure {
     exit(1)
 }
 let value = reply.stringValue ?? "Completed"
-FileHandle.standardOutput.write(Data(value.utf8.prefix(8192)))
+// Keep at most 8192 bytes. The app redacts secrets in this output, so a cut must not leave part of
+// one behind: end at the last line break, or else at the last space without a trailing digit group.
+var output = Array(value.utf8)
+if output.count > 8192 {
+    output = Array(output.prefix(8192))
+    if let cut = output.lastIndex(of: 0x0A) {
+        output.removeSubrange(cut...)
+    } else {
+        output.removeSubrange((output.lastIndex(of: 0x20) ?? 0)...)
+        while let last = output.last, (0x30...0x39).contains(last) || [0x20, 0x2D].contains(last) { output.removeLast() }
+    }
+    output += Array("\n[output truncated]".utf8)
+}
+FileHandle.standardOutput.write(Data(output))

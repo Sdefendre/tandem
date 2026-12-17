@@ -56,6 +56,8 @@ final class ChatPlanner: Planner {
 
     // The single place request bodies are built: every string in every message is redacted here.
     func body() throws -> Data {
+        // The model name is sent as is, so refuse it outright if it holds a secret.
+        guard SecretRedactor.matches(in: settings.model).isEmpty else { throw AgentError.secretInModel }
         let tools = Tool.all.filter { settings.permits($0.name) }
         return try JSONSerialization.data(withJSONObject: [
             "model": settings.model, "messages": SecretRedactor.redact(json: messages),
