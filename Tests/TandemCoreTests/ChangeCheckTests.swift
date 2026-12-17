@@ -237,7 +237,7 @@ struct ChangeCheckTests {
         _ = try await executor.execute(.getUITree)
         desktop.duringRead[desktop.reads.count + 1] = { $0.frontWindow = 2 }
         let pressed = try await executor.execute(.press("e3"))
-        #expect(pressed.failed)
+        #expect(pressed.text == "Front window changed. Inspect the UI again.")
         #expect(desktop.dispatched.isEmpty)
         desktop.frontWindow = 1
         let reinspect = try await executor.execute(.press("e3"))
@@ -300,6 +300,30 @@ struct ChangeCheckTests {
         #expect(loop.observed == ["1 change: value of text field 'Name' changed '' -> 'hello'"])
     }
 
+    /// Another window of the same app comes forward while the user reviews a typing step.
+    @Test func approvalBindsTheWindow() async {
+        for action: Action in [.typeText("hello"), .keyCombo("cmd+delete"), .clickAt(x: 10, y: 10)] {
+            let loop = Loop([action])
+            loop.whileDeciding = { $0.frontWindow = 2 }
+            _ = await loop.run()
+            #expect(loop.reasons.count == 1)
+            #expect(loop.stopped == "Target changed during approval.")
+            #expect(loop.desktop.dispatched.isEmpty)
+            #expect(loop.observed.isEmpty)
+        }
+    }
+
+    /// A step bound to one window doesn't run if another came forward after its context was taken.
+    @Test func executeChecksTheBoundWindow() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        #expect(executor.context(for: .typeText("hi")) == "Form (42) window 1")
+        desktop.frontWindow = 2
+        let result = try await executor.execute(.typeText("hi"))
+        #expect(result.text == "Target changed after approval.")
+        #expect(desktop.dispatched.isEmpty && desktop.reads.isEmpty)
+    }
+
     @Test func reviewedStepWithoutTreeToolSendsOnlyCounts() async {
         let loop = Loop([.typeText("hello")])
         loop.settings.allowedTools = ["type_text"]
@@ -318,6 +342,9 @@ private final class Loop: Planner {
     var reasons = [String]()
     var disclosures = [String?]()
     var trail = [String]()
+    var stopped: String?
+    /// Runs while the user is deciding.
+    var whileDeciding: @MainActor (FormDesktop) -> Void = { _ in }
 
     init(_ actions: [Action]) { script = actions + [.done("ok")] }
     func next() async throws -> Action { script.removeFirst() }
@@ -326,7 +353,9 @@ private final class Loop: Planner {
     func run() async -> Bool {
         await AgentLoop.run(planner: self, executor: MacExecutor(desktop: desktop), settings: settings, onEvent: { event in
             if case .result(_, _, let change?) = event { self.trail.append(change.summary) }
+            if case .stopped(let message) = event { self.stopped = message }
         }, confirm: { _, reason, disclosure in
+            self.whileDeciding(self.desktop)
             self.reasons.append(reason)
             self.disclosures.append(disclosure)
             return true

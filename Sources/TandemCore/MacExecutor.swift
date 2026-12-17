@@ -43,6 +43,10 @@ final class MacExecutor: Executor {
     private var window: WindowID?
     private var owner: pid_t?
     private var inspected: pid_t?
+    /// Windows named in approval contexts, in first-seen order. Their position is the window's label.
+    private var seen = [WindowID]()
+    /// The app and window the latest context named. A step runs only against them.
+    private var bound: (pid: pid_t, window: WindowID?)?
 
     init(desktop: Desktop = LiveDesktop(), ownPID: pid_t = ProcessInfo.processInfo.processIdentifier) {
         self.desktop = desktop
@@ -58,7 +62,18 @@ final class MacExecutor: Executor {
 
     func context(for action: Action) -> String {
         guard let app = desktop.front else { return "No foreground app" }
-        let target = "\(app.name) (\(app.pid))"
+        var target = "\(app.name) (\(app.pid))"
+        if action.requiresForeground {
+            // Naming the window binds approval to it: AgentLoop stops when the context changes during approval.
+            let window = desktop.window(of: app.pid)
+            bound = (app.pid, window)
+            if let window {
+                if !seen.contains(window) { seen.append(window) }
+                target += " window \(seen.firstIndex(of: window)! + 1)"
+            } else {
+                target += " (no window)"
+            }
+        }
         switch action {
         case .press(let id), .setValue(let id, _):
             guard let info = descriptions?[id] else { return target + " unknown control" }
@@ -100,8 +115,11 @@ final class MacExecutor: Executor {
         guard let pid = desktop.front?.pid, pid != ownPID else {
             return failure("Activate another app first.")
         }
-        // The step was approved for this app and its current window. Every read below is scoped to them.
+        // Every read below is scoped to the app and window the step was approved for.
         let approved = desktop.window(of: pid)
+        if let bound, bound.pid != pid || bound.window != approved {
+            return failure("Target changed after approval.")
+        }
         if case .getUITree = action {
             forget()
             guard let approved, let snapshot = await desktop.snapshot(approved, of: pid, keep: true) else {
