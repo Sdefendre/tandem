@@ -47,6 +47,7 @@ private final class CorrectableRun: Planner, Executor {
                                 case .stopped(let reason): self.events.append("stopped: " + reason)
                                 case .finished: self.events.append("finished")
                                 case .result(let name, let status): self.events.append("\(name): \(status)")
+                                case .tookOver: self.events.append("tookOver")
                                 default: break
                                 }
                             }, confirm: { _, _ in false })
@@ -144,7 +145,7 @@ struct CorrectionTests {
         let corrections = Corrections()
         run.duringExecution = { _ in corrections.add("use Desktop") }
         #expect(await run.run(corrections) == false)
-        #expect(run.events == ["open_folder: interrupted", "stopped: " + AgentEvent.takeoverReason])
+        #expect(run.events == ["open_folder: interrupted", "tookOver", "stopped: " + AgentEvent.takeoverReason])
     }
 
     @Test func aQueuedCorrectionCanBeDiscardedBeforeItIsApplied() {
@@ -248,5 +249,11 @@ struct CorrectionTests {
         #expect(parts.map { $0["type"] as? String } == ["text", "image_url"])
         _ = try planner.consume(Data(call.utf8), showedWindow: true)
         _ = try roles(planner)
+    }
+
+    @Test func onlyAMovedPointerIsATakeover() throws {
+        try Input.checkPointer(expected: .zero, actual: CGPoint(x: 1, y: 1))
+        #expect(throws: AgentError.takeover) { try Input.checkPointer(expected: .zero, actual: CGPoint(x: 9, y: 9)) }
+        #expect(throws: AgentError.pointerUnavailable) { try Input.checkPointer(expected: .zero, actual: nil) }
     }
 }

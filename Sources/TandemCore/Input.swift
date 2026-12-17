@@ -42,12 +42,11 @@ enum Input {
     }
 
     static func move(to destination: CGPoint) async throws {
-        guard let start = CGEvent(source: nil)?.location else { throw AgentError.takeover }
+        guard let start = CGEvent(source: nil)?.location else { throw AgentError.pointerUnavailable }
         var previous = start
         for index in 1...18 {
             try Task.checkCancellation()
-            guard let position = CGEvent(source: nil)?.location,
-                  !pointerMoved(from: previous, to: position) else { throw AgentError.takeover }
+            try checkPointer(expected: previous, actual: CGEvent(source: nil)?.location)
             let t = CGFloat(index) / 18
             let eased = t * t * (3 - 2 * t)
             let point = CGPoint(x: start.x + (destination.x - start.x) * eased,
@@ -57,8 +56,13 @@ enum Input {
             previous = point
             try await Task.sleep(for: .milliseconds(15))
         }
-        guard let position = CGEvent(source: nil)?.location,
-              !pointerMoved(from: destination, to: position) else { throw AgentError.takeover }
+        try checkPointer(expected: destination, actual: CGEvent(source: nil)?.location)
+    }
+
+    /// Only a real move away from where Tandem put the pointer is a takeover.
+    static func checkPointer(expected: CGPoint, actual: CGPoint?) throws {
+        guard let actual else { throw AgentError.pointerUnavailable }
+        if pointerMoved(from: expected, to: actual) { throw AgentError.takeover }
     }
 
     static func pointerMoved(from expected: CGPoint, to actual: CGPoint) -> Bool {

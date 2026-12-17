@@ -114,16 +114,20 @@ struct CorrectionFlowTests {
 
     @Test func pointerTakeoverDiscardsCorrectionsLikeStop() async throws {
         try await startRun()
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c1"))
+        try await until { provider.requests.count == 2 }
         speak("Open the other folder")
         let draft = SpokenCorrection()
         app.beginListening(with: draft)
         let late = try #require(draft.onFinish)
-        // The run loop reports a pointer takeover with this stop reason.
-        app.record(.stopped(AgentEvent.takeoverReason))
-        #expect(app.corrections.pending.isEmpty && !app.isListening)
+        // The run loop reports a pointer takeover with this event, then stops.
+        app.record(.tookOver)
+        #expect(app.isStopping && app.corrections.pending.isEmpty && !app.isListening)
         late("This arrives too late")
         #expect(app.corrections.pending.isEmpty)
-        try await finishStopped()
+        provider.reply("{}")
+        try await until { !app.isRunning }
+        provider.stop()
         #expect(app.goal.isEmpty && app.notice == AgentEvent.takeoverReason)
     }
 

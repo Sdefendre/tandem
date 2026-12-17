@@ -362,13 +362,13 @@ final class AppModel {
                 conversations[activeScope, default: []].append(ConversationTurn(request: request, report: summary))
                 conversations[activeScope] = ConversationContext.bounded(conversations[activeScope] ?? [])
             }
-        case .stopped(let reason):
+        case .tookOver:
             // Moving the pointer during agent motion is a takeover, the same as stopping.
-            if reason == AgentEvent.takeoverReason {
-                notice = reason
-                discardCorrections()
-            }
-            append(.stopped, "Stopped", reason)
+            Callout.shared.hide()
+            isStopping = true
+            notice = AgentEvent.takeoverReason
+            discardCorrections()
+        case .stopped(let reason): append(.stopped, "Stopped", reason)
         case .corrected(let text):
             appliedCorrections.append(text)
             append(.correction, "Correction applied", text)

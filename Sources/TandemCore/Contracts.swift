@@ -133,6 +133,8 @@ public enum AgentEvent: Sendable {
     case stopped(String)
     /// A spoken correction reached the planner in a request that succeeded.
     case corrected(String)
+    /// The user moved the pointer during agent pointer motion. A `stopped` event follows.
+    case tookOver
 
     /// The stop reason when the user moved the pointer during agent pointer motion.
     public static let takeoverReason = "You took control. Check the last action before continuing."

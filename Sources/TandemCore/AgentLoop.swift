@@ -116,6 +116,7 @@ enum AgentLoop {
                 else if ContinuousClock.now >= deadline { message = "Timed out." }
                 else if Task.isCancelled || error is CancellationError { message = "Cancelled." }
                 else { message = ((error as? AgentError) ?? .network).localizedDescription }
+                if error as? AgentError == .takeover { onEvent(.tookOver) }
                 onEvent(.stopped(message))
                 return false
             }
