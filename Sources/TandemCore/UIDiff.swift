@@ -1,26 +1,42 @@
+import ApplicationServices
 import Foundation
 
-/// The front window as the change check saw it at one moment.
+/// Identifies a window for the change check. Accessibility elements compare with `CFEqual`, never a hash.
+struct WindowID: Equatable {
+    private enum Storage {
+        case element(AXUIElement)
+        case tag(Int)
+    }
+
+    private let storage: Storage
+
+    init(_ element: AXUIElement) { storage = .element(element) }
+    /// A stand-in window for tests and the evidence harness.
+    init(tag: Int) { storage = .tag(tag) }
+
+    var element: AXUIElement? {
+        if case .element(let element) = storage { return element }
+        return nil
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs.storage, rhs.storage) {
+        case (.element(let a), .element(let b)): CFEqual(a, b)
+        case (.tag(let a), .tag(let b)): a == b
+        default: false
+        }
+    }
+}
+
+/// One window of the approved app as the change check saw it at one moment.
 struct WindowState: Equatable {
-    /// Process ID of the frontmost app.
+    /// Process ID of the app the step was approved for.
     var app: Int32
-    /// Equal for the same window, e.g. the hash of its Accessibility element.
-    var window: UInt
+    var window: WindowID
     /// The pruned `UITree` in traversal order. The window itself comes first.
     var nodes: [UIAttributes]
-}
-
-/// Where the change check reads the front window. Tests pass scripted states.
-@MainActor protocol WindowSource {
-    func capture() async -> WindowState?
-}
-
-extension WindowSource {
-    /// Reads the front window again and reports how it differs from `before`.
-    func result(since before: WindowState?) async -> ActionResult {
-        let report = UIDiff.report(before, await capture())
-        return ActionResult(report.summary, change: report)
-    }
+    /// The traversal stopped early, so elements past the cutoff are missing.
+    var incomplete = false
 }
 
 extension UITree {
@@ -34,23 +50,40 @@ enum UIDiff {
     static let lengthLimit = 400
 
     enum Kind: String, CaseIterable {
-        case title, value, focus, enabled, selected, added, removed
+        case title, value, focus, enabled, selected, changed, added, removed
     }
 
+    struct Change {
+        var kind: Kind
+        var text: String
+        /// Elements this entry stands for. Above 1 only for unmatched duplicates.
+        var count = 1
+    }
+
+    static func plain(_ text: String) -> ChangeReport { ChangeReport(summary: text, counts: text) }
+
     static func report(_ before: WindowState?, _ after: WindowState?) -> ChangeReport {
-        func plain(_ text: String) -> ChangeReport { ChangeReport(summary: text, counts: text) }
         guard let before, let after else {
             if before != nil { return plain("Front window closed or unreadable; not compared.") }
             return plain(after == nil ? "No accessible window to compare." : "A front window appeared; not compared.")
         }
         guard before.app == after.app else { return plain("Frontmost app changed; windows not compared.") }
         guard before.window == after.window else { return plain("Front window changed; not compared.") }
-        let changes = diff(before.nodes, after.nodes)
-        guard !changes.isEmpty else { return plain(unchanged) }
-        let total = "\(changes.count) change" + (changes.count == 1 ? "" : "s")
+        var changes = diff(before.nodes, after.nodes)
+        // A truncated snapshot lacks whatever came after its cutoff, so a shift across that cutoff would
+        // read as an element leaving (after cut short) or arriving (before cut short). Don't claim either.
+        if after.incomplete { changes.removeAll { $0.kind == .removed } }
+        if before.incomplete { changes.removeAll { $0.kind == .added } }
+        let partial = before.incomplete || after.incomplete
+        guard !changes.isEmpty else {
+            return plain(partial ? "Partial comparison (window too large to read fully); no change confirmed." : unchanged)
+        }
+        let count = changes.reduce(0) { $0 + $1.count }
+        var total = "\(count) change" + (count == 1 ? "" : "s")
+        if partial { total += " in a partial comparison" }
         let tally = Kind.allCases.compactMap { kind -> String? in
-            let count = changes.filter { $0.kind == kind }.count
-            return count == 0 ? nil : "\(count) \(kind.rawValue)"
+            let n = changes.filter { $0.kind == kind }.reduce(0) { $0 + $1.count }
+            return n == 0 ? nil : "\(n) \(kind.rawValue)"
         }
         var listed = changes.prefix(listLimit).map(\.text).joined(separator: "; ")
         if changes.count > listLimit { listed += "; and \(changes.count - listLimit) more" }
@@ -59,55 +92,113 @@ enum UIDiff {
         return ChangeReport(summary: summary, counts: total + " (" + tally.joined(separator: ", ") + ")")
     }
 
-    /// Matches elements by role, title and occurrence, so an inserted sheet or menu doesn't shift the rest.
-    static func diff(_ old: [UIAttributes], _ new: [UIAttributes]) -> [(kind: Kind, text: String)] {
-        var found = [Kind: [String]]()
-        func add(_ kind: Kind, _ text: String) { found[kind, default: []].append(text) }
+    /// Groups elements by role plus AXIdentifier when the app sets one, else by role plus title. Within a
+    /// group, unchanged elements cancel out first, so inserting or removing a duplicate doesn't shift the
+    /// rest. What remains pairs up only when that is unambiguous; otherwise the group reports counts.
+    static func diff(_ old: [UIAttributes], _ new: [UIAttributes]) -> [Change] {
+        var found = [Kind: [Change]]()
+        func add(_ kind: Kind, _ text: String, count: Int = 1) {
+            found[kind, default: []].append(Change(kind: kind, text: text, count: count))
+        }
         if let was = old.first, let now = new.first, was.title != now.title {
             add(.title, "window title \(quote(was.title)) -> \(quote(now.title))")
         }
-        let before = keyed(old.dropFirst()), after = keyed(new.dropFirst())
-        let oldIndex = Dictionary(uniqueKeysWithValues: before), newIndex = Dictionary(uniqueKeysWithValues: after)
-        for (key, was) in before {
-            guard let now = newIndex[key] else { add(.removed, "removed " + describe(was)); continue }
+        let oldBody = old.dropFirst(), newBody = new.dropFirst()
+        var order = [String](), oldGroups = [String: [UIAttributes]](), newGroups = [String: [UIAttributes]]()
+        for (nodes, isOld) in [(oldBody, true), (newBody, false)] {
+            for node in nodes {
+                let key = group(node)
+                if oldGroups[key] == nil, newGroups[key] == nil { order.append(key) }
+                if isOld { oldGroups[key, default: []].append(node) } else { newGroups[key, default: []].append(node) }
+            }
+        }
+
+        // Focus is reported once at the end, unless it stayed on a matched element or sits in a group
+        // whose elements can't be told apart.
+        var focusSettled = false
+        func compare(_ was: UIAttributes, _ now: UIAttributes) {
+            if was.focused, now.focused { focusSettled = true }
+            if was.title != now.title {
+                add(.title, "title of \(describe(was)) \(quote(was.title)) -> \(quote(now.title))")
+            }
             if was.value != now.value {
-                // Long text keeps a little context before the first difference.
-                let skip = max(0, zip(was.value, now.value).prefix { $0 == $1 }.count - 10)
-                func excerpt(_ text: String) -> String { quote((skip > 0 ? "…" : "") + text.dropFirst(skip)) }
                 let verb = now.value.isEmpty ? "cleared" : "changed"
-                add(.value, "value of \(describe(was)) \(verb) \(excerpt(was.value)) -> \(excerpt(now.value))")
+                var text = "value of \(describe(was)) \(verb) \(quote(was.value)) -> \(quote(now.value))"
+                if quote(was.value) == quote(now.value) {
+                    text += " (\(was.value.count) -> \(now.value.count) characters)"
+                }
+                add(.value, text)
             }
             if was.enabled != now.enabled { add(.enabled, describe(was) + (now.enabled ? " enabled" : " disabled")) }
             if was.selected != now.selected { add(.selected, describe(was) + (now.selected ? " selected" : " deselected")) }
         }
-        for (key, now) in after where oldIndex[key] == nil { add(.added, "added " + describe(now)) }
-        let wasFocused = before.first { $0.1.focused }, nowFocused = after.first { $0.1.focused }
-        if wasFocused?.0 != nowFocused?.0 {
-            if let nowFocused { add(.focus, "focus moved to " + describe(nowFocused.1)) }
-            else if let wasFocused { add(.focus, "focus left " + describe(wasFocused.1)) }
+
+        for key in order {
+            var gone = [UIAttributes](), fresh = newGroups[key] ?? []
+            for was in oldGroups[key] ?? [] {
+                if let same = fresh.firstIndex(of: was) {
+                    if was.focused { focusSettled = true }
+                    fresh.remove(at: same)
+                } else {
+                    gone.append(was)
+                }
+            }
+            // A value seen once on each side identifies the element even when focus or state changed.
+            if gone.count > 1 || fresh.count > 1 {
+                var unmatched = [UIAttributes]()
+                for was in gone {
+                    if !was.value.isEmpty, gone.filter({ $0.value == was.value }).count == 1,
+                       fresh.filter({ $0.value == was.value }).count == 1,
+                       let match = fresh.firstIndex(where: { $0.value == was.value }) {
+                        compare(was, fresh.remove(at: match))
+                    } else {
+                        unmatched.append(was)
+                    }
+                }
+                gone = unmatched
+            }
+            switch (gone.count, fresh.count) {
+            case (0, _): for now in fresh { add(.added, "added " + describe(now, quoting: true)) }
+            case (_, 0): for was in gone { add(.removed, "removed " + describe(was, quoting: true)) }
+            case (1, 1): compare(gone[0], fresh[0])
+            default:
+                // Several look-alike elements changed at once. Pairing them by position would invent edits.
+                if gone.contains(where: \.focused), fresh.contains(where: \.focused) { focusSettled = true }
+                let label = describe(fresh[0]), paired = min(gone.count, fresh.count)
+                add(.changed, "\(paired) × \(label) changed", count: paired)
+                if fresh.count > paired { add(.added, "\(fresh.count - paired) × \(label) added", count: fresh.count - paired) }
+                if gone.count > paired { add(.removed, "\(gone.count - paired) × \(label) removed", count: gone.count - paired) }
+            }
         }
-        return Kind.allCases.flatMap { kind in found[kind, default: []].map { (kind: kind, text: $0) } }
+
+        if !focusSettled {
+            if let now = newBody.first(where: \.focused) { add(.focus, "focus moved to " + describe(now)) }
+            else if let was = oldBody.first(where: \.focused) { add(.focus, "focus left " + describe(was)) }
+        }
+        return Kind.allCases.flatMap { found[$0, default: []] }
     }
 
-    private static func keyed(_ nodes: ArraySlice<UIAttributes>) -> [(String, UIAttributes)] {
-        var seen = [String: Int]()
-        return nodes.map { node in
-            let base = node.role + "\u{1F}" + node.title
-            seen[base, default: 0] += 1
-            return (base + "\u{1F}\(seen[base]!)", node)
-        }
+    private static func group(_ node: UIAttributes) -> String {
+        node.identifier.isEmpty ? "t\u{1F}" + node.role + "\u{1F}" + node.title
+                                : "i\u{1F}" + node.role + "\u{1F}" + node.identifier
     }
 
-    /// "AXTextField" titled "Name" reads as `text field 'Name'`.
-    private static func describe(_ node: UIAttributes) -> String {
+    /// "AXTextField" titled "Name" reads as `text field 'Name'`. An untitled element added or removed is
+    /// named by its value instead, e.g. an error banner's static text.
+    private static func describe(_ node: UIAttributes, quoting value: Bool = false) -> String {
         var words = ""
         for character in node.role.hasPrefix("AX") ? node.role.dropFirst(2) : Substring(node.role) {
             if character.isUppercase, !words.isEmpty { words += " " }
             words += character.lowercased()
         }
-        return node.title.isEmpty ? words : words + " " + quote(node.title)
+        if !node.title.isEmpty { return words + " " + quote(node.title) }
+        return value && !node.value.isEmpty ? words + " " + quote(node.value) : words
     }
 
+    /// Excerpts always keep the start of the text and never begin mid-value, so a token keeps the
+    /// recognizable prefix (`sk-`, `ghp_`, `Bearer `, …) a redactor matches on. When secret redaction
+    /// (PR #12) lands, `SecretRedactor` must run on each value before it reaches this function: cutting
+    /// first can leave a fragment the redactor no longer recognizes.
     private static func quote(_ text: String) -> String {
         let flat = text.replacingOccurrences(of: "\n", with: "⏎")
         return "'" + (flat.count > 40 ? String(flat.prefix(39)) + "…" : flat) + "'"
