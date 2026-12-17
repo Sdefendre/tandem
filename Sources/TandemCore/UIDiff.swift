@@ -62,19 +62,22 @@ enum UIDiff {
 
     static func plain(_ text: String) -> ChangeReport { ChangeReport(summary: text, counts: text) }
 
-    static func report(_ before: WindowState?, _ after: WindowState?) -> ChangeReport {
+    /// `redact` runs on each full title and value before it is cut to an excerpt or the summary to its cap.
+    /// Whichever of this change and secret redaction (#12) merges second passes `SecretRedactor.redact` here.
+    static func report(_ before: WindowState?, _ after: WindowState?,
+                       redact: (String) -> String = { $0 }) -> ChangeReport {
         guard let before, let after else {
             if before != nil { return plain("Front window closed or unreadable; not compared.") }
             return plain(after == nil ? "No accessible window to compare." : "A front window appeared; not compared.")
         }
         guard before.app == after.app else { return plain("Frontmost app changed; windows not compared.") }
         guard before.window == after.window else { return plain("Front window changed; not compared.") }
-        var changes = diff(before.nodes, after.nodes)
+        let partial = before.incomplete || after.incomplete
+        var changes = diff(before.nodes, after.nodes, partial: partial, redact: redact)
         // A truncated snapshot lacks whatever came after its cutoff, so a shift across that cutoff would
         // read as an element leaving (after cut short) or arriving (before cut short). Don't claim either.
         if after.incomplete { changes.removeAll { $0.kind == .removed } }
         if before.incomplete { changes.removeAll { $0.kind == .added } }
-        let partial = before.incomplete || after.incomplete
         guard !changes.isEmpty else {
             return plain(partial ? "Partial comparison (window too large to read fully); no change confirmed." : unchanged)
         }
@@ -95,7 +98,13 @@ enum UIDiff {
     /// Groups elements by role plus AXIdentifier when the app sets one, else by role plus title. Within a
     /// group, unchanged elements cancel out first, so inserting or removing a duplicate doesn't shift the
     /// rest. What remains pairs up only when that is unambiguous; otherwise the group reports counts.
-    static func diff(_ old: [UIAttributes], _ new: [UIAttributes]) -> [Change] {
+    /// With `partial`, leftovers pair only when role and title or identifier name a single element.
+    static func diff(_ old: [UIAttributes], _ new: [UIAttributes], partial: Bool = false,
+                     redact: (String) -> String = { $0 }) -> [Change] {
+        func quote(_ text: String) -> String { UIDiff.quote(redact(text)) }
+        func describe(_ node: UIAttributes, quoting value: Bool = false) -> String {
+            UIDiff.describe(node, quoting: value, quote: quote)
+        }
         var found = [Kind: [Change]]()
         func add(_ kind: Kind, _ text: String, count: Int = 1) {
             found[kind, default: []].append(Change(kind: kind, text: text, count: count))
@@ -157,6 +166,12 @@ enum UIDiff {
                 }
                 gone = unmatched
             }
+            // Across a cutoff, a leftover may just lie past it, so look-alikes can't be paired by position.
+            if partial, !(gone.count == 1 && fresh.count == 1 && (!gone[0].title.isEmpty || !gone[0].identifier.isEmpty)) {
+                for now in fresh { add(.added, "added " + describe(now, quoting: true)) }
+                for was in gone { add(.removed, "removed " + describe(was, quoting: true)) }
+                continue
+            }
             switch (gone.count, fresh.count) {
             case (0, _): for now in fresh { add(.added, "added " + describe(now, quoting: true)) }
             case (_, 0): for was in gone { add(.removed, "removed " + describe(was, quoting: true)) }
@@ -185,7 +200,7 @@ enum UIDiff {
 
     /// "AXTextField" titled "Name" reads as `text field 'Name'`. An untitled element added or removed is
     /// named by its value instead, e.g. an error banner's static text.
-    private static func describe(_ node: UIAttributes, quoting value: Bool = false) -> String {
+    private static func describe(_ node: UIAttributes, quoting value: Bool, quote: (String) -> String) -> String {
         var words = ""
         for character in node.role.hasPrefix("AX") ? node.role.dropFirst(2) : Substring(node.role) {
             if character.isUppercase, !words.isEmpty { words += " " }
@@ -195,10 +210,9 @@ enum UIDiff {
         return value && !node.value.isEmpty ? words + " " + quote(node.value) : words
     }
 
-    /// Excerpts always keep the start of the text and never begin mid-value, so a token keeps the
-    /// recognizable prefix (`sk-`, `ghp_`, `Bearer `, …) a redactor matches on. When secret redaction
-    /// (PR #12) lands, `SecretRedactor` must run on each value before it reaches this function: cutting
-    /// first can leave a fragment the redactor no longer recognizes.
+    /// Excerpts always keep the start of the text and never begin mid-value. Text reaches this function only
+    /// through `diff`'s `redact`, which sees the full value: cutting first could leave a token fragment
+    /// (`npm_` plus 35 characters, half a JWT) that `SecretRedactor` from #12 no longer recognizes.
     private static func quote(_ text: String) -> String {
         let flat = text.replacingOccurrences(of: "\n", with: "⏎")
         return "'" + (flat.count > 40 ? String(flat.prefix(39)) + "…" : flat) + "'"

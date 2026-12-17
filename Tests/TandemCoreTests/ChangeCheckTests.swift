@@ -207,6 +207,31 @@ struct ChangeCheckTests {
                 == "Partial comparison (window too large to read fully); no change confirmed.")
     }
 
+    /// Text inserted above two look-alikes in a truncated read isn't paired with the one cut off.
+    @Test func partialComparisonDoesNotPairLookAlikes() {
+        let before = [untitled("A", role: "AXStaticText"), untitled("B", role: "AXStaticText")]
+        let after = [untitled("Error", role: "AXStaticText"), untitled("A", role: "AXStaticText")]
+        #expect(check(window(before), window(after, incomplete: true)).summary
+                == "1 change in a partial comparison: added static text 'Error'")
+        // A titled control is still one element on both sides.
+        #expect(check(window([field(""), button()]), window([field("x")], incomplete: true)).summary
+                == "1 change in a partial comparison: value of text field 'Name' changed '' -> 'x'")
+    }
+
+    /// Redaction sees each full value before it is cut. A 40-character npm token cut to 39 would no longer
+    /// match the pattern below.
+    @Test func redactionRunsBeforeExcerpts() {
+        let token = "npm_" + String(repeating: "A", count: 36)
+        let redact = { (text: String) in
+            text.replacingOccurrences(of: "npm_[A-Za-z0-9]{36}", with: "[npm token]", options: .regularExpression)
+        }
+        let many = (1...30).map { button("Button \($0) " + token) }
+        let report = UIDiff.report(window([field("")]), window([field(token)] + many), redact: redact)
+        #expect(report.summary.hasPrefix("31 changes: value of text field 'Name' changed '' -> '[npm token]'"))
+        #expect(report.summary.contains("added button 'Button 1 [npm token]'"))
+        #expect(!report.summary.contains("npm_"))
+    }
+
     /// Every way a read can leave elements out marks the tree incomplete.
     @Test func treeMarksEveryCutoff() {
         // Node n has children 10n+1 ... 10n+k, where k comes from `counts`.
