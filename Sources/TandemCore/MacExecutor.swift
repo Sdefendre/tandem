@@ -170,6 +170,8 @@ final class MacExecutor: Executor {
             // A cancelled read is cut short. Comparing it would report elements that are still there as removed.
             try Task.checkCancellation()
             report = UIDiff.report(before, after)
+        } else if before == nil, approved != nil {
+            report = UIDiff.plain("Front window unreadable before the action; not compared.")
         } else {
             // Another window, or none, is in front now. Report that without reading it.
             report = UIDiff.report(before, now.map { WindowState(app: pid, window: $0, nodes: []) })

@@ -36,6 +36,8 @@ private final class FormDesktop: Desktop {
     var frontWindow = 1
     var windows: [Int: [UIAttributes]] = [1: [field("", focused: true), button()], 2: [button("Replace")]]
     var countLimit = 160
+    /// Reads (1-based) that fail.
+    var unreadable = Set<Int>()
     var reads = [Read]()
     var dispatched = [Action]()
     /// Runs inside the n-th read (1-based), while the executor is suspended on it.
@@ -53,6 +55,7 @@ private final class FormDesktop: Desktop {
               let nodes = windows[tag] else { return nil }
         reads.append(Read(window: tag, pid: pid))
         duringRead[reads.count]?(self)
+        if unreadable.contains(reads.count) { return nil }
         let root: [UIAttributes] = [UIAttributes(role: "AXWindow", title: tag == 1 ? "Form" : "Save As")] + nodes
         let tree = UITree(root: 0, countLimit: countLimit, attributes: { root[$0] },
                           children: { $0 == 0 ? Array(1..<root.count) : [] })
@@ -316,6 +319,16 @@ struct ChangeCheckTests {
         let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("cmd+s"))
         #expect(result.text == "Front window changed; not compared.")
         #expect(desktop.reads == [FormDesktop.Read(window: 1, pid: 42)])
+    }
+
+    /// The window existed but couldn't be read before the action. Nothing "appeared".
+    @Test func unreadableBeforeSnapshotIsReportedAsSuch() async throws {
+        let desktop = FormDesktop()
+        desktop.unreadable = [1]
+        let result = try await MacExecutor(desktop: desktop).execute(.typeText("hi"))
+        #expect(result.text == "Front window unreadable before the action; not compared.")
+        #expect(desktop.dispatched == [.typeText("hi")])
+        #expect(desktop.reads.count == 1)
     }
 
     /// Focus flickers to another app during the before snapshot: only the approved app is read, and
