@@ -49,6 +49,7 @@ struct CLI {
             log(["event": "finished"])
             if isatty(STDERR_FILENO) == 1 { say(message.debugDescription) }
         case .stopped(let reason): log(["event": "stopped", "reason": reason])
+        case .corrected: log(["event": "correction"])
         }
     }
 

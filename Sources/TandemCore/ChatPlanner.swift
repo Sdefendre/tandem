@@ -192,6 +192,13 @@ final class ChatPlanner: LivePlanner {
         return String(unwrapped.prefix(4096))
     }
 
+    /// Called only at a step boundary, after the previous tool result, so the
+    /// message never separates a tool call from its result.
+    func correct(_ text: String) -> Bool {
+        messages.append(["role": "user", "content": "User correction while running: " + text])
+        return true
+    }
+
     func observe(_ result: ActionResult) {
         messages.append(["role": "tool", "tool_call_id": callID,
                          "content": (result.failed ? "Failed: " : "") + String(result.text.prefix(16000))])

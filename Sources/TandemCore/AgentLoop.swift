@@ -3,7 +3,7 @@ import Foundation
 @MainActor
 enum AgentLoop {
     static func run(planner: Planner, executor: Executor, settings: Settings,
-                    live: LiveSource? = nil,
+                    live: LiveSource? = nil, corrections: Corrections? = nil,
                     onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
@@ -30,10 +30,12 @@ enum AgentLoop {
                         try check()
                         if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
                         refresh = false
+                        corrections?.fold(into: planner, onEvent: onEvent)
                         try await live.validate()
                         action = try await planner.next(liveImage: frame?.jpeg)
                         try await live.validate()
                     } else {
+                        corrections?.fold(into: planner, onEvent: onEvent)
                         action = try await planner.next()
                     }
                     onEvent(.call(action))

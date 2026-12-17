@@ -131,6 +131,8 @@ public enum AgentEvent: Sendable {
     case result(String, status: ToolStatus) // tool name only
     case finished(String)
     case stopped(String)
+    /// A spoken correction was added to the running task before the next planner call.
+    case corrected(String)
 }
 
 public typealias Trail = @MainActor (AgentEvent) -> Void
@@ -143,11 +145,14 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
     var requiresObservedAction: Bool { get }
     /// A clarification or an honest blocker may conclude an execution request before an action runs.
     func allowsCompletionWithoutAction(_ summary: String) -> Bool
+    /// Adds a user correction to the running request. Returns false when this planner cannot revise its plan.
+    func correct(_ text: String) -> Bool
 }
 
 public extension Planner {
     var requiresObservedAction: Bool { false }
     func allowsCompletionWithoutAction(_ summary: String) -> Bool { true }
+    func correct(_ text: String) -> Bool { false }
 }
 
 @MainActor public protocol Executor {

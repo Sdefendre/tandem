@@ -185,6 +185,7 @@ public enum Agent {
     }
 
     public static func run(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
+                           corrections: Corrections? = nil,
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         do {
@@ -200,7 +201,7 @@ public enum Agent {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context)
             let live = settings.liveVision ? LiveObservation(executor: executor, options: settings.liveOptions) : nil
             return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
-                                       onEvent: onEvent, confirm: confirm)
+                                       corrections: corrections, onEvent: onEvent, confirm: confirm)
         } catch {
             onEvent(.stopped(((error as? AgentError) ?? .invalidEndpoint).localizedDescription))
             return false
