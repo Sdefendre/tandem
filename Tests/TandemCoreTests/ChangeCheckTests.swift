@@ -205,18 +205,31 @@ struct ChangeCheckTests {
         #expect(report.summary == "1 change in a partial comparison: added static text 'Error'")
         #expect(!report.summary.contains("removed"))
         #expect(check(window(full), window(Array(full.dropLast()), incomplete: true)).summary
-                == "Partial comparison (window too large to read fully); no change confirmed.")
+                == UIDiff.partialUnchanged)
     }
 
     /// Text inserted above two look-alikes in a truncated read isn't paired with the one cut off.
     @Test func partialComparisonDoesNotPairLookAlikes() {
         let before = [untitled("A", role: "AXStaticText"), untitled("B", role: "AXStaticText")]
         let after = [untitled("Error", role: "AXStaticText"), untitled("A", role: "AXStaticText")]
-        #expect(check(window(before), window(after, incomplete: true)).summary
-                == "1 change in a partial comparison: added static text 'Error'")
+        #expect(check(window(before), window(after, incomplete: true)).summary == UIDiff.partialUnchanged)
         // A titled control is still one element on both sides.
         #expect(check(window([field(""), button()]), window([field("x")], incomplete: true)).summary
                 == "1 change in a partial comparison: value of text field 'Name' changed '' -> 'x'")
+    }
+
+    /// An edited look-alike in a partial comparison: no invented focus move or removal.
+    @Test func partialComparisonClaimsNothingAboutAmbiguousEdits() {
+        let before = window([untitled("A", focused: true), button()], incomplete: true)
+        let after = [untitled("AB", focused: true), button()]
+        #expect(check(before, window(after, incomplete: true)).summary == UIDiff.partialUnchanged)
+        #expect(check(before, window(after)).summary == UIDiff.partialUnchanged)
+    }
+
+    /// Repeated titles are look-alikes too, even when an unchanged one cancels out.
+    @Test func partialComparisonChecksUniquenessBeforeCancelling() {
+        #expect(check(window([field("A"), field("B")]), window([field("Error"), field("A")], incomplete: true)).summary
+                == UIDiff.partialUnchanged)
     }
 
     /// Redaction sees each full value before it is cut. A 40-character npm token cut to 39 would no longer

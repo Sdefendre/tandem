@@ -46,6 +46,7 @@ extension UITree {
 /// A bounded, local comparison of two window states. Only `summary` names elements or quotes values.
 enum UIDiff {
     static let unchanged = "No change detected."
+    static let partialUnchanged = "Partial comparison (window too large to read fully); no change confirmed."
     static let listLimit = 5
     static let lengthLimit = 400
 
@@ -79,7 +80,7 @@ enum UIDiff {
         if after.incomplete { changes.removeAll { $0.kind == .removed } }
         if before.incomplete { changes.removeAll { $0.kind == .added } }
         guard !changes.isEmpty else {
-            return plain(partial ? "Partial comparison (window too large to read fully); no change confirmed." : unchanged)
+            return plain(partial ? partialUnchanged : unchanged)
         }
         let count = changes.reduce(0) { $0 + $1.count }
         var total = "\(count) change" + (count == 1 ? "" : "s")
@@ -166,10 +167,16 @@ enum UIDiff {
                 }
                 gone = unmatched
             }
-            // Across a cutoff, a leftover may just lie past it, so look-alikes can't be paired by position.
-            if partial, !(gone.count == 1 && fresh.count == 1 && (!gone[0].title.isEmpty || !gone[0].identifier.isEmpty)) {
-                for now in fresh { add(.added, "added " + describe(now, quoting: true)) }
-                for was in gone { add(.removed, "removed " + describe(was, quoting: true)) }
+            // Across a cutoff, a leftover may be an edited element or one past the cutoff. Pair only an element
+            // its role and title or identifier name uniquely on both sides, before unchanged ones cancelled.
+            let sample = (oldGroups[key] ?? newGroups[key] ?? [])[0]
+            let unique = oldGroups[key]?.count == 1 && newGroups[key]?.count == 1
+            if partial, !gone.isEmpty || !fresh.isEmpty,
+               !(unique && (!sample.title.isEmpty || !sample.identifier.isEmpty)) {
+                // Claim nothing about these leftovers, including focus, unless one side has none.
+                if gone.contains(where: \.focused) || fresh.contains(where: \.focused) { focusSettled = true }
+                if gone.isEmpty { for now in fresh { add(.added, "added " + describe(now, quoting: true)) } }
+                if fresh.isEmpty { for was in gone { add(.removed, "removed " + describe(was, quoting: true)) } }
                 continue
             }
             switch (gone.count, fresh.count) {
