@@ -1,9 +1,5 @@
-// Evidence harness, not part of the package. Copy into Tests/TandemCoreTests on the branch with
-// PayloadEvidence.swift, then run:
-//   EVIDENCE_DIR=/tmp/out swift test --filter evidenceScreenshot
-// It draws a synthetic window with fake secrets at known positions on a 2× (Retina) canvas, then runs
-// the same SecretRedactor.cover → pixels → blackout steps that Input.capture applies before JPEG encoding.
-// "before" is the image as captured, which is what main sends; "after" is what the branch sends.
+// Compile with -Xswiftc -DBEFORE on main, which has no SecretRedactor.
+// Both builds draw the same synthetic 2× window before JPEG encoding.
 import AppKit
 import Foundation
 import Testing
@@ -20,13 +16,13 @@ import Testing
         ("SSN", "123-45-6789", 4), ("Phone", "(555) 123-4567", 5), ("Date", "2026-12-16", 6),
         ("Token (split)", "xai-" + "FAKE0FAKE0", 7), ("", "FAKE0FAKE0FAKE0FAKE0", 7)
     ]
-    var boxes = [SecretRedactor.TextBox]()
+    var frames = [CGRect]()
     for (index, row) in rows.enumerated() {
         // A continuation run sits right after its sibling on the same line.
-        let origin = row.label.isEmpty ? CGPoint(x: boxes[index - 1].frame.maxX, y: boxes[index - 1].frame.minY)
+        let origin = row.label.isEmpty ? CGPoint(x: frames[index - 1].maxX, y: frames[index - 1].minY)
                                        : CGPoint(x: 200, y: 90 + CGFloat(index) * 40)
         let frame = CGRect(origin: origin, size: CGSize(width: CGFloat(row.value.count) * 8.5 + 8, height: 26))
-        boxes.append(SecretRedactor.TextBox(text: row.value, frame: frame, parent: row.parent))
+        frames.append(frame)
     }
     let display = CGRect(x: 0, y: 0, width: 720, height: 450)
     let (width, height) = (1440, 900)
@@ -43,18 +39,26 @@ import Testing
     NSAttributedString(string: "Account settings (synthetic window, fake data)",
                        attributes: [.font: NSFont.boldSystemFont(ofSize: 16)]).draw(at: CGPoint(x: 60, y: 45))
     let font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
-    for (row, box) in zip(rows, boxes) {
+    for (row, frame) in zip(rows, frames) {
         NSAttributedString(string: row.label, attributes: [.font: NSFont.systemFont(ofSize: 14)])
-            .draw(at: CGPoint(x: 60, y: box.frame.minY + 4))
-        NSAttributedString(string: row.value, attributes: [.font: font]).draw(at: CGPoint(x: box.frame.minX + 4, y: box.frame.minY + 4))
+            .draw(at: CGPoint(x: 60, y: frame.minY + 4))
+        NSAttributedString(string: row.value, attributes: [.font: font]).draw(at: CGPoint(x: frame.minX + 4, y: frame.minY + 4))
     }
     NSGraphicsContext.current = nil
     let captured = try #require(context.makeImage())
-    let frames = try #require(SecretRedactor.cover(boxes))
-    let rects = try #require(SecretRedactor.pixels(frames, display: display, width: width, height: height))
-    let redacted = try #require(SecretRedactor.blackout(captured, rects))
-    for (name, image) in [("before", captured), ("after", redacted)] {
-        try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
-            .write(to: URL(filePath: directory).appending(path: "\(name)-screenshot.png"))
+    #if BEFORE
+    let name = "before"
+    let image = captured
+    #else
+    let name = "after"
+    let boxes = zip(rows, frames).map { row, frame in
+        SecretRedactor.TextBox(text: row.value, frame: frame, parent: row.parent)
     }
+    let covered = try #require(SecretRedactor.cover(boxes))
+    #expect(covered == [1, 2, 3, 6, 7].map { frames[$0] })
+    let rects = try #require(SecretRedactor.pixels(covered, display: display, width: width, height: height))
+    let image = try #require(SecretRedactor.blackout(captured, rects))
+    #endif
+    try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        .write(to: URL(filePath: directory).appending(path: "\(name)-screenshot.png"))
 }

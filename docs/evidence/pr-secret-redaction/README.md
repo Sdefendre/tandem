@@ -1,17 +1,60 @@
 # Secret redaction evidence
 
-All secrets in these files are fake: fixed `FAKE0` filler and public test card numbers.
+Both builds used the same fake inputs and 1440×900 canvas. Before used main at
+`cecefc2e0a017100a83f73a7d0006ca6ee072383`. After used the sources in this revision.
+All four regenerated PNGs matched the previous images byte for byte.
 
-- `before-payload.png` / `after-payload.png`: the real request body `ChatPlanner.next()` sent to a loopback
-  capture server (`harness/capture_server.py`), from `main` at `cecefc2` and from this branch, with the same
-  goal, instructions and tool result (`harness/PayloadEvidence.swift`). Both are 1440×900. The fixed system
-  rules and the tools list are elided from the rendering only.
-- `before-screenshot.png` / `after-screenshot.png`: a synthetic window drawn at 2× with fake secrets at known
-  positions, before and after the `SecretRedactor.cover → pixels → blackout` steps that `Input.capture` runs
-  before JPEG encoding (`harness/ScreenshotEvidence.swift`). Not a live screen capture: it shows the pixel
-  path, not Accessibility coverage of a real app. Both are 1440×900.
-- `swift-test-output.txt`: per-test results of `swift test` on this branch.
+| Scene | Before | After |
+| --- | --- | --- |
+| Provider request | [Original payload](before-payload.png) | [Masked payload](after-payload.png) |
+| Synthetic account window | [Original pixels](before-screenshot.png) | [Masked pixels](after-screenshot.png) |
 
-To reproduce, copy the harness Swift files into `Tests/TandemCoreTests/`, start
-`python3 -I harness/capture_server.py 18799 OUT/LABEL-body.json`, and run
-`EVIDENCE_DIR=OUT EVIDENCE_LABEL=LABEL swift test --filter evidence`.
+The [payload test](harness/PayloadEvidence.swift) sends a real `ChatPlanner.next()` request
+to a [loopback server](harness/capture_server.py). Only the rendering omits the tools and fixed rules.
+The captured After request contains four API key masks, two card masks and one mask each for the
+SSN, JWT and private key. The meeting date, phone number, order number and JPEG data URL survive.
+
+The [screenshot test](harness/ScreenshotEvidence.swift) draws a 2× window with known field frames.
+The After build checks which five fields need coverage, including both halves of a split key.
+It then runs `cover`, `pixels` and `blackout` before JPEG encoding. The Before build draws the
+same window without a mask. These images do not exercise live Accessibility, focus changes or
+ScreenCaptureKit window filtering.
+
+## Local checks
+
+[Swift Testing results](swift-test-output.txt) include all 51 package tests, sorted with timings
+removed. The two evidence tests ran separately on each build. The sibling regression checks three
+999-field inputs against a 500 ms limit per input. Five isolated debug runs of the entire test
+took 102, 102, 102, 100 and 100 ms on the Mac mini with Swift 6.4.2. This measures the matching
+and frame selection work, excluding live Accessibility reads and capture.
+
+## Reproduce the images
+
+1. Export `Package.swift` and `Sources` from the Before revision and the PR revision into separate
+   scratch directories. Copy both Swift files from this revision's `harness` into each export's
+   `Tests/TandemCoreTests` directory.
+2. Create an output directory. Set `OUT` to its absolute path and `HARNESS` to the absolute path
+   of this revision's `harness`. Run the following commands in the Before export.
+
+```sh
+python3 -I "$HARNESS/capture_server.py" 18799 "$OUT/before-body.json" &
+EVIDENCE_DIR="$OUT" EVIDENCE_LABEL=before swift test -Xswiftc -DBEFORE --filter evidence
+```
+
+3. Run these commands in the PR export. Each loopback server handles one request.
+
+```sh
+python3 -I "$HARNESS/capture_server.py" 18799 "$OUT/after-body.json" &
+EVIDENCE_DIR="$OUT" EVIDENCE_LABEL=after swift test --filter evidence
+```
+
+With standalone Command Line Tools on this Mac, the [Swift Testing workaround](../../../README.md#run-locally)
+also needed the developer frameworks search path. For the package tests I ran
+
+```sh
+developer="$(xcode-select -p)"
+frameworks="$developer/Library/Developer/Frameworks"
+swift test --build-system native --disable-index-store --disable-xctest -j 2 \
+  -Xswiftc -load-plugin-library -Xswiftc "$developer/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib" \
+  -Xswiftc -F -Xswiftc "$frameworks" -Xlinker -F"$frameworks" -Xlinker -rpath -Xlinker "$frameworks"
+```
