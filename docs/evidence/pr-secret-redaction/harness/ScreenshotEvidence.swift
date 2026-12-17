@@ -50,7 +50,8 @@ import Testing
     }
     NSGraphicsContext.current = nil
     let captured = try #require(context.makeImage())
-    let rects = SecretRedactor.pixels(SecretRedactor.cover(boxes), display: display, width: width, height: height)
+    let frames = try #require(SecretRedactor.cover(boxes))
+    let rects = try #require(SecretRedactor.pixels(frames, display: display, width: width, height: height))
     let redacted = try #require(SecretRedactor.blackout(captured, rects))
     for (name, image) in [("before", captured), ("after", redacted)] {
         try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
