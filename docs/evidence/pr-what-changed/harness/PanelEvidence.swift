@@ -80,7 +80,7 @@ struct PanelEvidence {
         settle(0.3)
 
         _ = await AgentLoop.run(planner: planner, executor: HarnessExecutor(), settings: AgentSettings(),
-                                onEvent: { model.record($0) }, confirm: { _, _ in true })
+                                onEvent: { model.record($0) }, confirm: approveAll)
         host.rootView = EvidenceView(model: model, label: label, received: planner.received)
         settle(0.8)
 

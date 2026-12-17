@@ -5,3 +5,6 @@ import TandemCore
 @MainActor func makeResponder() -> @MainActor (Action) async -> ActionResult {
     { _ in ActionResult("Action dispatched. Inspect the UI to verify.") }
 }
+
+/// Grants every approval. main's Approval takes the action and the reason.
+@MainActor func approveAll(_ action: Action, _ reason: String) async -> Bool { true }

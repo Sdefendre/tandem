@@ -8,14 +8,19 @@ received for each action, which is what the provider would get.
 
 No events reach the desktop. A stand-in executor replaces `MacExecutor`:
 
-- After (this branch): `harness/Responder.swift` runs the same change check `MacExecutor` uses, a
-  snapshot before the action, another after it and `UIDiff`, over fake snapshots of a one-field form.
-  Typing fills Name. After Tab, focus moves to OK and the app clears Name, which is the regression case.
+- After (this branch): `harness/Responder.swift` runs the real `MacExecutor` over a stand-in `Desktop`
+  holding a one-field form. That covers the before snapshot, the focus and window checks, dispatch, settling,
+  the after snapshot and `UIDiff`. The stand-in reacts to what is dispatched: typing fills Name, and after Tab
+  focus moves to OK and the app clears Name, which is the regression case.
   `type_text` was approved and `get_ui_tree` is allowed, so its summary quotes window text. The Tab
   shortcut needs no approval, so the provider only gets counts and kinds for it.
 - Before (`main` at `cecefc2`): `harness/main/Responder.swift` returns the fixed message `main`'s
   `MacExecutor` ends these actions with, "Action dispatched. Inspect the UI to verify." `main`'s panel
   shows no result text.
+
+Each `Responder.swift` also supplies `approveAll`, because this branch's `Approval` takes the sharing notice
+as a separate argument and `main`'s doesn't. The
+approval card isn't in them, because approvals are granted automatically.
 
 `render.sh` compiles a temporary copy of the app sources with `swiftc`, without the package or `.build`. In
 that copy it removes the menu bar app's `@main` and drops `private` from `AppModel.record` and the `trail`
