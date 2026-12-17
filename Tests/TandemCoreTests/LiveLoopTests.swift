@@ -19,6 +19,10 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
     var starts = 0
     var trace = [String]()
     var reason = ""
+    var corrected = [String]()
+    var validations = 0
+    var failAtValidation = Int.max
+    var duringExecution: () -> Void = {}
 
     init(_ actions: [Action]) {
         script = actions
@@ -36,7 +40,10 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
         return LiveFrame(jpeg: Data([value]), size: FrameSize(width: 448, height: 252),
                          capturedAt: UInt64(value), selectionMS: 1, encodeMS: 2)
     }
-    func validate() throws { if revoked { throw AgentError.recordingDenied } }
+    func validate() throws {
+        validations += 1
+        if revoked || validations >= failAtValidation { throw AgentError.recordingDenied }
+    }
     func stop() { stopped = true; active = false }
 
     func next() async throws -> Action { try await next(liveImage: nil) }
@@ -47,15 +54,18 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
         return script.removeFirst()
     }
     func observe(_ result: ActionResult) { trace.append(result.text) }
+    func correct(_ text: String) -> Bool { trace.append("correct: " + text); return true }
     func context(for action: Action) -> String { "Test (20)" }
     func execute(_ action: Action) -> ActionResult {
         executed.append(action)
+        duringExecution()
         return ActionResult("fixture", failed: inspectionFailed)
     }
 
-    func run(review: @escaping Approval = { _, _ in true }) async -> Bool {
-        await AgentLoop.run(planner: self, executor: self, settings: settings, live: self, onEvent: {
+    func run(corrections: Corrections? = nil, review: @escaping Approval = { _, _ in true }) async -> Bool {
+        await AgentLoop.run(planner: self, executor: self, settings: settings, live: self, corrections: corrections, onEvent: {
             if case .stopped(let reason) = $0 { self.reason = reason }
+            if case .corrected(let text) = $0 { self.corrected.append(text) }
         }) {
             self.approvals.append($0)
             return await review($0, $1)
@@ -65,6 +75,20 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
 
 @MainActor
 struct LiveLoopTests {
+    @Test func failedValidationLeavesTheCorrectionQueuedAndUnapplied() async {
+        let fixture = LiveFixture([.getUITree, .done("read")])
+        let corrections = Corrections()
+        fixture.duringExecution = { corrections.add("look at the second tab") }
+        // The first validation is the approved frame's. The run's own check fails next.
+        fixture.failAtValidation = 2
+        #expect(await fixture.run(corrections: corrections) == false)
+        #expect(fixture.reason == AgentError.recordingDenied.localizedDescription)
+        #expect(fixture.requests == [nil], "No planner request after the failed validation")
+        #expect(fixture.trace.allSatisfy { !$0.hasPrefix("correct") })
+        #expect(fixture.corrected.isEmpty)
+        #expect(corrections.drain() == ["look at the second tab"])
+    }
+
     @Test func benchmarkStreamFailureInterruptsApprovalAndPreservesTheCause() async {
         let fixture = LiveFixture([])
         await #expect(throws: AgentError.recordingDenied) {

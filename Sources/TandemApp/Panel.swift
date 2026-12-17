@@ -175,7 +175,7 @@ struct PanelView: View {
                         ApprovalCard(request: request, model: model)
                     }
                     if !model.corrections.pending.isEmpty {
-                        QueuedCorrections(texts: model.corrections.pending)
+                        QueuedCorrections(texts: model.corrections.pending, discard: model.corrections.discard)
                     }
                     if !model.trail.isEmpty {
                         TrailView(entries: model.trail)
@@ -339,20 +339,30 @@ private final class HumanClickButton: NSButton {
 
 private struct QueuedCorrections: View {
     let texts: [String]
+    let discard: (Int, String) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Label("Correction queued for the next step", systemImage: "clock")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.mint)
-            ForEach(Array(texts.enumerated()), id: \.offset) { _, text in
-                Text(text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+            ForEach(Array(texts.enumerated()), id: \.offset) { index, text in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Button { discard(index, text) } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Discard correction: \(text)")
+                    .help("Discard this correction before the task reaches it")
+                }
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.mint.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 

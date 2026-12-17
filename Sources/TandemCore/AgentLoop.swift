@@ -21,6 +21,12 @@ enum AgentLoop {
                 var refresh = false
                 var lastActionSucceeded: Bool?
                 var createdNoteTexts = Set<String>()
+                // A correction that asks for an action needs a successful action after it.
+                @MainActor func fold() {
+                    let requests = planner.executionRequests
+                    corrections?.fold(into: planner)
+                    if planner.executionRequests != requests { lastActionSucceeded = nil }
+                }
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
                     let action: Action
@@ -30,13 +36,15 @@ enum AgentLoop {
                         try check()
                         if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
                         refresh = false
-                        corrections?.fold(into: planner, onEvent: onEvent)
                         try await live.validate()
+                        fold()
                         action = try await planner.next(liveImage: frame?.jpeg)
+                        corrections?.applied(onEvent: onEvent)
                         try await live.validate()
                     } else {
-                        corrections?.fold(into: planner, onEvent: onEvent)
+                        fold()
                         action = try await planner.next()
+                        corrections?.applied(onEvent: onEvent)
                     }
                     onEvent(.call(action))
                     try check()
@@ -88,7 +96,7 @@ enum AgentLoop {
                     } catch {
                         // macOS may already have accepted a side effect before a
                         // focus check or settling delay was interrupted.
-                        let cancelled = Task.isCancelled || error is CancellationError
+                        let cancelled = Task.isCancelled || error is CancellationError || error as? AgentError == .takeover
                         onEvent(.result(action.name, status: cancelled ? .interrupted : .failed))
                         throw error
                     }

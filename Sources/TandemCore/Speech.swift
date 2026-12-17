@@ -7,6 +7,7 @@ public enum SpeechError: LocalizedError, Sendable, Equatable {
     case speechPermissionDenied
     case recognizerUnavailable
     case audioInputUnavailable
+    case onDeviceUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -18,6 +19,8 @@ public enum SpeechError: LocalizedError, Sendable, Equatable {
             "Speech recognizer is currently unavailable."
         case .audioInputUnavailable:
             "No usable microphone audio input is available."
+        case .onDeviceUnavailable:
+            "Spoken corrections need on-device speech recognition, which isn't available. Nothing was recorded."
         }
     }
 }
@@ -36,12 +39,22 @@ public protocol SpeechTranscriber: AnyObject {
 public final class AppleSpeechTranscriber: SpeechTranscriber {
     public var onFinish: (@MainActor (String) -> Void)?
     private let endOnSilence: Bool
+    /// Never fall back to Apple's speech servers. Corrections during a run require this.
+    public let requiresOnDevice: Bool
     private var finalTimeout: Task<Void, Never>?
     private let session = SessionBox()
     private var sessionID: UInt64 = 0
 
-    public init(endOnSilence: Bool = false) {
+    public init(endOnSilence: Bool = false, requiresOnDevice: Bool = false) {
         self.endOnSilence = endOnSilence
+        self.requiresOnDevice = requiresOnDevice
+    }
+
+    /// Whether to require on-device recognition. Throws before any audio is captured
+    /// when it is required but unsupported.
+    static func onDevice(supported: Bool, required: Bool) throws -> Bool {
+        guard supported || !required else { throw SpeechError.onDeviceUnavailable }
+        return supported
     }
 
     deinit {
@@ -75,11 +88,10 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             throw SpeechError.recognizerUnavailable
         }
 
+        let onDevice = try Self.onDevice(supported: recognizer.supportsOnDeviceRecognition, required: requiresOnDevice)
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
+        request.requiresOnDeviceRecognition = onDevice
 
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode

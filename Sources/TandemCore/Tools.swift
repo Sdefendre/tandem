@@ -4,7 +4,7 @@ enum AgentError: Error, Equatable, LocalizedError {
     case invalidCall, invalidEndpoint, invalidResponse, http(Int), network, stepLimit
     case remoteVision, invalidVision
     case recordingDenied, windowChanged, captureFailed, frameTimeout
-    case declined, invalidBenchmarkResponse
+    case declined, invalidBenchmarkResponse, takeover
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
@@ -15,6 +15,7 @@ enum AgentError: Error, Equatable, LocalizedError {
         case .captureFailed: "Live window capture failed."
         case .frameTimeout: "No fresh complete window frame arrived."
         case .declined: "Approval declined."
+        case .takeover: AgentEvent.takeoverReason
         case .invalidBenchmarkResponse: "The benchmark expected one nonempty model answer."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
         case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."

@@ -8,6 +8,8 @@ import Observation
 @MainActor @Observable
 public final class Corrections {
     public private(set) var pending: [String] = []
+    /// Handed to the planner, but its request has not succeeded yet.
+    private var sending: [String] = []
 
     public init() {}
 
@@ -17,18 +19,30 @@ public final class Corrections {
         pending.append(String(text.prefix(1_000)))
     }
 
+    /// Pulls back a queued correction before the run reaches it. The text guards
+    /// against the queue having moved on since the user saw it.
+    public func discard(at index: Int, _ text: String) {
+        guard pending.indices.contains(index), pending[index] == text else { return }
+        pending.remove(at: index)
+    }
+
     /// Empties the queue and returns the corrections that were never applied.
     @discardableResult
     public func drain() -> [String] {
-        defer { pending.removeAll() }
-        return pending
+        defer { sending.removeAll(); pending.removeAll() }
+        return sending + pending
     }
 
     /// A planner that cannot revise its plan leaves the remaining corrections queued.
-    func fold(into planner: Planner, onEvent: Trail) {
+    func fold(into planner: Planner) {
         while let text = pending.first, planner.correct(text) {
-            pending.removeFirst()
-            onEvent(.corrected(text))
+            sending.append(pending.removeFirst())
         }
+    }
+
+    /// Called once the planner request carrying the folded corrections succeeded.
+    func applied(onEvent: Trail) {
+        for text in sending { onEvent(.corrected(text)) }
+        sending.removeAll()
     }
 }

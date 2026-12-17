@@ -42,12 +42,12 @@ enum Input {
     }
 
     static func move(to destination: CGPoint) async throws {
-        guard let start = CGEvent(source: nil)?.location else { throw CancellationError() }
+        guard let start = CGEvent(source: nil)?.location else { throw AgentError.takeover }
         var previous = start
         for index in 1...18 {
             try Task.checkCancellation()
             guard let position = CGEvent(source: nil)?.location,
-                  !pointerMoved(from: previous, to: position) else { throw CancellationError() }
+                  !pointerMoved(from: previous, to: position) else { throw AgentError.takeover }
             let t = CGFloat(index) / 18
             let eased = t * t * (3 - 2 * t)
             let point = CGPoint(x: start.x + (destination.x - start.x) * eased,
@@ -58,7 +58,7 @@ enum Input {
             try await Task.sleep(for: .milliseconds(15))
         }
         guard let position = CGEvent(source: nil)?.location,
-              !pointerMoved(from: destination, to: position) else { throw CancellationError() }
+              !pointerMoved(from: destination, to: position) else { throw AgentError.takeover }
     }
 
     static func pointerMoved(from expected: CGPoint, to actual: CGPoint) -> Bool {
