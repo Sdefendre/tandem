@@ -13,17 +13,21 @@ if let failure {
     exit(1)
 }
 let value = reply.stringValue ?? "Completed"
-// Keep at most 8192 bytes. The app redacts secrets in this output, so a cut must not leave part of
-// one behind: end at the last line break, or else at the last space without a trailing digit group.
-var output = Array(value.utf8)
-if output.count > 8192 {
-    output = Array(output.prefix(8192))
-    if let cut = output.lastIndex(of: 0x0A) {
-        output.removeSubrange(cut...)
+// The app redacts the helper's output. Never give it half a token or card group.
+if value.utf8.count > 8192 {
+    let prefix = String(decoding: value.utf8.prefix(8192), as: UTF8.self)
+    let cut: String.Index
+    if let newline = prefix.lastIndex(where: \.isNewline) {
+        cut = newline
     } else {
-        output.removeSubrange((output.lastIndex(of: 0x20) ?? 0)...)
-        while let last = output.last, (0x30...0x39).contains(last) || [0x20, 0x2D].contains(last) { output.removeLast() }
+        let whole = prefix[..<(prefix.lastIndex(where: \.isWhitespace) ?? prefix.startIndex)]
+        // Drop whole groups, including "cc=4111", without shaving digits off a key.
+        let last = whole.split(whereSeparator: \.isWhitespace).last { token in
+            !token.suffix(4).allSatisfy { $0.isNumber || $0 == "-" }
+        }
+        cut = last?.endIndex ?? prefix.startIndex
     }
-    output += Array("\n[output truncated]".utf8)
+    FileHandle.standardOutput.write(Data((prefix[..<cut] + "\n[output truncated]").utf8))
+} else {
+    FileHandle.standardOutput.write(Data(value.utf8))
 }
-FileHandle.standardOutput.write(Data(output))

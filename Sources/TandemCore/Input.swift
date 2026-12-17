@@ -82,7 +82,12 @@ enum Input {
             let configuration = SCStreamConfiguration()
             configuration.width = display.width
             configuration.height = display.height
-            let filter = SCContentFilter(display: display, including: [target], exceptingWindows: [])
+            // Exclude non-normal-layer windows (menus, tooltips, floating panels/popovers) that
+            // kAXWindowsAttribute does not list, so uninspected overlay text is not captured.
+            let nonNormal = screens.windows.filter {
+                $0.owningApplication?.processID == pid && $0.windowLayer != 0
+            }
+            let filter = SCContentFilter(display: display, including: [target], exceptingWindows: nonNormal)
             try Task.checkCancellation()
             guard await front() else { return ActionResult("Focus changed. Screenshot discarded.", failed: true) }
             let cg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)

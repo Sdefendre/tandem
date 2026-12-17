@@ -8,38 +8,59 @@ enum SecretRedactor {
         let label: String
     }
 
-    // A token starts after anything but a letter or digit, or right after the letter of an escape such
-    // as "\n" in serialized JSON. So "KEY_sk-…" and "…\nsk-…" match, but "task-…" or "ask-…" do not.
-    private static let start = #"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf]))"#
+    // Hex bytes of ASCII non-alphanumerics (00–2F, 3A–40, 5B–60, 7B–7F) for URL and JSON escapes.
+    private static let nonAlnumHex = #"(?:[012][0-9A-Fa-f]|3[A-Fa-f]|40|5[B-Fb-f]|60|7[B-Fb-f])"#
+    private static let nonAlnumUnicode = #"(?:00(?:"# + nonAlnumHex + #"|[89A-Fa-f][0-9A-Fa-f])|(?:0[1-9A-Fa-f]|[1-9A-Fa-f][0-9A-Fa-f])[0-9A-Fa-f]{2})"#
+    // A token starts after anything but a letter or digit, after a JSON escape letter ("\n"),
+    // or after a URL percent-escape ("%3D") or JSON unicode escape ("\u0022", "\u000A") for a
+    // non-alphanumeric character. So "KEY_sk-…", "…\nsk-…", "%3Dsk-…" and "\u0022sk-…" match,
+    // while "task-…", "ask-…", "t%61sk-…" and "t\u0061sk-…" do not.
+    private static let start = #"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=%"# + nonAlnumHex
+        + #")|(?<=\\u"# + nonAlnumUnicode + #"))"#
+    private typealias Rule = (label: String, regex: NSRegularExpression)
     private static let key = #"PRIVATE KEY(?: BLOCK)?-----"#
-    private static let pemBegin = try! NSRegularExpression(pattern: "-----BEGIN [A-Z0-9 ]*" + key)
-    private static let pemEnd = try! NSRegularExpression(pattern: "-----END [A-Z0-9 ]*" + key)
-
-    // Listed by priority: when matches overlap they are merged and the earlier label is shown.
-    private static let rules: [(label: String, regex: NSRegularExpression)] = [
-        ("PRIVATE_KEY", "-----BEGIN [A-Z0-9 ]*" + key + #"(?:[\s\S]*?-----END [A-Z0-9 ]*"# + key + #"|[\s\S]*)"#),
-        ("JWT", start + #"eyJ[A-Za-z0-9_-]{5,}={0,2}\.[A-Za-z0-9_-]{2,}={0,2}\.(?:[A-Za-z0-9_-]+={0,2})?"#),
-        ("API_KEY", start + #"(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9]{20,}"#
+    private static let privateKey: Rule = ("PRIVATE_KEY", try! NSRegularExpression(
+        pattern: "-----BEGIN [A-Z0-9 ]*" + key + #"(?:[\s\S]*?-----END [A-Z0-9 ]*"# + key + #"|[\s\S]*)"#))
+    // Consume proj- and ant- atomically. Counting the prefix as key material can make
+    // the first half of a split key look complete.
+    private static let apiKey: Rule = ("API_KEY", try! NSRegularExpression(
+        pattern: start + #"(?:sk-(?:proj-|ant-)?+[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9]{20,}"#
             + #"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[A-Z0-9]{16}"#
             + #"|AIza[0-9A-Za-z_-]{35}|(?:xox[abposre]|xapp)-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}"#
-            + #"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36})"#),
-        ("SSN", #"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])"#),
-        // Digit runs with single separators: space, dash, no-break, thin or narrow no-break space.
-        ("CARD", #"(?<![0-9])[0-9](?:[ \-   ]?[0-9]){12,}+(?![0-9])"#)
-    ].map { ($0.0, try! NSRegularExpression(pattern: $0.1)) }
+            + #"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36})"#))
+    private static let ssn: Rule = ("SSN", try! NSRegularExpression(
+        pattern: #"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])"#))
+    private static let card: Rule = ("CARD", try! NSRegularExpression(
+        pattern: #"(?<![0-9])[0-9](?:[ \-   ]?[0-9]){12,}+(?![0-9])"#))
+
+    // A split JWT can cross fields until the signature. Stop at the end of the signature
+    // field so a button such as "Save" cannot extend the match.
+    private static func jwt(_ gap: String) -> Rule {
+        let base64 = #"[A-Za-z0-9_-]"#
+        let field = "(?:" + gap + base64 + ")"
+        let dot = "(?:" + gap + "=){0,2}" + gap + #"\."#
+        let header = start + "e" + gap + "y" + gap + "J" + field + "{5,}+"
+        let body = dot + field + "{2,}+" + dot + "(?:" + gap + base64 + "+={0,2})?"
+        // Consume a malformed header once. Retrying at every nested eyJ would scan
+        // the same suffix repeatedly. Only matches with the body count below.
+        return ("JWT", try! NSRegularExpression(pattern: header + "(" + body + ")?"))
+    }
+    private static let splitJWT = jwt(#"\n?"#)
+    private static let rules = [privateKey, jwt(""), apiKey, ssn, card]
 
     private static func priority(_ label: String) -> Int { rules.firstIndex { $0.label == label } ?? rules.count }
 
     static func matches(in text: String) -> [Match] {
-        let string = text as NSString
-        var found = [Match]()
-        for rule in rules {
-            for result in rule.regex.matches(in: text, range: NSRange(location: 0, length: string.length)) {
-                let ranges = rule.label == "CARD" ? cards(in: string, run: result.range) : [result.range]
-                found += ranges.map { Match(range: $0, label: rule.label) }
-            }
+        merge(rules.flatMap { matches(in: text, using: $0) })
+    }
+
+    private static func matches(in text: String, using rule: Rule) -> [Match] {
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return rule.regex.matches(in: text, range: range).flatMap { result -> [Match] in
+            if rule.label == "JWT", result.range(at: 1).location == NSNotFound { return [] }
+            let ranges = rule.label == "CARD" ? cards(in: text as NSString, run: result.range) : [result.range]
+            return ranges.map { Match(range: $0, label: rule.label) }
         }
-        return merge(found)
     }
 
     /// Unions overlapping matches, so no part of any overlapping secret stays visible.
@@ -69,23 +90,25 @@ enum SecretRedactor {
 
     /// Redacts every string in a JSON-like message list. Only the URL of an `image_url` part that
     /// holds a JPEG data URL (the screenshot Tandem built and already redacted) is left as is.
-    static func redact(json value: Any) -> Any {
+    /// The exemption never applies inside decoded tool-call arguments.
+    static func redact(json value: Any, allowImageURL: Bool = true) -> Any {
         switch value {
         case let string as String: return redact(string)
-        case let array as [Any]: return array.map { redact(json: $0) }
+        case let array as [Any]: return array.map { redact(json: $0, allowImageURL: allowImageURL) }
         case let object as [String: Any]:
             var result = [String: Any]()
             for (name, item) in object {
-                if name == "image_url", object["type"] as? String == "image_url", let image = item as? [String: Any] {
+                if allowImageURL, name == "image_url", object["type"] as? String == "image_url",
+                   let image = item as? [String: Any] {
                     result[name] = image.reduce(into: [String: Any]()) { part, entry in
                         let screenshot = entry.key == "url"
                             && (entry.value as? String)?.hasPrefix("data:image/jpeg;base64,") == true
-                        part[entry.key] = screenshot ? entry.value : redact(json: entry.value)
+                        part[entry.key] = screenshot ? entry.value : redact(json: entry.value, allowImageURL: false)
                     }
                 } else if name == "arguments", let arguments = item as? String {
                     result[name] = redact(arguments: arguments)
                 } else {
-                    result[name] = redact(json: item)
+                    result[name] = redact(json: item, allowImageURL: allowImageURL)
                 }
             }
             return result
@@ -98,7 +121,8 @@ enum SecretRedactor {
     private static func redact(arguments: String) -> String {
         guard let decoded = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)),
               decoded is [String: Any] || decoded is [Any],
-              let data = try? JSONSerialization.data(withJSONObject: redact(json: decoded), options: .sortedKeys)
+              let data = try? JSONSerialization.data(withJSONObject: redact(json: decoded, allowImageURL: false),
+                                                     options: .sortedKeys)
         else { return redact(arguments) }
         return String(decoding: data, as: UTF8.self)
     }
@@ -152,83 +176,104 @@ enum SecretRedactor {
 
     // MARK: Split text
 
-    /// Secrets in text fragments read from one window in document order, per fragment. Besides each
-    /// fragment alone, it finds secrets split across fragments that share a parent (styled runs, or
-    /// an element's title and value), and every line of a private key split across elements.
+    /// One window in document order. Keep the UTF-16 ranges used by Foundation so a match can
+    /// be mapped back to both the UI tree fields and their on-screen frames.
     static func matches(in fragments: [String], parents: [Int]) -> [[Match]] {
         var found = fragments.map { matches(in: $0) }
-        for siblings in Dictionary(grouping: fragments.indices, by: { parents[$0] }).values where siblings.count > 1 {
-            let ordered = siblings.sorted()
-            for first in ordered.indices {
-                // Joined from each sibling on, so a label before it cannot hide a token start. Cards are
-                // matched with a space at each boundary, so only card-shaped groups count.
-                for (separator, cards) in [("", false), (" ", true)] {
-                    for (index, range) in split(ordered[first...].map { fragments[$0] }, separator, cards: cards) {
-                        found[ordered[first + index]].append(range)
-                    }
-                }
-            }
+        let indices = fragments.indices.filter { !fragments[$0].isEmpty }
+        guard indices.count > 1 else { return found }
+
+        // A private key can span different parents, including a split BEGIN or END line.
+        if fragments.contains(where: { $0.contains("-") }) {
+            scan(indices, rule: privateKey)
         }
-        var open = false
-        for index in fragments.indices {
-            let text = fragments[index]
-            let length = (text as NSString).length
-            var cursor = 0
-            while true {
-                let rest = NSRange(location: cursor, length: length - cursor)
-                if open {
-                    guard let end = pemEnd.firstMatch(in: text, range: rest) else {
-                        if rest.length > 0 { found[index].append(Match(range: rest, label: "PRIVATE_KEY")) }
-                        break
-                    }
-                    found[index].append(Match(range: NSRange(location: cursor, length: NSMaxRange(end.range) - cursor),
-                                              label: "PRIVATE_KEY"))
-                    cursor = NSMaxRange(end.range)
-                    open = false
-                } else {
-                    guard let begin = pemBegin.firstMatch(in: text, range: rest) else { break }
-                    cursor = NSMaxRange(begin.range)
-                    open = true
-                }
+        for siblings in Dictionary(grouping: indices, by: { parents[$0] }).values where siblings.count > 1 {
+            scan(siblings, rule: card)
+            if siblings.contains(where: { fragments[$0].contains(".") }) {
+                scan(siblings, rule: splitJWT)
             }
+            scanShortTokens(siblings)
         }
         return found.map(merge)
-    }
 
-    /// Matches in the joined fragments that span more than one of them, as (fragment, local range).
-    private static func split(_ fragments: [String], _ separator: String, cards: Bool) -> [(Int, Match)] {
-        guard fragments.count > 1 else { return [] }
-        // A split secret is short: look at the first fragment's tail and up to 1024 characters after it.
-        var joined = String(fragments[0].suffix(1024))
-        var spans = [NSRange(location: 0, length: (joined as NSString).length)]
-        var budget = 1024
-        for fragment in fragments.dropFirst() where budget > 0 {
-            let piece = String(fragment.prefix(budget))
-            joined += separator
-            spans.append(NSRange(location: (joined as NSString).length, length: (piece as NSString).length))
-            joined += piece
-            budget -= piece.count
-        }
-        var result = [(Int, Match)]()
-        for match in matches(in: joined) where (match.label == "CARD") == cards {
-            let touched = spans.indices.filter { NSIntersectionRange(spans[$0], match.range).length > 0 }
-            guard touched.count > 1 else { continue }
-            for index in touched {
-                let local = NSIntersectionRange(spans[index], match.range)
-                // The first fragment was cut to its tail; shift back to its own coordinates.
-                let shift = index == 0 ? (fragments[0] as NSString).length - spans[0].length : -spans[index].location
-                result.append((index, Match(range: NSRange(location: local.location + shift, length: local.length),
-                                            label: match.label)))
+        func scan(_ indices: [Int], rule: Rule) {
+            var text = ""
+            var spans = [NSRange]()
+            var offset = 0
+            for index in indices {
+                let fragment = fragments[index]
+                if rule.label == "CARD", let last = text.utf16.last, let first = fragment.utf16.first,
+                   !separators.contains(last), !separators.contains(first) {
+                    text += " "
+                    offset += 1
+                } else if rule.label == "JWT", offset > 0 {
+                    text += "\n"
+                    offset += 1
+                }
+                let length = fragment.utf16.count
+                spans.append(NSRange(location: offset, length: length))
+                offset += length
+                // Reserve LF as the JWT field boundary. Real line breaks still end a token.
+                text += rule.label == "JWT" ? fragment.replacingOccurrences(of: "\n", with: " ", options: .literal) : fragment
+            }
+            var first = 0
+            for match in matches(in: text, using: rule) {
+                while NSMaxRange(spans[first]) <= match.range.location { first += 1 }
+                let span = spans[first]
+                guard NSMaxRange(match.range) > NSMaxRange(span) else { continue }
+                // A card plus the count on the next control can also pass Luhn.
+                if rule.label == "CARD", found[indices[first]].contains(where: {
+                    $0.label == "CARD" && span.location + $0.range.location == match.range.location
+                }) { continue }
+                record(match, indices[first...], spans[first...])
             }
         }
-        return result
+
+        // Every key and SSN is recognizable within 40 characters (npm_ plus 36). Check
+        // whole fields up to that point, stopping at the first complete token so a following
+        // label cannot hide an SSN or become part of a key.
+        func scanShortTokens(_ siblings: [Int]) {
+            for first in siblings.indices.dropLast() {
+                let index = siblings[first]
+                let field = fragments[index]
+                let length = field.utf16.count
+                if found[index].contains(where: { NSMaxRange($0.range) == length }) { continue }
+                var text = String(field.suffix(46)) // Includes context for a preceding Unicode escape.
+                let tail = text.utf16.count
+                var spans = [NSRange(location: 0, length: tail)]
+                var offset = tail
+                for next in siblings[(first + 1)...] {
+                    let piece = fragments[next]
+                    spans.append(NSRange(location: offset, length: piece.utf16.count))
+                    offset += piece.utf16.count
+                    text += piece
+                    var complete = false
+                    for rule in [apiKey, ssn] {
+                        for match in matches(in: text, using: rule) where match.range.location < tail && NSMaxRange(match.range) > tail {
+                            record(match, siblings[first...], spans[...], shift: length - tail)
+                            complete = true
+                        }
+                    }
+                    if complete || offset - tail >= 40 { break }
+                }
+            }
+        }
+
+        func record(_ match: Match, _ indices: ArraySlice<Int>, _ spans: ArraySlice<NSRange>, shift: Int = 0) {
+            for (index, span) in zip(indices, spans) {
+                if span.location >= NSMaxRange(match.range) { break }
+                let part = NSIntersectionRange(match.range, span)
+                let local = part.location - span.location + (span.location == 0 ? shift : 0)
+                found[index].append(Match(range: NSRange(location: local, length: part.length), label: match.label))
+            }
+        }
     }
 
     // MARK: Screenshots
 
     /// On-screen text from Accessibility, in global top-left screen points. `frame` is `.null` when
     /// the element has no known position. `parent` IDs are scoped to `window`.
-    struct TextBox {
+    struct TextBox: Sendable {
         var text: String
         var frame: CGRect
         var parent: Int
@@ -237,14 +282,18 @@ enum SecretRedactor {
 
     /// Frames to cover, or nil when a box holding a secret has no known position.
     static func cover(_ boxes: [TextBox]) -> [CGRect]? {
-        var covered = [Int]()
+        var covered = Array(repeating: false, count: boxes.count)
         for window in Dictionary(grouping: boxes.indices, by: { boxes[$0].window }).values {
-            let ordered = window.sorted()
-            let found = matches(in: ordered.map { boxes[$0].text }, parents: ordered.map { boxes[$0].parent })
-            covered += zip(ordered, found).filter { !$0.1.isEmpty }.map(\.0)
+            let found = matches(in: window.map { boxes[$0].text }, parents: window.map { boxes[$0].parent })
+            for (index, hits) in zip(window, found) where !hits.isEmpty { covered[index] = true }
         }
-        let frames = covered.sorted().map { boxes[$0].frame }
+        let frames = boxes.indices.compactMap { covered[$0] ? boxes[$0].frame : nil }
         return frames.contains(where: \.isNull) ? nil : frames
+    }
+
+    /// Runs `cover` off the caller's actor (e.g. off `@MainActor` during screenshot preparation).
+    nonisolated static func coverAsync(_ boxes: [TextBox]) async -> [CGRect]? {
+        cover(boxes)
     }
 
     /// Maps global points to image pixels for a capture of `display`, e.g. 2× on Retina.

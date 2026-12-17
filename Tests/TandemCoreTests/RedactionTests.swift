@@ -344,3 +344,272 @@ private func runHelper(_ script: String) throws -> String {
     #expect(carded.hasSuffix("word pay\n[output truncated]") || carded.hasSuffix("word\n[output truncated]"), "\(carded.suffix(40))")
     #expect(try runHelper("return \"short\"") == "short")
 }
+
+// MARK: Accessibility fragments and output boundaries
+
+@Test func splitCardsPreserveExistingSeparators() {
+    let groups = grouped(Fake.card, [4, 4, 4, 4]).components(separatedBy: " ")
+    for sep in ["-", " ", "\u{00A0}", "\u{2009}", "\u{202F}"] {
+        let trailing = groups.enumerated().map {
+            box($0.offset < 3 ? $0.element + sep : $0.element, x: CGFloat($0.offset) * 10, parent: 1)
+        }
+        #expect(SecretRedactor.cover(trailing)?.count == 4, "trailing \(sep.debugDescription)")
+        let leading = groups.enumerated().map {
+            box($0.offset > 0 ? sep + $0.element : $0.element, x: CGFloat($0.offset) * 10, parent: 1)
+        }
+        #expect(SecretRedactor.cover(leading)?.count == 4, "leading \(sep.debugDescription)")
+    }
+    // Doubled separators and non-card shapes still fail card-shape checks.
+    let doubled = [box(groups[0] + "-", parent: 1), box("-" + groups[1] + "-", x: 10, parent: 1),
+                   box(groups[2] + "-", x: 20, parent: 1), box(groups[3], x: 30, parent: 1)]
+    #expect(SecretRedactor.cover(doubled) == [])
+    let days = (1...31).map { box("\($0)-", x: CGFloat($0) * 10, parent: 1) }
+    #expect(SecretRedactor.cover(days) == [])
+}
+
+private struct ScreenNode {
+    var info: UIAttributes
+    var frame: CGRect?
+    var readable = true
+    var children = [ScreenNode]()
+    var complete = true
+
+    func scan(budget: Int = 1000, depth: Int = 20) -> AXReader.ScreenText {
+        AXReader.collectTextBoxes(root: self, window: 7, budgetLimit: budget, depthLimit: depth,
+                                  attributes: { ($0.info, $0.readable) }, frame: \.frame,
+                                  children: { node, _ in (node.children, node.complete) })
+    }
+}
+
+@Test func screenshotTextBoxesSplitTitleAndValue() {
+    let target = CGRect(x: 10, y: 20, width: 200, height: 24)
+    let field = UIAttributes(role: "AXTextField", title: String(Fake.xai.prefix(10)), value: String(Fake.xai.dropFirst(10)))
+    let root = ScreenNode(info: UIAttributes(role: "AXWindow", title: "Settings"), frame: nil, children: [
+        ScreenNode(info: field, frame: target),
+        ScreenNode(info: UIAttributes(role: "AXStaticText", value: "Plain"), frame: nil)
+    ])
+    let screen = root.scan()
+    #expect(!screen.refused && screen.fallbackFrames.isEmpty)
+    #expect(screen.boxes.filter { $0.frame == target && $0.window == 7 }.map(\.text) == [field.title, field.value])
+    #expect(SecretRedactor.cover(screen.boxes) == [target, target])
+}
+
+@Test func longSplitJWTsAreCovered() {
+    // The second dot lies well past 1,024 characters.
+    let header = "eyJ" + String(repeating: "a", count: 400)
+    let payloadChunk = String(repeating: "b", count: 500)
+    let boxes = [
+        box(header, x: 0, parent: 1),
+        box("." + payloadChunk, x: 10, parent: 1),
+        box(payloadChunk, x: 20, parent: 1),
+        box(payloadChunk, x: 30, parent: 1),
+        box("." + String(repeating: "c", count: 200), x: 40, parent: 1),
+        box("Save", x: 50, parent: 1)
+    ]
+    #expect(SecretRedactor.cover(boxes) == boxes.prefix(5).map(\.frame))
+
+    // First fragment itself longer than 1,024 chars before the dots.
+    let bigFirst = [
+        box("eyJ" + String(repeating: "d", count: 1500), x: 0, parent: 1),
+        box(".eyJzdWIiOiJmYWtlIn0.ZmFrZXNpZw", x: 10, parent: 1),
+        box("Cancel", x: 20, parent: 1)
+    ]
+    #expect(SecretRedactor.cover(bigFirst) == [bigFirst[0].frame, bigFirst[1].frame])
+
+    // No 16 KB cutoff either.
+    let hugeChunk = String(repeating: "e", count: 9_000)
+    let huge = [
+        box("eyJ" + hugeChunk, x: 0, parent: 1),
+        box("." + hugeChunk, x: 10, parent: 1),
+        box(".ZmFrZXNpZw", x: 20, parent: 1),
+        box("Save", x: 30, parent: 1)
+    ]
+    #expect(SecretRedactor.cover(huge) == [huge[0].frame, huge[1].frame, huge[2].frame])
+}
+
+@Test func splitMatchesPreserveSurroundingUnicodeAndLabels() {
+    let label = String(repeating: "🗝️", count: 60) + " %3D"
+    let parts = [label + "sk-pr", "oj-" + Fake.fill + " ✓", "Save", "ey", "Jabcde.", "ab.", "c2ln", "Cancel"]
+    let matches = SecretRedactor.matches(in: parts, parents: Array(repeating: 1, count: parts.count))
+    let output = zip(parts, matches).map { SecretRedactor.mask($0, $1) }
+    #expect(output == [label + "[REDACTED_API_KEY]", "[REDACTED_API_KEY] ✓", "Save",
+                       "[REDACTED_JWT]", "[REDACTED_JWT]", "[REDACTED_JWT]", "[REDACTED_JWT]", "Cancel"])
+}
+
+@Test func failedAXReadsAreTreatedAsIncomplete() {
+    #expect(AXReader.isComplete(.success))
+    #expect(AXReader.isComplete(.attributeUnsupported))
+    #expect(AXReader.isComplete(.noValue))
+    #expect(!AXReader.isComplete(.cannotComplete))
+    #expect(!AXReader.isComplete(.invalidUIElement))
+    #expect(!AXReader.isComplete(.apiDisabled))
+
+    let badFrame = CGRect(x: 10, y: 10, width: 100, height: 20)
+    var unreadable = ScreenNode(info: UIAttributes(role: "AXStaticText"), frame: badFrame, readable: false)
+    let screen = unreadable.scan()
+    #expect(!screen.refused && screen.fallbackFrames == [badFrame])
+    unreadable.frame = nil
+    #expect(unreadable.scan().refused)
+}
+
+@Test func siblingScanningIsLinearAndFast() async {
+    let nonASCII = (0..<999).map { box("あ\($0 % 10)", x: CGFloat($0), parent: 1) }
+    let ascii = (0..<999).map { box(["Save", "Cancel", "s", "1", "eyJabc"][$0 % 5], x: CGFloat($0), parent: 1) }
+    // All these apparent starts share a single malformed JWT header.
+    let prefix = String(repeating: "eyJabc", count: 20)
+    let malformed = Array(repeating: box(prefix, parent: 1), count: 997)
+        + [box(".a ", parent: 1), box("done.", parent: 1)]
+    for fields in [nonASCII, ascii, malformed] {
+        let start = ContinuousClock.now
+        let covered = await SecretRedactor.coverAsync(fields)
+        let elapsed = start.duration(to: .now)
+        #expect(covered == [])
+        #expect(elapsed < .milliseconds(500))
+    }
+}
+
+@Test func splitPEMAndPGPBeginHeaderMasksBodyLines() {
+    // PEM BEGIN split across siblings under parent 1, body and END under distinct parents.
+    let pemBoxes = [
+        box("Notes", x: 0, parent: 0),
+        box("-----BEGIN RSA ", x: 10, parent: 1),
+        box("PRIVATE KEY-----", x: 20, parent: 1),
+        box("FAKEFAKEFAKEBODY", x: 30, parent: 2),
+        box("NOTAREALKEYLINE2", x: 40, parent: 3),
+        box("-----END RSA PRIVATE KEY-----", x: 50, parent: 4),
+        box("After", x: 60, parent: 5)
+    ]
+    #expect(SecretRedactor.cover(pemBoxes) == pemBoxes[1...5].map(\.frame))
+
+    // PGP BEGIN split across siblings, with body and END afterwards.
+    let pgpBoxes = [
+        box("-----BEGIN PGP ", x: 0, parent: 1),
+        box("PRIVATE KEY BLOCK-----", x: 10, parent: 1),
+        box("FAKEPGPBODY", x: 20, parent: 2),
+        box("-----END PGP PRIVATE KEY BLOCK-----", x: 30, parent: 3),
+        box("Trailing", x: 40, parent: 4)
+    ]
+    #expect(SecretRedactor.cover(pgpBoxes) == pgpBoxes[0...3].map(\.frame))
+
+    // Split BEGIN without an END covers all following elements in the window.
+    let unclosed = [
+        box("-----BEGIN EC ", x: 0, parent: 1),
+        box("PRIVATE KEY-----", x: 10, parent: 1),
+        box("TRUNCATEDBODY", x: 20, parent: 2)
+    ]
+    #expect(SecretRedactor.cover(unclosed) == unclosed.map(\.frame))
+
+    // Split BEGIN whose sibling already includes END does not mask later unrelated elements.
+    let closedInline = [
+        box("-----BEGIN RSA ", x: 0, parent: 1),
+        box("PRIVATE KEY-----\nBODY\n-----END RSA PRIVATE KEY-----", x: 10, parent: 1),
+        box("Safe after", x: 20, parent: 2)
+    ]
+    #expect(SecretRedactor.cover(closedInline) == [closedInline[0].frame, closedInline[1].frame])
+}
+
+@Test func splitBoundariesPreserveEndAndAvoidSwallowingSiblings() {
+    // Split SSN followed by "2 items" must still be covered without covering "2 items".
+    let ssn = [box("123-", x: 0, parent: 1), box("45-6789", x: 10, parent: 1), box("2 items", x: 20, parent: 1)]
+    #expect(SecretRedactor.cover(ssn) == [ssn[0].frame, ssn[1].frame])
+
+    // Complete key followed by unrelated siblings must not mask "Save" or "Cancel".
+    let complete = [box(Fake.openAI, x: 0, parent: 1), box("Save", x: 10, parent: 1), box("Cancel", x: 20, parent: 1)]
+    #expect(SecretRedactor.cover(complete) == [complete[0].frame])
+
+    // Split key followed by unrelated siblings masks only the key fragments.
+    let half = Fake.openAI.count / 2
+    let splitKey = [
+        box(String(Fake.openAI.prefix(half)), x: 0, parent: 1),
+        box(String(Fake.openAI.dropFirst(half)), x: 10, parent: 1),
+        box("Save", x: 20, parent: 1),
+        box("Cancel", x: 30, parent: 1)
+    ]
+    #expect(SecretRedactor.cover(splitKey) == [splitKey[0].frame, splitKey[1].frame])
+
+    // Complete card followed by digits does not swallow the unrelated sibling.
+    let completeCard = [box(grouped(Fake.card, [4, 4, 4, 4]), x: 0, parent: 1), box("3 items", x: 10, parent: 1)]
+    #expect(SecretRedactor.cover(completeCard) == [completeCard[0].frame])
+}
+
+@Test func tokensAfterURLAndJSONUnicodeEscapesAreFound() {
+    for prefix in ["key%3D", "key%3d", "a%20", "a%22", "a%0A", #"a\u0022"#, #"a\u000A"#, #"a\u000a"#, #"a\u003D"#, #"a\u00A0"#] {
+        for secret in [Fake.openAI, Fake.jwt, Fake.github, Fake.aws] {
+            let redacted = SecretRedactor.redact(prefix + secret + " end")
+            #expect(!redacted.contains(secret), "\(prefix) \(secret.prefix(4))")
+            #expect(redacted.hasPrefix(prefix), "\(prefix) preserved")
+        }
+    }
+    // Escaped ASCII letters still do not create a false token boundary inside words.
+    let escapedWords = "t%61sk-" + Fake.fill + #" t\u0061sk-"# + Fake.fill
+    #expect(SecretRedactor.redact(escapedWords) == escapedWords)
+}
+
+@Test func largeTreesBlackOutIncompleteSubtreesInsteadOfRefusing() {
+    let toolbar = ScreenNode(info: UIAttributes(role: "AXToolbar", title: "Tools"),
+                             frame: CGRect(x: 0, y: 0, width: 400, height: 30))
+    let webFrame = CGRect(x: 0, y: 30, width: 400, height: 500)
+    let rows = (0..<20).map { ScreenNode(info: UIAttributes(role: "AXStaticText", value: "row \($0)"), frame: nil) }
+    let web = ScreenNode(info: UIAttributes(role: "AXWebArea"), frame: webFrame, children: rows)
+    var root = ScreenNode(info: UIAttributes(role: "AXWindow"), frame: nil, children: [toolbar, web])
+    let wide = root.scan(budget: 5)
+    #expect(!wide.refused && wide.fallbackFrames == [webFrame])
+
+    // Even a web area that could consume the exact remaining budget must leave a
+    // visit for its next sibling.
+    root.children = [web, toolbar]
+    root.children[0].children = Array(rows.prefix(3))
+    let crowded = root.scan(budget: 5)
+    #expect(crowded.fallbackFrames == [webFrame])
+    #expect(crowded.boxes.map(\.text) == ["Tools"])
+
+    let deep = root.scan(depth: 1)
+    #expect(!deep.refused && deep.fallbackFrames == [webFrame])
+    root.children[0].complete = false
+    let unread = root.scan()
+    #expect(!unread.refused && unread.fallbackFrames == [webFrame])
+    root.children[0].frame = nil
+    #expect(root.scan().refused)
+    #expect(root.scan(budget: 5).refused)
+}
+
+@Test func imageURLExemptionDoesNotApplyInsideToolArguments() throws {
+    let payload: [String: Any] = [
+        "type": "image_url",
+        "image_url": ["url": "data:image/jpeg;base64," + Fake.openAI]
+    ]
+    let encoded = String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
+    let messages: [[String: Any]] = [["role": "assistant", "tool_calls": [[
+        "type": "function", "id": "1",
+        "function": ["name": "create_note", "arguments": encoded]
+    ]]]]
+    let redacted = try #require(SecretRedactor.redact(json: messages) as? [[String: Any]])
+    let calls = try #require(redacted[0]["tool_calls"] as? [[String: Any]])
+    let args = try #require((calls[0]["function"] as? [String: Any])?["arguments"] as? String)
+    #expect(!args.contains(Fake.openAI) && args.contains("[REDACTED_API_KEY]"))
+}
+
+@Test func scriptHelperHandlesTrailingKeysCRAndUnicodeSpaces() throws {
+    // Trailing complete 20-char AWS key ending in a digit must not lose its last digit on truncation.
+    let awsEndingDigit = "AKIA" + "FAKEFAKEFAKEFAK9"
+    let pad = #"set s to """# + "\nrepeat 816 times\nset s to s & \"word word \"\nend repeat\n"
+    let keyed = try runHelper(pad + "return s & \"\(awsEndingDigit) 12345678901234567890\"")
+    #expect(keyed.hasSuffix("\n[output truncated]"))
+    #expect(keyed.contains(awsEndingDigit), "AWS key should stay intact for app redaction")
+    #expect(!SecretRedactor.redact(keyed).contains("AKIA"))
+
+    // CR (0x0D) line breaks are respected as line boundaries.
+    let crLines = #"set s to """# + "\nrepeat 409 times\nset s to s & \"0123456789012345678\" & return\nend repeat\n"
+    let crOut = try runHelper(crLines + "return s & \"\(Fake.xai)\"")
+    #expect(crOut.hasSuffix("\n[output truncated]") && !crOut.contains("xai-"))
+
+    // Unicode card separators (NBSP, thin space, narrow NBSP) drop partial card groups cleanly.
+    let words = #"set s to """# + "\nrepeat 818 times\nset s to s & \"word word \"\nend repeat\n"
+    for space in ["\u{00A0}", "\u{2009}", "\u{202F}"] {
+        let card = grouped(Fake.card, [4, 4, 4, 4], space)
+        let output = try runHelper(words + "return s & \"pay \(card)\"")
+        #expect(output.hasSuffix("word pay\n[output truncated]"))
+    }
+    let assigned = try runHelper(words + "return s & \"cc=\(grouped(Fake.card, [4, 4, 4, 4]))\"")
+    #expect(!assigned.contains("4111"))
+}

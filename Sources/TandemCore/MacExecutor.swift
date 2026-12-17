@@ -48,27 +48,39 @@ final class MacExecutor: Executor {
                   inspected != ProcessInfo.processInfo.processIdentifier else {
                 return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
             }
-            // Black out secrets that the app's Accessibility text places on screen. The capture holds only
-            // this app's windows. Fail closed whenever some of that text could have no known position.
+            // Black out secrets that the app's Accessibility text places on screen, plus any subtree
+            // that could not be fully read. The capture holds only this app's normal-layer windows.
+            // Fail closed whenever a secret or unreadable subtree has no known position.
             guard AXIsProcessTrusted() else { return failure("Accessibility is required to redact screenshots.") }
             let app = AXUIElementCreateApplication(inspected)
             AXUIElementSetMessagingTimeout(app, 0.4)
-            guard let windows = AXReader.read(app, kAXWindowsAttribute) as? [AXUIElement], !windows.isEmpty else {
+            let focusedRead = AXReader.readStatus(app, kAXFocusedWindowAttribute)
+            guard var windows = AXReader.read(app, kAXWindowsAttribute) as? [AXUIElement],
+                  !windows.isEmpty, focusedRead.ok else {
                 return failure("Could not read the app's windows to check the screenshot for secrets.")
             }
+            if let raw = focusedRead.value, CFGetTypeID(raw) == AXUIElementGetTypeID() {
+                let focused = raw as! AXUIElement
+                if !windows.contains(where: { CFEqual($0, focused) }) { windows.append(focused) }
+            }
+            let mainDisplay = CGDisplayBounds(CGMainDisplayID())
             var boxes = [SecretRedactor.TextBox]()
+            var fallbackFrames = [CGRect]()
             for (index, window) in windows.enumerated() {
+                if let rect = AXReader.frame(window), !rect.intersects(mainDisplay) { continue }
                 let read = await AXReader.textBoxes(WindowReference(element: window), index: index)
                 try Task.checkCancellation()
-                guard read.complete else {
-                    return failure("Too much window content to check for secrets. Screenshot refused; use get_ui_tree.")
+                guard !read.refused else {
+                    return failure("Could not read all window content with known bounds. Screenshot refused; use get_ui_tree.")
                 }
                 boxes += read.boxes
+                fallbackFrames += read.fallbackFrames
             }
-            guard let frames = SecretRedactor.cover(boxes) else {
+            guard let secretFrames = await SecretRedactor.coverAsync(boxes) else {
                 return failure("A secret on screen has no known position. Screenshot refused.")
             }
-            return try await Input.capture(app: inspected, covering: frames)
+            try Task.checkCancellation()
+            return try await Input.capture(app: inspected, covering: secretFrames + fallbackFrames)
         case .done: throw AgentError.invalidCall
         default: break
         }
