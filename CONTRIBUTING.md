@@ -9,7 +9,7 @@ Start with the [local build and Qwen setup](README.md#run-locally). It includes 
 | Area | Useful files | What helps |
 | --- | --- | --- |
 | UI | `Sources/TandemApp/Panel.swift`, `Callout.swift`, `HotKey.swift` | Improve keyboard access, readability and behavior across displays. |
-| Voice input | `Sources/TandemCore/Speech.swift`, `SpeechEndpoint.swift`, `Sources/TandemApp/AppModel.swift` | Test silence, final transcripts, corrections and cancellation. |
+| Voice input | `Sources/TandemCore/Speech.swift`, `SpeechEndpoint.swift`, `Corrections.swift`, `Sources/TandemApp/AppModel.swift` | Test silence, final transcripts, corrections during a run and cancellation. |
 | Model integrations | `Sources/TandemCore/ChatPlanner.swift` | Add a sanitized response fixture and verify the planner safely rejects malformed or parallel actions. |
 | Tool drivers | `Sources/TandemCore/Tools.swift`, `Contracts.swift`, `MacExecutor.swift` | Keep decoding, execution, approval and the visible trail in sync. |
 | Tests | `Tests/TandemCoreTests/`, `Tests/TandemAppTests/` | Cover cancellation, stale UI targets, permission failures or tree pruning without accessing personal data. |
@@ -33,6 +33,8 @@ scripts/bundle-app.sh debug
 If you already have an authorized ad-hoc build, run `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh debug` for the bundling step and open `dist/preview/Tandem.app`. This preserves the installed copy. See [permissions](README.md#permissions) for signing and reauthorization.
 
 For a visual or automation change, launch the bundle and use an unlocked desktop with disposable content. Grant only the required permissions yourself in System Settings. Never automate a consent prompt. Check that rejecting a sensitive action leaves the target untouched and that Stop interrupts the run.
+
+Panel and run tests in `Tests/TandemAppTests/CorrectionFlowTests.swift` use a loopback provider that offers only `wait`. To redraw the panel evidence, set `TANDEM_RENDER_EVIDENCE` to an output folder and run `swift test --filter renderPanelWithCorrections`. A panel appears briefly on screen.
 
 For voice or vision changes, use the [desktop checks](docs/research/desktop-check-2026-12-16.md). Report separately whether you used synthesized audio, injected transcripts, a physical microphone or a live window.
 

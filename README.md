@@ -53,7 +53,7 @@ curl -fsS http://127.0.0.1:18642/health
 .build/debug/tandem --base-url http://127.0.0.1:18642/v1 --model Qwen3-1.7B-Q4_K_M --max-steps 5 --timeout 75 --tools list_apps --instructions 'Never call done in parallel. On your first turn call list_apps alone. After receiving a result, reply in plain English.' 'Check whether TextEdit and Safari are running. Report only those two statuses.'
 ```
 
-Press **Control–Option–Space** to show or hide the panel. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
+Press **Control–Option–Space** to show or hide the panel. During a run, the same shortcut starts a spoken correction instead. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
 
 ### Using the panel
 
@@ -62,6 +62,8 @@ Open Tandem again to show the panel. Choose **Guide** to inspect the front windo
 Click the keyboard or press Command–D while listening to edit before running. Stop, Escape and minimizing cancel automatic submission. Saying “cancel” or “never mind” as the whole utterance discards that utterance. Turn off **Run After Speaking** in the menu bar to dictate drafts. The arrow sends the words currently displayed.
 
 During a run, choose **Revise** to cancel and return the original request to the field. Check for changes already made before submitting the revision. The X minimizes the panel. Stop or two presses of Escape cancel a running task. Typing, clicking or scrolling in another app during execution also stops the run. Moving the pointer away from its planned position interrupts pointer motion.
+
+To redirect a run without cancelling it, click the microphone beside **Revise** or press the panel shortcut and speak a correction, such as “use the March report instead.” The correction ends on a pause even when **Run After Speaking** is off, and the arrow sends it right away. The panel shows it as **Correction queued**. Before the next model request, Tandem adds it to the running task as a user correction and the trail shows **Correction applied** at that step. Several corrections apply in the order spoken. Approval prompts still apply to any action that follows. The crossed-out microphone or one Escape press discards a correction still being spoken. Saying only “cancel” or “never mind” discards it too. Stop, two Escape presses, taking control and **Revise** cancel the run and discard queued corrections. If the run finishes before the next step, an unapplied correction returns to the field as a follow-up draft. It never starts a run until you submit it.
 
 A follow-up includes recent completed requests and answers for the current endpoint, model and tool profile, up to eight turns and 2,500 characters. **New task** clears the in-memory history across providers. The panel menu shows the current model and host. [Live local window vision](docs/live-vision.md) requires a vision-capable local model and explicit approval for each selected frame.
 
@@ -75,7 +77,7 @@ Simple launch requests such as “Open Calendar” use a local list of known app
 | The transcript stays in the field | Check **Run After Speaking** in the menu bar. If Apple Speech takes more than three seconds to finalize after the silence detector ends audio, Tandem keeps the draft for review. Read it before pressing the arrow. |
 | The next request includes an earlier draft | Dictation appends to the text already in the field. Clear it before starting an unrelated request. |
 | Tandem explains how to open an app | Choose **Act** and turn off **Live local window vision**. Both Guide and live vision restrict runs to read-only tools. |
-| A follow-up goes unheard | Start the microphone again for each request. |
+| A follow-up goes unheard | Start the microphone again for each request or correction. |
 
 ### Local end-to-end checks
 
@@ -162,7 +164,7 @@ The development Mac was locked during the initial checks. TextEdit and Safari la
 
 ## Roadmap
 
-Continuous voice sessions, wake words, full-desktop video streaming, webcam input, gesture triggers and Windows support remain outside the current build. The microphone handles one request at a time, and live vision is read-only.
+Continuous voice sessions, wake words, full-desktop video streaming, webcam input, gesture triggers and Windows support remain outside the current build. The microphone handles one request or correction at a time, and live vision is read-only.
 
 ## Contributors welcome
 

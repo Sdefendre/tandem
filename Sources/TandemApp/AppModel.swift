@@ -6,7 +6,7 @@ import TandemCore
 typealias AgentSettings = TandemCore.Settings
 
 struct TrailEntry: Identifiable {
-    enum Kind { case goal, call, approval, success, failure, finished, stopped, info }
+    enum Kind { case goal, call, approval, success, failure, finished, stopped, info, correction }
     let id = UUID()
     let kind: Kind
     let title: String
@@ -50,6 +50,11 @@ final class AppModel {
     private(set) var isStopping = false
     private(set) var pending: PendingApproval?
     private(set) var isListening = false
+    /// Dictation started during a run. Its final transcript joins the running task instead of starting one.
+    private(set) var isCorrecting = false
+    private(set) var correctionDraft = ""
+    /// Spoken corrections the running task has not reached yet. Stop discards them.
+    let corrections = Corrections()
     private(set) var isRecordingHotKey = false
     private(set) var targetName: String?
     private(set) var focusRequest = 0
@@ -95,7 +100,7 @@ final class AppModel {
 
     func launch() {
         NSApp.setActivationPolicy(.accessory)
-        HotKey.onPress = { [weak self] in self?.togglePanel() }
+        HotKey.onPress = { [weak self] in self?.hotKeyPressed() }
         if !HotKey.register(hotKey) {
             hotKeyError = "\(hotKey.label) is taken by another app. Record a different shortcut."
         }
@@ -105,6 +110,13 @@ final class AppModel {
     }
 
     // MARK: Panel
+
+    /// During a run the shortcut starts or cancels a spoken correction. Otherwise it shows or hides the panel.
+    func hotKeyPressed() {
+        guard isRunning else { return togglePanel() }
+        showPanel()
+        toggleListening()
+    }
 
     func togglePanel() {
         if panelStorage?.isVisible == true { hidePanel() } else { showPanel() }
@@ -188,6 +200,7 @@ final class AppModel {
         captureTarget()
         activeRequest = text
         activeScope = ConversationScope(settings: settings)
+        corrections.drain()
         goal = ""
         trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
         lastEscape = 0
@@ -206,6 +219,7 @@ final class AppModel {
                 _ = await Agent.run(
                     goal: text, settings: settings, apiKey: apiKey,
                     context: activeScope.flatMap { conversations[$0] } ?? [],
+                    corrections: corrections,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason in await self.requestApproval(action, reason) })
@@ -218,6 +232,8 @@ final class AppModel {
         guard isRunning, !isStopping else { return }
         Callout.shared.hide()
         isStopping = true
+        stopListening()
+        corrections.drain()
         append(.info, "Stop requested")
         resolveApproval(false)
         runTask?.cancel()
@@ -235,6 +251,11 @@ final class AppModel {
     /// The arrow explicitly accepts the current partial without waiting for a pause.
     func submitDictation() {
         guard isListening else { return }
+        if isCorrecting {
+            let text = correctionDraft
+            stopListening()
+            return acceptCorrection(text)
+        }
         stopListening()
         submit()
     }
@@ -269,9 +290,23 @@ final class AppModel {
             // Stopping to edit is an explicit request to reclaim the panel, so restore
             // keyboard focus only after the cancelled task has completely ended.
             showPanel()
-        } else if panelStorage?.isVisible == true, !isListening {
-            focusRequest += 1
+        } else {
+            offerAsFollowUp(corrections.drain())
+            if panelStorage?.isVisible == true, !isListening { focusRequest += 1 }
         }
+    }
+
+    /// A correction joins the running task at its next step. Once the task has ended,
+    /// it becomes an editable follow-up draft and never starts a run by itself.
+    private func acceptCorrection(_ text: String) {
+        if isRunning { corrections.add(text) } else { offerAsFollowUp([text]) }
+    }
+
+    private func offerAsFollowUp(_ texts: [String]) {
+        let text = texts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        goal = goal.isEmpty ? text : goal + " " + text
+        notice = "The task ended before your correction was applied. Review it, then submit it as a follow-up."
     }
 
     /// Starts a clean conversation. A running task remains the only authority that
@@ -311,6 +346,7 @@ final class AppModel {
                 conversations[activeScope] = ConversationContext.bounded(conversations[activeScope] ?? [])
             }
         case .stopped(let reason): append(.stopped, "Stopped", reason)
+        case .corrected(let text): append(.correction, "Correction applied", text)
         }
     }
 
@@ -389,8 +425,9 @@ final class AppModel {
         return true
     }
 
-    private func escapePressed(at time: TimeInterval) {
-        if isListening { stopListening(); return }
+    func escapePressed(at time: TimeInterval) {
+        // A spoken correction is cancelled by the first press, which still counts toward stopping the run.
+        if isListening { stopListening() }
         guard isRunning else { return }
         if time - lastEscape <= 1 {
             lastEscape = 0
@@ -403,33 +440,37 @@ final class AppModel {
     // MARK: Dictation
 
     func toggleListening() {
-        guard !isRunning else { return }
+        guard !isStopping else { return }
         if isListening { return stopListening() }
         guard Permission.microphone.status == .granted, Permission.speech.status == .granted else {
             notice = "Dictation needs Microphone and Speech Recognition access."
             showPermissions()
             return
         }
-        beginListening(with: AppleSpeechTranscriber(endOnSilence: runAfterSpeaking))
+        // A correction always ends on a pause. The run is already authorized, and its approvals still apply.
+        beginListening(with: AppleSpeechTranscriber(endOnSilence: runAfterSpeaking || isRunning))
     }
 
     func beginListening(with source: any SpeechTranscriber) {
-        guard !isRunning, !isListening else { return }
-        let prefix = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isListening, !isStopping else { return }
+        let correcting = isRunning
+        let prefix = correcting ? "" : goal.trimmingCharacters(in: .whitespacesAndNewlines)
         let automatic = runAfterSpeaking
         transcriber = source
         isListening = true
-        notice = nil
+        isCorrecting = correcting
+        if !correcting { notice = nil }
         source.onFinish = { [weak self, weak source] final in
             guard let self, let source, self.transcriber === source else { return }
             self.stopListening()
             let spoken = final.trimmingCharacters(in: .whitespacesAndNewlines)
             guard spoken.contains(where: { $0.isLetter || $0.isNumber }) else { return }
             let command = spoken.lowercased().trimmingCharacters(in: .punctuationCharacters)
-            if automatic && ["cancel", "stop", "never mind", "nevermind"].contains(command) {
-                self.goal = prefix
+            if (automatic || correcting) && ["cancel", "stop", "never mind", "nevermind"].contains(command) {
+                if !correcting { self.goal = prefix }
                 return
             }
+            if correcting { return self.acceptCorrection(spoken) }
             self.goal = prefix.isEmpty ? spoken : prefix + " " + spoken
             if automatic { self.submit() }
         }
@@ -439,6 +480,7 @@ final class AppModel {
                 try await source.start(
                     onText: { [weak self, weak source] text in
                         guard let self, let source, self.transcriber === source else { return }
+                        if correcting { self.correctionDraft = text; return }
                         self.goal = prefix.isEmpty ? text : prefix + " " + text
                     },
                     onError: { [weak self, weak source] message in
@@ -459,6 +501,8 @@ final class AppModel {
         let source = transcriber
         transcriber = nil
         isListening = false
+        isCorrecting = false
+        correctionDraft = ""
         source?.onFinish = nil
         source?.stop()
     }
