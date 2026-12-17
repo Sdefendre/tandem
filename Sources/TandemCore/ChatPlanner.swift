@@ -41,21 +41,27 @@ final class ChatPlanner: Planner {
     }
 
     func next() async throws -> Action {
-        let tools = Tool.all.filter { settings.permits($0.name) }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": settings.model, "messages": messages, "tool_choice": callID.isEmpty ? "required" : "auto",
-            "parallel_tool_calls": false, "tools": tools.map(\.schema)
-        ], options: .sortedKeys)
+        request.httpBody = try body()
         let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
         guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
         guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil else { throw AgentError.invalidResponse }
         return try consume(data)
+    }
+
+    // The single place request bodies are built: every string in every message is redacted here.
+    func body() throws -> Data {
+        let tools = Tool.all.filter { settings.permits($0.name) }
+        return try JSONSerialization.data(withJSONObject: [
+            "model": settings.model, "messages": SecretRedactor.redact(json: messages),
+            "tool_choice": callID.isEmpty ? "required" : "auto",
+            "parallel_tool_calls": false, "tools": tools.map(\.schema)
+        ], options: .sortedKeys)
     }
 
     func consume(_ data: Data) throws -> Action {
@@ -85,8 +91,9 @@ final class ChatPlanner: Planner {
     }
 
     func observe(_ result: ActionResult) {
+        // Redact before truncating so a cut cannot leave part of a secret unrecognized.
         messages.append(["role": "tool", "tool_call_id": callID,
-                         "content": (result.failed ? "Failed: " : "") + String(result.text.prefix(16000))])
+                         "content": (result.failed ? "Failed: " : "") + String(SecretRedactor.redact(result.text).prefix(16000))])
         if settings.vision, let data = result.image {
             let image: [String: Any] = ["type": "image_url", "image_url": [
                 "url": "data:image/jpeg;base64," + data.base64EncodedString()

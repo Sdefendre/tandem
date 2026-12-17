@@ -64,7 +64,8 @@ enum Input {
         return true
     }
 
-    static func capture() async throws -> ActionResult {
+    /// Captures the main display and blacks out `covering`, given in global screen points.
+    static func capture(covering frames: [CGRect]) async throws -> ActionResult {
         guard CGPreflightScreenCaptureAccess() else {
             return ActionResult("Screen Recording permission required.", failed: true)
         }
@@ -80,8 +81,10 @@ enum Input {
             let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
             try Task.checkCancellation()
             let cg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-            let bitmap = NSBitmapImageRep(cgImage: cg)
-            if let data = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.75]) {
+            let rects = SecretRedactor.pixels(frames, display: display.frame, width: cg.width, height: cg.height)
+            if let redacted = SecretRedactor.blackout(cg, rects),
+               let data = NSBitmapImageRep(cgImage: redacted)
+                .representation(using: .jpeg, properties: [.compressionFactor: 0.75]) {
                 return ActionResult("Main display in points: \(display.width) x \(display.height)", image: data)
             }
         } catch {

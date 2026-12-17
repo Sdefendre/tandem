@@ -32,7 +32,7 @@ struct UITree<Node> {
                 var line = String(repeating: " ", count: depth) + "[\(id)] " + info.role
                 if info.focused { line += " focused" }
                 for field in [info.title, info.value] where !field.isEmpty {
-                    line += " " + String(field.prefix(240)).debugDescription
+                    line += " " + String(SecretRedactor.redact(field).prefix(240)).debugDescription
                 }
                 lines.append(line)
             }
@@ -73,7 +73,7 @@ enum AXReader {
         return (object as! AXUIElement)
     }
 
-    static func center(_ node: AXUIElement) -> CGPoint? {
+    static func frame(_ node: AXUIElement) -> CGRect? {
         guard let position = read(node, kAXPositionAttribute), let size = read(node, kAXSizeAttribute),
               CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID()
         else { return nil }
@@ -82,7 +82,31 @@ enum AXReader {
         guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
               AXValueGetValue(size as! AXValue, .cgSize, &extent),
               extent.width > 0, extent.height > 0 else { return nil }
-        return CGPoint(x: origin.x + extent.width / 2, y: origin.y + extent.height / 2)
+        return CGRect(origin: origin, size: extent)
+    }
+
+    static func center(_ node: AXUIElement) -> CGPoint? {
+        frame(node).map { CGPoint(x: $0.midX, y: $0.midY) }
+    }
+
+    /// Text with global frames for screenshot redaction, with a wider budget than get_ui_tree.
+    nonisolated static func textBoxes(_ window: WindowReference) async -> [SecretRedactor.TextBox] {
+        var boxes = [SecretRedactor.TextBox]()
+        var budget = 600
+        func visit(_ node: AXUIElement, parent: Int, depth: Int) {
+            guard budget > 0, depth <= 16, !Task.isCancelled else { return }
+            budget -= 1
+            let id = budget
+            let info = attributes(node)
+            guard !info.secure else { return }
+            let text = [info.title, info.value].filter { !$0.isEmpty }.joined(separator: " ")
+            if !text.isEmpty, let frame = frame(node) {
+                boxes.append(SecretRedactor.TextBox(text: text, frame: frame, parent: parent))
+            }
+            for child in children(node) { visit(child, parent: id, depth: depth + 1) }
+        }
+        visit(window.element, parent: -1, depth: 0)
+        return boxes
     }
 
     static func attributes(_ node: AXUIElement) -> UIAttributes {

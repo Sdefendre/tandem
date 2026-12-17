@@ -47,7 +47,16 @@ final class MacExecutor: Executor {
             guard let inspected, inspected == front?.processIdentifier else {
                 return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
             }
-            return try await Input.capture()
+            // Black out secrets that the front app's Accessibility text places on screen.
+            guard AXIsProcessTrusted() else { return failure("Accessibility is required to redact screenshots.") }
+            let app = AXUIElementCreateApplication(inspected)
+            AXUIElementSetMessagingTimeout(app, 0.4)
+            var boxes = [SecretRedactor.TextBox]()
+            for window in AXReader.read(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+                boxes += await AXReader.textBoxes(WindowReference(element: window))
+            }
+            try Task.checkCancellation()
+            return try await Input.capture(covering: SecretRedactor.cover(boxes))
         case .done: throw AgentError.invalidCall
         default: break
         }
