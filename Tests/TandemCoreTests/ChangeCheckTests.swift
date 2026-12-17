@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import TandemCore
@@ -10,164 +11,324 @@ private func button(_ title: String = "OK", focused: Bool = false) -> UIAttribut
     UIAttributes(role: "AXButton", title: title, focused: focused)
 }
 
-private func window(_ nodes: [UIAttributes], title: String = "Form", app: Int32 = 42, id: UInt = 1) -> WindowState {
-    WindowState(app: app, window: id, nodes: [UIAttributes(role: "AXWindow", title: title)] + nodes)
+/// An untitled control, like most fields and static text on macOS.
+private func untitled(_ value: String, role: String = "AXTextField", id: String = "", focused: Bool = false) -> UIAttributes {
+    UIAttributes(role: role, value: value, identifier: id, focused: focused)
 }
 
-/// Scripted front window states, read in order.
-@MainActor private final class Script: WindowSource {
-    var states: [WindowState?]
-    init(_ states: WindowState?...) { self.states = states }
-    func capture() async -> WindowState? { states.isEmpty ? nil : states.removeFirst() }
+private func window(_ nodes: [UIAttributes], title: String = "Form", app: Int32 = 42, id: Int = 1,
+                    incomplete: Bool = false) -> WindowState {
+    WindowState(app: app, window: WindowID(tag: id), nodes: [UIAttributes(role: "AXWindow", title: title)] + nodes,
+                incomplete: incomplete)
 }
 
-/// The executor's sequence: capture before dispatch, then capture again and compare.
-@MainActor private func check(_ before: WindowState?, _ after: WindowState?) async -> ActionResult {
-    let windows = Script(before, after)
-    let first = await windows.capture()
-    return await windows.result(since: first)
+private func check(_ before: WindowState?, _ after: WindowState?) -> ChangeReport { UIDiff.report(before, after) }
+
+/// A fake desktop holding one app with a form window. Dispatched actions change it the way the app would:
+/// typing fills the focused field, and Tab clears Name and moves focus to the next control.
+@MainActor
+private final class FormDesktop: Desktop {
+    struct Read: Equatable { var window: Int, pid: pid_t }
+
+    var pid: pid_t = 42
+    var frontPID: pid_t = 42
+    var frontWindow = 1
+    var windows: [Int: [UIAttributes]] = [1: [field("", focused: true), button()], 2: [button("Replace")]]
+    var countLimit = 160
+    var reads = [Read]()
+    var dispatched = [Action]()
+    /// Runs inside the n-th read (1-based), while the executor is suspended on it.
+    var duringRead = [Int: @MainActor (FormDesktop) -> Void]()
+    /// Replaces the default reaction to a dispatched action.
+    var react: (@MainActor (Action, inout [UIAttributes]) -> Void)?
+
+    var trusted: Bool { true }
+    var front: (pid: pid_t, name: String)? { (frontPID, frontPID == pid ? "Form" : "Other") }
+
+    func window(of pid: pid_t) -> WindowID? { pid == self.pid ? WindowID(tag: frontWindow) : nil }
+
+    func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot? {
+        guard let tag = (1...9).first(where: { WindowID(tag: $0) == window }), pid == self.pid,
+              let nodes = windows[tag] else { return nil }
+        reads.append(Read(window: tag, pid: pid))
+        duringRead[reads.count]?(self)
+        let root: [UIAttributes] = [UIAttributes(role: "AXWindow", title: tag == 1 ? "Form" : "Save As")] + nodes
+        let tree = UITree(root: 0, countLimit: countLimit, attributes: { root[$0] },
+                          children: { $0 == 0 ? Array(1..<root.count) : [] })
+        return WindowSnapshot(tree, app: pid, window: window)
+    }
+
+    func forget() {}
+    func settle() async throws {}
+
+    func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
+                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+        dispatched.append(action)
+        var nodes = windows[frontWindow] ?? []
+        if let react {
+            react(action, &nodes)
+        } else if case .typeText(let text) = action, let focus = nodes.firstIndex(where: \.focused) {
+            nodes[focus].value += text
+        } else if case .keyCombo("tab") = action, let focus = nodes.firstIndex(where: \.focused) {
+            if let name = nodes.firstIndex(where: { $0.title == "Name" }) { nodes[name].value = "" }
+            nodes[focus].focused = false
+            nodes[(focus + 1) % nodes.count].focused = true
+        }
+        windows[frontWindow] = nodes
+        return nil
+    }
 }
 
 @MainActor
 struct ChangeCheckTests {
-    @Test func valueChangeOnTextField() async {
-        let result = await check(window([field(""), button()]), window([field("hello"), button()]))
-        #expect(result.text == "1 change: value of text field 'Name' changed '' -> 'hello'")
-        #expect(result.change?.counts == "1 change (1 value)")
-        #expect(!result.failed)
+    // MARK: Comparison
+
+    @Test func valueChangeOnTextField() {
+        let report = check(window([field(""), button()]), window([field("hello"), button()]))
+        #expect(report.summary == "1 change: value of text field 'Name' changed '' -> 'hello'")
+        #expect(report.counts == "1 change (1 value)")
     }
 
-    @Test func menuAppearing() async {
+    @Test func menuAppearing() {
         let menu = [UIAttributes(role: "AXMenu"), UIAttributes(role: "AXMenuItem", title: "Copy"),
                     UIAttributes(role: "AXMenuItem", title: "Paste")]
-        let result = await check(window([field("")]), window([field("")] + menu))
-        #expect(result.text == "3 changes: added menu; added menu item 'Copy'; added menu item 'Paste'")
-        #expect(result.change?.counts == "3 changes (3 added)")
+        let report = check(window([field("")]), window([field("")] + menu))
+        #expect(report.summary == "3 changes: added menu; added menu item 'Copy'; added menu item 'Paste'")
+        #expect(report.counts == "3 changes (3 added)")
     }
 
-    @Test func focusMoving() async {
-        let result = await check(window([field("", focused: true), button()]),
-                                 window([field(""), button(focused: true)]))
-        #expect(result.text == "1 change: focus moved to button 'OK'")
+    @Test func focusMoving() {
+        let report = check(window([field("", focused: true), button()]), window([field(""), button(focused: true)]))
+        #expect(report.summary == "1 change: focus moved to button 'OK'")
     }
 
-    @Test func identicalSnapshots() async {
+    @Test func identicalSnapshots() {
         let state = window([field("hello", focused: true), button()])
-        let result = await check(state, state)
-        #expect(result.text == "No change detected.")
-        #expect(result.change?.withheld.summary == "No change detected.")
+        #expect(check(state, state).summary == "No change detected.")
+        #expect(check(state, state).withheld.summary == "No change detected.")
     }
 
-    /// Typing "hello" succeeded, then Tab moved focus and the app cleared the field.
-    @Test func tabClearsTypedValue() async {
-        let windows = Script(window([field("", focused: true), button()]),
-                             window([field("hello", focused: true), button()]),
-                             window([field("hello", focused: true), button()]),
-                             window([field(""), button(focused: true)]))
-        let typed = await windows.result(since: await windows.capture())
-        #expect(typed.text == "1 change: value of text field 'Name' changed '' -> 'hello'")
-        let tabbed = await windows.result(since: await windows.capture())
-        #expect(tabbed.text == "2 changes: value of text field 'Name' cleared 'hello' -> ''; focus moved to button 'OK'")
-    }
-
-    @Test func windowOrAppChanged() async {
+    @Test func windowOrAppChanged() {
         let before = window([field("hello")])
-        let otherApp = await check(before, window([field("hello")], app: 7))
-        #expect(otherApp.text == "Frontmost app changed; windows not compared.")
-        let sheet = await check(before, window([button("Replace")], title: "Save As", id: 2))
-        #expect(sheet.text == "Front window changed; not compared.")
-        let closed = await check(before, nil)
-        #expect(closed.text == "Front window closed or unreadable; not compared.")
-        let renamed = await check(before, window([field("hello")], title: "Form — Edited"))
-        #expect(renamed.text == "1 change: window title 'Form' -> 'Form — Edited'")
+        #expect(check(before, window([field("hello")], app: 7)).summary == "Frontmost app changed; windows not compared.")
+        #expect(check(before, window([button("Replace")], title: "Save As", id: 2)).summary
+                == "Front window changed; not compared.")
+        #expect(check(before, nil).summary == "Front window closed or unreadable; not compared.")
+        #expect(check(before, window([field("hello")], title: "Form — Edited")).summary
+                == "1 change: window title 'Form' -> 'Form — Edited'")
     }
 
-    @Test func stateChanges() async {
+    @Test func stateChanges() {
         let row = UIAttributes(role: "AXRow", title: "Inbox")
         var selected = row
         selected.selected = true
         var disabled = button()
         disabled.enabled = false
-        let result = await check(window([button(), row]), window([disabled, selected]))
-        #expect(result.text == "2 changes: button 'OK' disabled; row 'Inbox' selected")
-        #expect(result.change?.counts == "2 changes (1 enabled, 1 selected)")
+        let report = check(window([button(), row]), window([disabled, selected]))
+        #expect(report.summary == "2 changes: button 'OK' disabled; row 'Inbox' selected")
+        #expect(report.counts == "2 changes (1 enabled, 1 selected)")
     }
 
-    @Test func withheldTextHasNoNamesOrValues() async throws {
-        let result = await check(window([field("hello", focused: true), button()], title: "Secret plans"),
-                                 window([field("", focused: false), button(focused: true)], title: "Secret plans"))
-        let withheld = try #require(result.change?.withheld)
-        #expect(withheld.summary == "2 changes (1 value, 1 focus); text withheld pending approval")
-        for text in [withheld.summary, withheld.counts] {
+    @Test func withheldTextHasNoNamesOrValues() {
+        let report = check(window([field("hello", focused: true), button()], title: "Secret plans"),
+                           window([field(""), button(focused: true)], title: "Secret plans"))
+        #expect(report.withheld.summary == "2 changes (1 value, 1 focus); text withheld pending approval")
+        for text in [report.withheld.summary, report.withheld.counts] {
             for leaked in ["Name", "hello", "OK", "Secret", "text field", "button", "'"] {
                 #expect(!text.contains(leaked))
             }
         }
     }
 
-    @Test func bigDiffIsCapped() async throws {
+    @Test func bigDiffIsCapped() {
         let many = (1...60).map { button("Button number \($0) with a fairly long accessible title") }
-        let result = await check(window([]), window(many))
-        #expect(result.text.count <= UIDiff.lengthLimit)
-        #expect(result.text.hasPrefix("60 changes: added button 'Button number 1 with"))
-        #expect(result.change?.counts == "60 changes (60 added)")
-        let longValue = String(repeating: "x", count: 5000)
-        let edited = await check(window([field(longValue)]), window([field(longValue + "!")]))
-        #expect(edited.text.count < 200)
-        #expect(edited.text.contains("'…xxxxxxxxxx' -> '…xxxxxxxxxx!'"))
+        let report = check(window([]), window(many))
+        #expect(report.summary.count <= UIDiff.lengthLimit)
+        #expect(report.summary.hasPrefix("60 changes: added button 'Button number 1 with"))
+        #expect(report.counts == "60 changes (60 added)")
     }
 
-    // MARK: Approval
-
-    @Test func unreviewedStepSendsOnlyCounts() async throws {
-        let loop = Loop(.keyCombo("tab"))
-        _ = await loop.run()
-        #expect(loop.reasons.isEmpty)
-        #expect(loop.observed == ["2 changes (1 value, 1 focus); text withheld pending approval"])
-        #expect(loop.trail == loop.observed)
+    /// Excerpts start at the start of the value, so a redactor still sees a token's prefix.
+    @Test func longValuesKeepTheirStart() {
+        let token = "sk-live-" + String(repeating: "a", count: 60)
+        let report = check(window([field(token)]), window([field(token + "!")]))
+        #expect(report.summary.count < 200)
+        #expect(report.summary.contains("'sk-live-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…' -> 'sk-live-"))
+        #expect(report.summary.hasSuffix("(68 -> 69 characters)"))
+        #expect(!report.summary.contains("'…"))
     }
 
-    @Test func reviewedStepSendsSummary() async throws {
-        let loop = Loop(.typeText("hello"))
+    // MARK: Look-alike controls
+
+    @Test func insertingAnUntitledDuplicate() {
+        let report = check(window([untitled("a", focused: true), untitled("b")]),
+                           window([untitled("x"), untitled("a", focused: true), untitled("b")]))
+        #expect(report.summary == "1 change: added text field 'x'")
+        let blank = check(window([untitled(""), untitled("")]), window([untitled(""), untitled(""), untitled("")]))
+        #expect(blank.summary == "1 change: added text field")
+    }
+
+    @Test func removingAnUntitledDuplicate() {
+        let report = check(window([untitled("x"), untitled("a", focused: true), untitled("b")]),
+                           window([untitled("a", focused: true), untitled("b")]))
+        #expect(report.summary == "1 change: removed text field 'x'")
+    }
+
+    @Test func bannerInsertedAtTop() {
+        let form = [untitled("Welcome", role: "AXStaticText"), untitled("Name:", role: "AXStaticText"),
+                    field("Ada", focused: true), button()]
+        let report = check(window(form), window([untitled("Error: Name is taken", role: "AXStaticText")] + form))
+        #expect(report.summary == "1 change: added static text 'Error: Name is taken'")
+        #expect(report.counts == "1 change (1 added)")
+    }
+
+    /// When look-alike controls all change at once, the report counts them instead of guessing pairs.
+    @Test func ambiguousDuplicatesReportCounts() {
+        let report = check(window([untitled("a", focused: true), untitled("b")]),
+                           window([untitled("c", focused: true), untitled("d")]))
+        #expect(report.summary == "2 changes: 2 × text field changed")
+        #expect(report.counts == "2 changes (2 changed)")
+    }
+
+    @Test func identifierMatchesUntitledControls() {
+        let report = check(window([untitled("Ada", id: "first"), untitled("Byron", id: "last")]),
+                           window([untitled("Ada", id: "first"), untitled("K", id: "middle"), untitled("King", id: "last")]))
+        #expect(report.summary == "2 changes: value of text field changed 'Byron' -> 'King'; added text field 'K'")
+    }
+
+    /// A truncated snapshot can't show that an element left, only that it fell past the cutoff.
+    @Test func partialComparisonNeverReportsRemovals() {
+        let full = [untitled("Welcome", role: "AXStaticText"), field("Ada"), button()]
+        let cut = [untitled("Error", role: "AXStaticText"), untitled("Welcome", role: "AXStaticText"), field("Ada")]
+        let report = check(window(full), window(cut, incomplete: true))
+        #expect(report.summary == "1 change in a partial comparison: added static text 'Error'")
+        #expect(!report.summary.contains("removed"))
+        #expect(check(window(full), window(Array(full.dropLast()), incomplete: true)).summary
+                == "Partial comparison (window too large to read fully); no change confirmed.")
+    }
+
+    // MARK: MacExecutor sequence: capture, guard, dispatch, settle, capture, compare
+
+    /// Typing "hello" succeeded, then Tab moved focus and the app cleared the field.
+    @Test func tabClearsTypedValue() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let typed = try await executor.execute(.typeText("hello"))
+        #expect(typed.text == "1 change: value of text field 'Name' changed '' -> 'hello'")
+        let tabbed = try await executor.execute(.keyCombo("tab"))
+        #expect(tabbed.text == "2 changes: value of text field 'Name' cleared 'hello' -> ''; focus moved to button 'OK'")
+        #expect(tabbed.change?.counts == "2 changes (1 value, 1 focus)")
+        #expect(desktop.dispatched == [.typeText("hello"), .keyCombo("tab")])
+        #expect(desktop.reads == Array(repeating: FormDesktop.Read(window: 1, pid: 42), count: 4))
+    }
+
+    /// Another window of the same app comes forward while the before snapshot is read.
+    @Test func staleWindowIsNotDispatched() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        desktop.duringRead[1] = { $0.frontWindow = 2 }
+        let typed = try await executor.execute(.typeText("hello"))
+        #expect(typed.failed)
+        #expect(typed.text == "Front window changed. Inspect the UI again.")
+        #expect(desktop.dispatched.isEmpty)
+
+        // An inspected element can't be pressed once a sheet has replaced its window.
+        desktop.frontWindow = 1
+        _ = try await executor.execute(.getUITree)
+        desktop.duringRead[desktop.reads.count + 1] = { $0.frontWindow = 2 }
+        let pressed = try await executor.execute(.press("e3"))
+        #expect(pressed.failed)
+        #expect(desktop.dispatched.isEmpty)
+        desktop.frontWindow = 1
+        let reinspect = try await executor.execute(.press("e3"))
+        #expect(reinspect.text == "Element changed. Inspect the UI again.")
+    }
+
+    /// Focus flickers to another app during the before snapshot: only the approved app is read, and
+    /// nothing is sent.
+    @Test func focusFlickerReadsOnlyTheApprovedApp() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        desktop.duringRead[1] = { $0.frontPID = 99 }
+        let result = try await executor.execute(.typeText("hello"))
+        #expect(result.text == "Focus changed.")
+        #expect(desktop.dispatched.isEmpty)
+        #expect(desktop.reads == [FormDesktop.Read(window: 1, pid: 42)])
+    }
+
+    /// Stop pressed during the after snapshot: the truncated read is never compared.
+    @Test func cancellationDuringCaptureThrows() async throws {
+        let desktop = FormDesktop()
+        desktop.duringRead[2] = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        let executor = MacExecutor(desktop: desktop)
+        // Its own task, so the cancellation doesn't reach the test.
+        let run = Task { try await executor.execute(.typeText("hello")) }
+        switch await run.result {
+        case .success(let result): Issue.record("Compared a cancelled read: \(result.text)")
+        case .failure(let error): #expect(error is CancellationError)
+        }
+        #expect(desktop.dispatched == [.typeText("hello")])
+    }
+
+    /// A banner appears at the top of a window too large to read in full, pushing the last element out.
+    @Test func truncatedWindowReportsPartialNotRemoved() async throws {
+        let desktop = FormDesktop()
+        desktop.windows[1] = [untitled("Welcome", role: "AXStaticText"), field("Ada", focused: true), button()]
+        desktop.countLimit = 4
+        desktop.react = { _, nodes in nodes.insert(untitled("Saved", role: "AXStaticText"), at: 0) }
+        let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("cmd+s"))
+        #expect(!result.text.contains("removed"))
+        #expect(result.change?.counts.contains("partial") == true)
+    }
+
+    // MARK: Approval, through AgentLoop and MacExecutor
+
+    @Test func unreviewedStepSendsOnlyCounts() async {
+        let loop = Loop([.typeText("hello"), .keyCombo("tab")])
         _ = await loop.run()
         #expect(loop.reasons.count == 1)
-        #expect(loop.reasons.first?.contains("changed window text") == true)
-        #expect(loop.observed == [Loop.report.summary])
+        #expect(loop.observed == ["1 change: value of text field 'Name' changed '' -> 'hello'",
+                                  "2 changes (1 value, 1 focus); text withheld pending approval"])
         #expect(loop.trail == loop.observed)
     }
 
-    @Test func reviewedStepWithoutTreeToolSendsOnlyCounts() async throws {
-        let loop = Loop(.typeText("hello"))
+    @Test func reviewedStepShowsTheNoticeOnItsOwn() async {
+        let loop = Loop([.typeText("hello")])
+        _ = await loop.run()
+        #expect(loop.disclosures == [Policy.changeNotice])
+        #expect(loop.reasons.allSatisfy { !$0.contains(Policy.changeNotice) })
+        #expect(loop.observed == ["1 change: value of text field 'Name' changed '' -> 'hello'"])
+    }
+
+    @Test func reviewedStepWithoutTreeToolSendsOnlyCounts() async {
+        let loop = Loop([.typeText("hello")])
         loop.settings.allowedTools = ["type_text"]
         _ = await loop.run()
-        #expect(loop.reasons.count == 1)
-        #expect(loop.reasons.first?.contains("window text") == false)
-        #expect(loop.observed == ["2 changes (1 value, 1 focus); text withheld pending approval"])
+        #expect(loop.disclosures == [nil])
+        #expect(loop.observed == ["1 change (1 value); text withheld pending approval"])
     }
 }
 
 @MainActor
-private final class Loop: Planner, Executor {
-    static let report = ChangeReport(
-        summary: "2 changes: value of text field 'Name' cleared 'hello' -> ''; focus moved to button 'OK'",
-        counts: "2 changes (1 value, 1 focus)")
+private final class Loop: Planner {
     var script: [Action]
     var settings = Settings()
+    let desktop = FormDesktop()
     var observed = [String]()
     var reasons = [String]()
+    var disclosures = [String?]()
     var trail = [String]()
 
-    init(_ action: Action) { script = [action, .done("ok")] }
+    init(_ actions: [Action]) { script = actions + [.done("ok")] }
     func next() async throws -> Action { script.removeFirst() }
     func observe(_ result: ActionResult) { observed.append(result.text) }
-    func context(for action: Action) -> String { "Form (42)" }
-    func execute(_ action: Action) async throws -> ActionResult { ActionResult(Self.report.summary, change: Self.report) }
 
     func run() async -> Bool {
-        await AgentLoop.run(planner: self, executor: self, settings: settings, onEvent: { event in
+        await AgentLoop.run(planner: self, executor: MacExecutor(desktop: desktop), settings: settings, onEvent: { event in
             if case .result(_, _, let change?) = event { self.trail.append(change.summary) }
-        }, confirm: { _, reason in
+        }, confirm: { _, reason, disclosure in
             self.reasons.append(reason)
+            self.disclosures.append(disclosure)
             return true
         })
     }

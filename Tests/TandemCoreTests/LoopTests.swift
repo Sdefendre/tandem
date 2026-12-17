@@ -28,7 +28,7 @@ private final class Fixture: Planner, Executor {
         return ActionResult("ok")
     }
 
-    func run(approval: @escaping Approval = { _, _ in false }) async -> Bool {
+    func run(approval: @escaping Approval = { _, _, _ in false }) async -> Bool {
         await AgentLoop.run(planner: self, executor: self, settings: settings, onEvent: { event in
             if case .call(let action) = event { self.calls.append(action) }
             if case .result(_, let status, _) = event { self.statuses.append(status) }
@@ -41,7 +41,7 @@ struct LoopTests {
     @Test @MainActor func testUnadvertisedActionCannotExecute() async {
         let fixture = Fixture([.runAppleScript("return 1")])
         fixture.settings.allowedTools = ["list_apps"]
-        _ = await fixture.run { _, _ in true }
+        _ = await fixture.run { _, _, _ in true }
         #expect(fixture.actions.isEmpty)
         #expect(fixture.calls.count == 1)
     }
@@ -81,7 +81,7 @@ struct LoopTests {
     @Test @MainActor func testConfirmationGateAndTrail() async {
         let fixture = Fixture([.press("e1"), .keyCombo("cmd+delete"), .done("ok")])
         var count = 0
-        let finished = await fixture.run { _, _ in
+        let finished = await fixture.run { _, _, _ in
             count += 1
             return count == 1
         }
@@ -94,7 +94,7 @@ struct LoopTests {
 
     @Test @MainActor func testIndependentActionsSurviveTerminalFocus() async {
         let fixture = Fixture([.openURL("https://example.org/"), .runAppleScript("return 1"), .done("ok")])
-        let finished = await fixture.run { _, _ in
+        let finished = await fixture.run { _, _, _ in
             fixture.target += " changed"
             return true
         }
@@ -114,7 +114,7 @@ struct LoopTests {
 
     @Test @MainActor func testChangedTargetStopsAfterApproval() async {
         let fixture = Fixture([.press("e1")])
-        _ = await fixture.run { _, _ in fixture.target = "Other"; return true }
+        _ = await fixture.run { _, _, _ in fixture.target = "Other"; return true }
         #expect(fixture.actions.isEmpty)
         #expect(fixture.reason == "Target changed during approval.")
     }
@@ -135,7 +135,7 @@ struct LoopTests {
         #expect(fixture.calls == [.done("ok")])
         #expect(fixture.actions.isEmpty)
         let blind = Fixture([.screenshot])
-        _ = await blind.run { _, _ in true }
+        _ = await blind.run { _, _, _ in true }
         #expect(blind.actions.isEmpty)
     }
 }
