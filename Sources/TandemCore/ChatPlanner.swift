@@ -101,17 +101,11 @@ final class ChatPlanner: Planner {
     }
 
     private func makeRequest() throws -> URLRequest {
-        let tools = Tool.all.filter { settings.permits($0.name) }
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
-        var body: [String: Any] = [
-            "model": settings.model, "messages": messages, "tool_choice": callID.isEmpty ? "required" : "auto",
-            "parallel_tool_calls": false, "tools": tools.map(\.schema)
-        ]
-        if streaming { body["stream"] = true }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
+        request.httpBody = try body()
         return request
     }
 
@@ -192,7 +186,6 @@ final class ChatPlanner: Planner {
     private func rejectsStreaming(_ status: Int, bytes: URLSession.AsyncBytes) async throws -> Bool {
         defer { bytes.task.cancel() }
         guard [400, 406, 415, 422, 501].contains(status) else { return false }
-        if callID.isEmpty && [406, 415, 501].contains(status) { return true }
 
         // An empty rejection may be the initial capability probe. Later failures
         // need explicit evidence, and "upstream" alone is unrelated.
@@ -200,7 +193,15 @@ final class ChatPlanner: Planner {
         for try await byte in bytes.prefix(8192) { body.append(byte) }
         let message = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if message.isEmpty { return callID.isEmpty }
-        return message.lowercased().split(whereSeparator: { !$0.isLetter }).contains { $0 == "stream" || $0 == "streaming" }
+        // A context or quota error can mention streaming without rejecting the mode.
+        let words = message.lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+        let normalized = " " + words + " "
+        return ["stream", "streaming"].contains { mode in
+            ["unsupported " + mode, "does not support " + mode, "unknown parameter " + mode,
+             "unsupported parameter " + mode, mode + " is unsupported", mode + " unsupported",
+             mode + " is not supported", mode + " not supported", mode + " is disabled",
+             mode + " must be false"].contains { normalized.contains(" " + $0 + " ") }
+        }
     }
 
     private func report(_ text: String) throws -> Action {
@@ -212,6 +213,20 @@ final class ChatPlanner: Planner {
             return final
         }
         return .done(String(text.prefix(4096)))
+    }
+
+    // The single place request bodies are built: every string in every message is redacted here.
+    func body() throws -> Data {
+        // The model name is sent as is, so refuse it outright if it holds a secret.
+        guard SecretRedactor.matches(in: settings.model).isEmpty else { throw AgentError.secretInModel }
+        let tools = Tool.all.filter { settings.permits($0.name) }
+        var payload: [String: Any] = [
+            "model": settings.model, "messages": SecretRedactor.redact(json: messages),
+            "tool_choice": callID.isEmpty ? "required" : "auto",
+            "parallel_tool_calls": false, "tools": tools.map(\.schema)
+        ]
+        if streaming { payload["stream"] = true }
+        return try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
     }
 
     func consume(_ data: Data) throws -> Action {
@@ -244,8 +259,9 @@ final class ChatPlanner: Planner {
     }
 
     func observe(_ result: ActionResult) {
+        // Redact before truncating so a cut cannot leave part of a secret unrecognized.
         messages.append(["role": "tool", "tool_call_id": callID,
-                         "content": (result.failed ? "Failed: " : "") + String(result.text.prefix(16000))])
+                         "content": (result.failed ? "Failed: " : "") + String(SecretRedactor.redact(result.text).prefix(16000))])
         if settings.vision, let data = result.image {
             let image: [String: Any] = ["type": "image_url", "image_url": [
                 "url": "data:image/jpeg;base64," + data.base64EncodedString()

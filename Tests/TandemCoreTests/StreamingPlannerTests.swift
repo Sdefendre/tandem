@@ -393,6 +393,9 @@ struct StreamingPlannerTests {
     @Test func unrelatedBadRequestsDoNotDisableStreaming() async throws {
         for (first, message, retry) in [
             (true, "context length exceeded", false),
+            (true, "context length exceeded for streaming request", false),
+            (false, "stream quota exceeded", false),
+            (true, "This model does not support streaming", true),
             (false, "upstream context length exceeded", false),
             (false, "", false),
             (false, "Streaming is unsupported", true)
@@ -430,10 +433,13 @@ struct StreamingPlannerTests {
         for reject in [true, false] {
             var requests = 0
             var modes = [Bool]()
-            let planner = try planner(onEvent: { event in
+            var settings = Settings()
+            settings.instructions = Fake.openAI
+            let planner = try planner(settings, onEvent: { event in
                 if case .firstToolDispatch(_, let streamed) = event { modes.append(streamed) }
             }) { stub in
                 requests += 1
+                #expect(!String(describing: stub.body).contains(Fake.openAI))
                 let body = stub.body
                 #expect((body["stream"] as? Bool ?? false) == (requests == 1))
                 if requests == (reject ? 3 : 2) {
