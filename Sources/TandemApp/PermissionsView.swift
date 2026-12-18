@@ -112,9 +112,13 @@ struct PermissionsView: View {
                     }
                 }
             }
-            Text("After granting Accessibility or Screen Recording, you may need to quit and reopen Tandem.")
+            Text("If macOS shows access is on, quit and reopen Tandem. After a rebuild, remove the old entry in System Settings and add this copy again.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Show this copy in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+            }
         }
         .padding(24)
         .frame(width: 540, alignment: .leading)
@@ -178,7 +182,7 @@ private struct PermissionRow: View {
     private var label: String {
         switch status {
         case .granted: "Allowed"
-        case .notRequested: "Not allowed yet"
+        case .notRequested: "Access needed for this copy"
         case .denied: "Denied: turn it on in System Settings"
         case .unavailable: "This build can't ask for it (missing usage description)"
         }

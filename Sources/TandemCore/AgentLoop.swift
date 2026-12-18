@@ -28,6 +28,8 @@ enum AgentLoop {
                     guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
                 }
                 var refresh = false
+                var lastActionSucceeded: Bool?
+                var createdNoteTexts = Set<String>()
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
                     let action: Action
@@ -47,6 +49,13 @@ enum AgentLoop {
                     onEvent(.call(action))
                     try check()
                     if case .done(let message) = action {
+                        guard !planner.requiresObservedAction || lastActionSucceeded == true
+                                || planner.allowsCompletionWithoutAction(message) else {
+                            onEvent(.stopped(lastActionSucceeded == false
+                                ? "The last desktop action failed. Check the target before retrying."
+                                : "The requested desktop action was not attempted."))
+                            return false
+                        }
                         onEvent(.finished(message))
                         return true
                     }
@@ -56,6 +65,12 @@ enum AgentLoop {
                     if settings.liveVision, action == .screenshot {
                         guard live?.active == true else { throw AgentError.windowChanged }
                         refresh = true
+                        continue
+                    }
+                    if case .createNote(let text) = action, createdNoteTexts.contains(text) {
+                        let result = ActionResult("A matching temporary note was already created and verified. Do not repeat.")
+                        onEvent(.result(action.name, status: .ok))
+                        planner.observe(result)
                         continue
                     }
                     let target = executor.context(for: action)
@@ -77,6 +92,7 @@ enum AgentLoop {
                     let result: ActionResult
                     do {
                         result = try await executor.execute(action)
+                        if Self.isDesktopAction(action) { lastActionSucceeded = !result.failed }
                     } catch {
                         // macOS may already have accepted a side effect before a
                         // focus check or settling delay was interrupted.
@@ -85,6 +101,7 @@ enum AgentLoop {
                         throw error
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok))
+                    if case .createNote(let text) = action, !result.failed { createdNoteTexts.insert(text) }
                     try check()
                     if settings.liveVision, action == .getUITree, let live {
                         guard !result.failed else { throw AgentError.windowChanged }
@@ -93,6 +110,7 @@ enum AgentLoop {
                     if planner is LocalFastPathPlanner {
                         // A local command has exactly one attempt and no model to recover from failure.
                         if result.failed { onEvent(.stopped(result.text)) }
+                        else if case .openApp(let name) = action { onEvent(.finished("Opened \(name).")) }
                         else { onEvent(.finished("Handled locally without a model call.")) }
                         return !result.failed
                     }
@@ -127,5 +145,15 @@ enum AgentLoop {
         await live?.stop()
         live?.onFailure = { _ in }
         return result
+    }
+
+    private static func isDesktopAction(_ action: Action) -> Bool {
+        switch action {
+        case .openFolder, .createNote, .openURL, .openApp, .press, .setValue, .typeText,
+             .keyCombo, .clickAt, .scroll, .runAppleScript:
+            true
+        case .listApps, .getUITree, .highlight, .screenshot, .wait, .done:
+            false
+        }
     }
 }

@@ -23,7 +23,8 @@ public enum SpeechError: LocalizedError, Sendable, Equatable {
 }
 
 @MainActor
-public protocol SpeechTranscriber {
+public protocol SpeechTranscriber: AnyObject {
+    var onFinish: (@MainActor (String) -> Void)? { get set }
     func start(
         onText: @escaping @MainActor @Sendable (String) -> Void,
         onError: @escaping @MainActor @Sendable (String) -> Void
@@ -33,11 +34,15 @@ public protocol SpeechTranscriber {
 
 @MainActor
 public final class AppleSpeechTranscriber: SpeechTranscriber {
-    public var onFinish: (@MainActor () -> Void)?
+    public var onFinish: (@MainActor (String) -> Void)?
+    private let endOnSilence: Bool
+    private var finalTimeout: Task<Void, Never>?
     private let session = SessionBox()
     private var sessionID: UInt64 = 0
 
-    public init() {}
+    public init(endOnSilence: Bool = false) {
+        self.endOnSilence = endOnSilence
+    }
 
     deinit {
         session.clear()
@@ -83,7 +88,18 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             throw SpeechError.audioInputUnavailable
         }
 
-        let bridge = AudioTapBridge(request: request)
+        let bridge = AudioTapBridge(request: request, endOnSilence: endOnSilence) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == id else { return }
+                // Never run a stale partial if recognition stalls after endAudio.
+                self.finalTimeout = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    guard let self, self.sessionID == id else { return }
+                    self.stop()
+                    onError("Speech recognition did not finish. Check the draft before running it.")
+                }
+            }
+        }
         Self.installTap(on: inputNode, format: format, bridge: bridge)
 
         do {
@@ -99,6 +115,9 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
         let task = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, errorMessage in
             guard let self else { return }
             Task { @MainActor in
+                if self.sessionID == id, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    bridge.receivedTranscript()
+                }
                 self.handleEvent(
                     sessionID: id,
                     text: text,
@@ -115,6 +134,8 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
 
     public func stop() {
         sessionID &+= 1
+        finalTimeout?.cancel()
+        finalTimeout = nil
         session.clear()
     }
 
@@ -138,7 +159,7 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             onError(errorMessage)
         } else if isFinal {
             stop()
-            onFinish?()
+            onFinish?(text ?? "")
         }
     }
 
@@ -198,13 +219,32 @@ private final class AudioTapBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
 
-    init(request: SFSpeechAudioBufferRecognitionRequest) {
+    private let endOnSilence: Bool
+    private let onEndpoint: @Sendable () -> Void
+    private var endpoint = SpeechEndpoint()
+
+    init(request: SFSpeechAudioBufferRecognitionRequest, endOnSilence: Bool,
+         onEndpoint: @escaping @Sendable () -> Void) {
         self.request = request
+        self.endOnSilence = endOnSilence
+        self.onEndpoint = onEndpoint
+    }
+
+    func receivedTranscript() {
+        lock.withLock { endpoint.receivedTranscript() }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        lock.withLock {
-            request?.append(buffer)
+        let completed = lock.withLock { () -> SFSpeechAudioBufferRecognitionRequest? in
+            guard let request else { return nil }
+            request.append(buffer)
+            guard endOnSilence, endpoint.append(buffer) else { return nil }
+            self.request = nil
+            return request
+        }
+        if let completed {
+            completed.endAudio()
+            onEndpoint()
         }
     }
 

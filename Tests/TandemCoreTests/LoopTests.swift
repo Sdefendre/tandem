@@ -13,6 +13,9 @@ final class Fixture: Planner, Executor {
     var reason = ""
     var target = "Delete"
     var settings = Settings()
+    var failExecution = false
+    var expectsExecution = false
+    var acceptsEarlyDone = false
 
     init(_ script: [Action]) { self.script = script }
     func next() async throws -> Action {
@@ -21,11 +24,13 @@ final class Fixture: Planner, Executor {
     }
     func observe(_ result: ActionResult) { results.append(result) }
     func context(for action: Action) -> String { target }
+    var requiresObservedAction: Bool { expectsExecution }
+    func allowsCompletionWithoutAction(_ summary: String) -> Bool { acceptsEarlyDone }
     func execute(_ action: Action) async throws -> ActionResult {
         actions.append(action)
         if case .wait(let ms) = action { try await Task.sleep(for: .milliseconds(ms)) }
         if cancelAfterExecution { withUnsafeCurrentTask { $0?.cancel() } }
-        return ActionResult("ok")
+        return ActionResult("ok", failed: failExecution)
     }
 
     func run(planner: Planner? = nil, approval: @escaping Approval = { _, _ in false }) async -> Bool {
@@ -137,5 +142,40 @@ struct LoopTests {
         let blind = Fixture([.screenshot])
         _ = await blind.run { _, _ in true }
         #expect(blind.actions.isEmpty)
+    }
+
+    @Test @MainActor func testExecutionRequestCannotClaimSuccessWithoutAction() async {
+        let fixture = Fixture([.getUITree, .done("Completed")])
+        fixture.expectsExecution = true
+        let finished = await fixture.run { _, _ in true }
+        #expect(!finished)
+        #expect(fixture.actions == [.getUITree])
+        #expect(fixture.reason == "The requested desktop action was not attempted.")
+    }
+
+    @Test @MainActor func failedChangeCannotBeReportedAsSuccess() async {
+        let fixture = Fixture([.openApp("Calendar"), .done("Opened Calendar")])
+        fixture.expectsExecution = true
+        fixture.failExecution = true
+        #expect(!(await fixture.run()))
+        #expect(fixture.statuses == [.failed])
+        #expect(fixture.reason.contains("last desktop action failed"))
+    }
+
+    @Test @MainActor func testExecutionRequestRetainsClarificationAndBlockerReplies() async {
+        for summary in ["Which account should I use?", "Blocked by missing permission."] {
+            let fixture = Fixture([.done(summary)])
+            fixture.expectsExecution = true
+            fixture.acceptsEarlyDone = summary.contains("?") || summary.lowercased().contains("blocked")
+            #expect(await fixture.run())
+        }
+    }
+
+    @Test @MainActor func testRepeatedCreateNoteIsReportedWithoutSecondSideEffect() async {
+        let fixture = Fixture([.createNote("draft"), .createNote("draft"), .done("Created")])
+        #expect(await fixture.run())
+        #expect(fixture.actions == [.createNote("draft")])
+        #expect(fixture.results.count == 2)
+        #expect(fixture.results.last?.text.contains("already created") == true)
     }
 }

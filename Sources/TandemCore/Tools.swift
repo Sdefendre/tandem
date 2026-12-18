@@ -50,6 +50,7 @@ struct Tool {
         Tool("type_text", "Type literal text into the focused field.", ["text": "string"]),
         Tool("key_combo", "One US shortcut, e.g. cmd+n, cmd+shift+g, return.", ["keys": "string"]),
         Tool("click_at", "Fallback click in global screen points.", ["x": "integer", "y": "integer"]),
+        Tool("highlight", "Point to a recently inspected accessibility element without clicking or changing anything.", ["id": "string"]),
         Tool("scroll", "Scroll the front window up, down, left or right by 1 to 50 lines.",
              ["direction": "string", "amount": "integer"]),
         Tool("screenshot", "Inspect main display only when the UI tree is insufficient."),
@@ -96,6 +97,7 @@ struct Tool {
         case "type_text": return .typeText(try string("text"))
         case "key_combo": return .keyCombo(try string("keys"))
         case "click_at": return try .clickAt(x: integer("x"), y: integer("y"))
+        case "highlight": return .highlight(try string("id"))
         case "scroll":
             guard let direction = ScrollDirection(rawValue: try string("direction")) else { throw AgentError.invalidCall }
             let amount = try integer("amount")

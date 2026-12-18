@@ -20,7 +20,6 @@ swift build
 swift test
 scripts/bundle-app.sh debug
 open dist/Tandem.app
-.build/debug/tandem --permissions
 ```
 
 [macOS CI](.github/workflows/ci.yml) builds the Swift package, runs its tests, and bundles the debug app on pull requests and pushes to `main`.
@@ -60,14 +59,55 @@ To compare latency, run the same command twice. Add `--timings` before the goal 
 - `streamed` tells you whether that call came from a stream. Both fields are `null` if no tool call reached dispatch.
 - `total_wall_ms` covers the whole agent run, including approval and execution.
 
-Press **Control–Option–Space** to show or hide the panel. Type a goal or choose the microphone, then submit it. Inspect actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel.
+Press **Control–Option–Space** to show or hide the panel. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
+
+### Using the panel
+
+Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem requests a final transcript after roughly 700 ms of quiet and runs it once. Each microphone activation handles one request. Normal approval prompts still apply.
+
+Click the keyboard or press Command–D while listening to edit before running. Stop, Escape and minimizing cancel automatic submission. Saying “cancel” or “never mind” as the whole utterance discards that utterance. Turn off **Run After Speaking** in the menu bar to dictate drafts. The arrow sends the words currently displayed.
+
+During a run, choose **Revise** to cancel and return the original request to the field. Check for changes already made before submitting the revision. The X minimizes the panel. Stop or two presses of Escape cancel a running task. Typing, clicking or scrolling in another app during execution also stops the run. Moving the pointer away from its planned position interrupts pointer motion.
+
+A follow-up includes recent completed requests and answers for the current endpoint, model and tool profile, up to eight turns and 2,500 characters. **New task** clears the in-memory history across providers. The panel menu shows the current model and host. [Live local window vision](docs/live-vision.md) requires a vision-capable local model and explicit approval for each selected frame.
+
+Simple launch requests such as “Open Calendar” use a local list of known applications in Act mode. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
+
+### Troubleshooting voice input
+
+| Symptom | What to check |
+| --- | --- |
+| The microphone opens setup | Allow **Microphone** and **Speech Recognition** for the running copy of Tandem. |
+| The transcript stays in the field | Check **Run After Speaking** in the menu bar. If Apple Speech takes more than three seconds to finalize after the silence detector ends audio, Tandem keeps the draft for review. Read it before pressing the arrow. |
+| The next request includes an earlier draft | Dictation appends to the text already in the field. Clear it before starting an unrelated request. |
+| Tandem explains how to open an app | Choose **Act** and turn off **Live local window vision**. Both Guide and live vision restrict runs to read-only tools. |
+| A follow-up goes unheard | Start the microphone again for each request. |
+
+### Local end-to-end checks
+
+The [desktop verification record](docs/research/desktop-check-2026-12-16.md) covers the voice and vision tests, the measurements they report and the remaining live checks.
+
+Run `TANDEM_VOICE_E2E=1 swift test --filter VoiceTests` on an unlocked desktop to inject a partial and final transcription and verify only the requested Calculator app opens. This exercises actual macOS app activation without microphone input. For a physical microphone test, say “Open Calculator” in Act mode, pause without pressing Return, and check that Calculator comes forward and the trail contains one launch. Repeat with Command–D during speech and check that the draft stays editable.
+
+With the local Qwen server running on port 18642, use `TANDEM_LOCAL_E2E=1 swift test` or set that variable on the TestingMacros workaround above. These optional tests show the real panel, send a running-app list to the local provider, check a follow-up, stop a run and create a uniquely marked temporary file. Finder may open. The test removes only its matching disposable file. Normal tests do not require a model server.
 
 ## Permissions
+
+The build script stages and verifies the app before installing it. A changed ad-hoc build can invalidate macOS grants even if System Settings still shows the old switches enabled. Use `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh release` to try a separate build. To replace an existing ad-hoc build and keep a backup, set `TANDEM_REPLACE_ADHOC=1`. For ongoing development, set `TANDEM_SIGN_IDENTITY` to a valid code signing identity from your Keychain and use it consistently. Switching signing identities can require fresh approvals.
+
+### If a switch is on but Tandem says “Access needed for this copy”
+
+1. Quit Tandem, reopen the build you intend to use, then choose **Permissions…** from the menu bar. Check which rows still need access.
+2. Click **Show this copy in Finder** to locate the running app. In **System Settings → Privacy & Security**, open the affected category. For screen access choose the screen recording list. The system audio only list cannot grant screen access.
+3. If an old Tandem entry remains enabled, remove only that entry and add the copy you located. Approve the macOS request yourself. For microphone and speech, use **Request Access** in Tandem.
+4. Quit and reopen that copy. Verify **Allowed** in Tandem’s Permissions window. The terminal command `.build/debug/tandem --permissions` reports the CLI’s access separately.
+
+### What each permission enables
 
 | Permission | What it enables |
 | --- | --- |
 | Accessibility | Inspect and operate controls, post keyboard and pointer events, observe global Escape presses |
-| Screen Recording | Capture the inspected app's windows on the main display when vision is enabled and you approve a screenshot |
+| Screen Recording | Capture the inspected app’s windows on the main display or sample one inspected window in live vision. Each image requires approval before transfer |
 | Microphone and Speech Recognition | Transcribe dictation with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
 | Automation | macOS may prompt separately for AppleScript control of another app |
 
@@ -124,7 +164,7 @@ The planner requests one typed action at a time with parallel calls disabled. Bo
 - Tandem asks before sending an Accessibility tree or screenshot to the provider, typing text, replacing a value, pressing a control, clicking a position, running a script or visiting a URL. Most shortcuts need approval too.
 - Without asking, the model can list or open apps, open a standard Finder folder, create a temporary note, wait, finish or use a limited set of shortcuts (`cmd+n`, `cmd+shift+g`, `cmd+option+l`, `cmd+l`, Tab and arrow keys). Shortcut effects vary by app. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
 - AppleScript is powerful and runs with your user privileges. Review the whole script. The Stop button cancels the agent task and requests termination of an active helper. It cannot recall events, stop external processes already started or interrupt a synchronous macOS call mid-flight.
-- Runs default to 16 steps and 120 seconds. Both interfaces allow up to 100 steps. Settings allows 10–600 seconds for the whole run. The CLI accepts 1–1,800 seconds. The UI tree can miss custom controls. Shortcuts use US virtual key positions. Coordinate clicks and screenshots are limited to the main display. Focus can change between checking a target and posting an event.
+- Runs default to 16 steps and 120 seconds. Both interfaces allow up to 100 steps. Settings allows 10–600 seconds for the whole run. The CLI accepts 1–1,800 seconds. The UI tree can miss custom controls. Shortcuts use US virtual key positions. Coordinate clicks and standalone screenshots are limited to the main display. Live vision samples one inspected window. Focus can change between checking a target and posting an event.
 
 ## Current limits
 
@@ -134,7 +174,7 @@ The development Mac was locked during the initial checks. TextEdit and Safari la
 
 ## Roadmap
 
-Webcam input, gesture or finger-snap triggers, composited visual effects, live screen video streaming and Windows support are outside v0.1. There is no always-listening wake word or automatic send trigger.
+Continuous voice sessions, wake words, full-desktop video streaming, webcam input, gesture triggers and Windows support remain outside the current build. The microphone handles one request at a time, and live vision is read-only.
 
 ## Contributors welcome
 

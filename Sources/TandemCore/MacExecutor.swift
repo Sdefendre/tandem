@@ -39,7 +39,7 @@ final class MacExecutor: Executor {
         guard let app = front else { return "No foreground app" }
         let target = "\(app.localizedName ?? "App") (\(app.processIdentifier))"
         switch action {
-        case .press(let id), .setValue(let id, _):
+        case .press(let id), .setValue(let id, _), .highlight(let id):
             guard let info = tree?.descriptions[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
         default: return target
@@ -134,6 +134,18 @@ final class MacExecutor: Executor {
             return ActionResult(context(for: action) + "\n" + snapshot.text)
         }
 
+        // Guidance is intentionally non-mutating and preserves the verified snapshot.
+        // A later action still rechecks the target before doing anything.
+        if case .highlight = action {
+            guard owner == pid, let current, let window, CFEqual(window, current),
+                  let node = tree?.elements[highlightID(action)],
+                  let info = tree?.descriptions[highlightID(action)],
+                  info == AXReader.attributes(node), let point = AXReader.center(node)
+            else { return failure("Element changed. Inspect the UI again.") }
+            let label = info.title.isEmpty ? info.role : info.title
+            highlight(point, "Here: " + String(label.prefix(48)))
+            return ActionResult("Highlighted \(highlightID(action)). No click or other change was made.")
+        }
         defer { tree = nil }
         try Task.checkCancellation()
         guard front?.processIdentifier == pid else { return failure("Focus changed.") }
@@ -203,6 +215,11 @@ final class MacExecutor: Executor {
         return ActionResult("Action dispatched. Inspect the UI to verify.")
     }
 
+    private func highlightID(_ action: Action) -> String {
+        guard case .highlight(let id) = action else { return "" }
+        return id
+    }
+
     // Wheel events follow the pointer. Recheck after moving and after the AX hit test.
     static func scrollIfTargeted(frame: () -> CGRect?, pointer: () -> CGPoint?,
                                  move: (CGPoint) async throws -> Void, matches: (CGPoint) -> Bool,
@@ -245,13 +262,22 @@ final class MacExecutor: Executor {
 
 @MainActor
 public enum Agent {
-    public static func run(goal: String, settings: Settings, apiKey: String,
+    public static func resetLocalHistory() {
+        LocalCommandRouter.shared.resetHistory()
+    }
+
+    public static func handlesLocally(_ request: String, settings: Settings) -> Bool {
+        LocalLaunchRouter.permittedAction(for: request, settings: settings) != nil
+    }
+
+    public static func run(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         if settings.liveVision {
             do {
-                let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, onEvent: onEvent)
+                let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
                 let executor = MacExecutor()
+                executor.highlight = highlight
                 let live = LiveObservation(executor: executor, options: settings.liveOptions)
                 return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
                                            onEvent: onEvent, confirm: confirm)
@@ -261,14 +287,17 @@ public enum Agent {
             }
         }
         return await AgentLoop.run(prepare: {
-            try await prepare(goal: goal, settings: settings, apiKey: apiKey, highlight: highlight, onEvent: onEvent)
+            try await prepare(goal: goal, settings: settings, apiKey: apiKey, context: context, highlight: highlight, onEvent: onEvent)
         }, settings: settings, onEvent: onEvent, confirm: confirm)
     }
 
-    private static func prepare(goal: String, settings: Settings, apiKey: String,
+    private static func prepare(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn],
                                 highlight: @escaping @MainActor (CGPoint, String) -> Void,
                                 onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
-        if let route = await LocalCommandRouter.shared.route(goal) {
+        if let action = LocalCommandRouter.shared.routeLaunch(goal, settings: settings) {
+            return (LocalFastPathPlanner(action), MacExecutor())
+        }
+        if let route = await LocalCommandRouter.shared.route(goal, settings: settings) {
             let executor = MacExecutor()
             executor.highlight = highlight
             if let window = route.window { executor.adopt(window) }
@@ -276,7 +305,7 @@ public enum Agent {
         }
         try Task.checkCancellation()
         do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, onEvent: onEvent)
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
             let executor = MacExecutor()
             executor.highlight = highlight
             return (planner, executor)

@@ -11,6 +11,9 @@ final class FloatingPanel: NSPanel {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 76),
                    styleMask: [.nonactivatingPanel, .borderless],
                    backing: .buffered, defer: false)
+        title = "Tandem"
+        setAccessibilityLabel("Tandem task panel")
+        setAccessibilityHelp("Enter a task for Tandem, review its activity, or stop it.")
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -50,18 +53,69 @@ struct PanelView: View {
     private var height: CGFloat {
         if model.isListening { return 76 }
         if model.pending != nil { return 544 }
-        return 76 + (model.trail.isEmpty ? 0 : 198) + (model.notice == nil ? 0 : 68)
+        return 76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
     }
 
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Signal(animated: model.isListening || model.isRunning)
-                Text(state).font(.system(size: 15, weight: .semibold, design: .rounded))
+                if !model.isRunning && !model.isListening {
+                    Menu {
+                        Button("Guide • point and explain") { model.guideOnly = true }
+                        Button("Act • perform tasks") { model.guideOnly = false }
+                            .disabled(model.settings.liveVision)
+                        Divider()
+                        Text(model.settings.model)
+                        Text(ProviderEndpoint(model.settings.baseURL)?.base.host ?? "Check provider")
+                    } label: {
+                        Text(model.guideOnly || model.settings.liveVision ? "Guide" : "Act")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Guide points without changing anything. Act can operate apps.")
+                } else {
+                    Text(state).font(.system(size: 15, weight: .semibold, design: .rounded))
+                }
                 if model.isRunning || model.isListening {
                     Spacer()
                     if model.isRunning {
                         Text("Esc twice to stop").font(.caption).foregroundStyle(.secondary)
+                        Button("Revise") { model.stopAndRevise() }
+                            .buttonStyle(.bordered)
+                            .disabled(model.isStopping)
+                            .accessibilityLabel("Stop and revise the current request")
+                            .help("Stops the current task, then returns its request as an editable draft")
+                    }
+                    if model.isListening {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
+                                .lineLimit(1).truncationMode(.head)
+                            Text(model.runAfterSpeaking ? "Runs when you pause" : "Review before running")
+                                .font(.caption).foregroundStyle(.mint)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { model.toggleListening() } label: {
+                            Image(systemName: "keyboard")
+                                .font(.title3)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut("d", modifiers: .command)
+                        .accessibilityLabel("Switch to typing")
+                        .help("Switch to typing (Command-D)")
+                        Button { model.submitDictation() } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(Color.mint)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Submit spoken task")
+                        .help("Stop dictation and submit this task")
+                        .disabled(model.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     Button {
                         if model.isListening { model.stopListening() } else { model.stop() }
@@ -74,6 +128,13 @@ struct PanelView: View {
                 } else {
                     input
                 }
+                Button { model.hidePanel() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .frame(width: 30, height: 30)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Minimize Tandem")
             }
             .padding(.leading, 18).padding(.trailing, 11)
             .frame(height: 60)
@@ -83,6 +144,16 @@ struct PanelView: View {
             .foregroundStyle(.white)
             if !model.isListening && (!model.trail.isEmpty || model.notice != nil) {
                 VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(model.trail.last?.kind == .finished ? "Result" : "Activity")
+                            .font(.headline)
+                        Spacer()
+                        if !model.isRunning, model.pending == nil {
+                            Button("New task") { model.resetSession() }
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("Start a new Tandem task")
+                        }
+                    }
                     if let notice = model.notice {
                         Label(notice, systemImage: "info.circle").font(.callout).lineLimit(2)
                     }
@@ -90,7 +161,6 @@ struct PanelView: View {
                         ApprovalCard(request: request, model: model)
                     }
                     if !model.trail.isEmpty {
-                        Text("Action trail").font(.headline).padding(.leading, 4)
                         TrailView(entries: model.trail)
                     }
                 }
@@ -111,7 +181,7 @@ struct PanelView: View {
     private var input: some View {
         Group {
             Divider().frame(height: 20)
-            TextField("Task", text: $model.goal, prompt: Text("What should I do?").foregroundColor(.white.opacity(0.72)))
+            TextField("Task", text: $model.goal, prompt: Text(model.guideOnly || model.settings.liveVision ? "What should I show you?" : "What should I do?").foregroundColor(.white.opacity(0.72)))
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .focused($fieldFocused)
@@ -121,7 +191,11 @@ struct PanelView: View {
             }.buttonStyle(.plain).accessibilityLabel("Settings")
             Button { model.toggleListening() } label: {
                 Image(systemName: "mic.fill").font(.title3).frame(width: 28, height: 34)
-            }.buttonStyle(.plain).accessibilityLabel("Dictate a task")
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("d", modifiers: .command)
+            .accessibilityLabel("Switch to dictation")
+            .help(model.runAfterSpeaking ? "Speak a task. It runs when you pause (Command-D)." : "Dictate a draft (Command-D)")
             Button { model.submit() } label: {
                 Image(systemName: "arrow.up").font(.title3.bold())
                     .foregroundStyle(.black).frame(width: 38, height: 38)

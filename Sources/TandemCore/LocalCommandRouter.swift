@@ -41,7 +41,16 @@ final class LocalCommandRouter {
         self.frontWindow = frontWindow
     }
 
-    func route(_ goal: String) async -> Route? {
+    func resetHistory() { last = nil }
+
+    func routeLaunch(_ goal: String, settings: Settings) -> Action? {
+        guard case .openApp(let name)? = LocalLaunchRouter.permittedAction(for: goal, settings: settings)
+        else { return nil }
+        last = .open(name)
+        return .openApp(name)
+    }
+
+    func route(_ goal: String, settings: Settings = Settings()) async -> Route? {
         guard var command = Self.parse(goal) else { return nil }
         switch command {
         case .again:
@@ -59,7 +68,8 @@ final class LocalCommandRouter {
         case .press(let label): await press(label)
         case .again, .littleMore: nil
         }
-        if route != nil { last = command }
+        guard let route, settings.permits(route.action.name) else { return nil }
+        last = command
         return route
     }
 

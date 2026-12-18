@@ -1,5 +1,7 @@
 # Skydive replication plan for Tandem
 
+> **16 December update.** This plan records the initial proposals. The [desktop checks](desktop-check-2026-12-16.md) track implementation and test results, including the limits of the voice and vision measurements.
+
 **Inference** — Build live screen capture with change detection and downsampling first. Test whether a local vision-language model (VLM) can identify a changed control before the next change. Keep it read-only until takeover works.
 
 **Documented** — OpenAI [launched Skydive][launch] in ChatGPT for macOS on December 14, 2026. The [launch post][launch] credits the GPT-6 model family. The [system card, section 10.1][card] identifies GPT-6.1 Terra as the model Skydive uses. The sources describe media streams and controls but leave the Mac APIs, protocol, scheduling and cache policy unspecified.

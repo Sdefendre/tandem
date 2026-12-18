@@ -1,10 +1,14 @@
 # Run live vision on a Mac
 
-Live vision is a read-only CLI option for macOS 14 or newer. It sends selected JPEGs of one inspected window to a local OpenAI-compatible vision model. You approve each image separately. The option is off by default.
+Live vision is an opt-in, read-only feature for macOS 14 or newer. It sends selected JPEGs of one inspected window to a local OpenAI-compatible vision model. You approve each image separately. The option is off by default.
+
+In the menu-bar app, open Settings and turn on **Live local window vision**. It enables the in-app screenshot option, still requires macOS Screen Recording access, only accepts a loopback provider, and exposes frame rate, maximum edge, and change-threshold controls. Tandem can guide you to an observed control in this mode. It cannot click, type, launch apps, or otherwise change your Mac.
 
 The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. The buffered stream image never goes to the provider. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
 
 ## Start a local model
+
+For the Qwen3-VL pair below, place both files in `~/Models/tandem-vlm` or set `TANDEM_VLM_DIR` to their directory. Run `scripts/local-vision.sh` in a terminal and leave it open. Set the Tandem base URL to `http://127.0.0.1:18652/v1`, the model to `local-vlm`, and leave the key blank. Check the server with `curl -fsS http://127.0.0.1:18652/health`. The script starts a local service without downloading weights or changing app settings.
 
 Use a server you trust. A loopback address can still point to a proxy that forwards requests elsewhere. Use a disposable window without private text, credentials, or notifications. Images can expose fields that Accessibility hides.
 
@@ -72,7 +76,7 @@ A `screenshot` call uses a pending change to trigger a fresh capture. If there i
 ## Privacy and limits
 
 - Tandem matches the inspected window by process and bounds. It uses titles only to break ties. A missing or ambiguous match stops the run. During capture, Tandem checks the focused Accessibility window, process, and bounds. There is no live display fallback. Standalone `--vision` retains its existing main-display screenshot behavior.
-- Review identifies the app, provider, dimensions, and JPEG byte count. The bytes stay fixed during approval. There is no image preview or Settings toggle in this version.
+- Review identifies the app, provider, dimensions, and JPEG byte count. The bytes stay fixed during approval. There is no image preview.
 - Only loopback endpoints are allowed. Tandem refuses redirects and attaches the approved JPEG to one request. Chat history records which turn showed an image. Tandem keeps live frames out of chat history, logs, and files. The server controls its own retention.
 - Stop, cancellation, and errors end capture and discard pending frames. Stopping cannot recall an image already sent.
 - Live mode adds no microphone, video recording, or input automation. The benchmark measures individual requests. It does not measure continuous throughput or task completion.

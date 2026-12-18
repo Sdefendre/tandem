@@ -25,6 +25,24 @@ struct PendingApproval: Identifiable {
 final class AppModel {
     private(set) var settings: AgentSettings
     private(set) var hotKey: HotKeySpec
+    var guideOnly = false {
+        didSet { if oldValue != guideOnly { Agent.resetLocalHistory() } }
+    }
+    var runAfterSpeaking: Bool {
+        didSet { defaults.set(runAfterSpeaking, forKey: Keys.runAfterSpeaking) }
+    }
+    private let defaults: UserDefaults
+
+    var runSettings: AgentSettings {
+        var profile = settings
+        if guideOnly || profile.liveVision {
+            let readOnly: Set<String> = ["get_ui_tree", "highlight", "list_apps", "wait", "screenshot"]
+            profile.allowedTools = profile.allowedTools?.intersection(readOnly) ?? readOnly
+            profile.instructions += "\nGuide mode. Explain and point to controls in the current app. Never perform a change."
+        }
+        return profile
+    }
+
     var goal = ""
     var notice: String?
     var hotKeyError: String?
@@ -37,24 +55,33 @@ final class AppModel {
     private(set) var isRecordingHotKey = false
     private(set) var targetName: String?
     private(set) var focusRequest = 0
+    /// Shown after an explicit stop-to-edit request. It reminds the user that cancellation
+    /// cannot undo a completed input and that the edited draft still needs a fresh submit.
+    private(set) var revisionContext: String?
 
     @ObservationIgnored private var continuation: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var target: NSRunningApplication?
-    @ObservationIgnored private var transcriber: AppleSpeechTranscriber?
+    @ObservationIgnored private var transcriber: (any SpeechTranscriber)?
     @ObservationIgnored private var lastEscape: TimeInterval = 0
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
     @ObservationIgnored private var panelStorage: FloatingPanel?
+    @ObservationIgnored private var conversations: [ConversationScope: [ConversationTurn]] = [:]
+    @ObservationIgnored private var activeRequest = ""
+    @ObservationIgnored private var activeScope: ConversationScope?
+    @ObservationIgnored private var reviseAfterStopping = false
     private let windows = WindowHost()
 
     private enum Keys {
+        static let runAfterSpeaking = "runAfterSpeaking"
         static let settings = "settings"
         static let hotKey = "hotKey"
     }
 
-    init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        runAfterSpeaking = defaults.object(forKey: Keys.runAfterSpeaking) as? Bool ?? true
         settings = defaults.data(forKey: Keys.settings)
             .flatMap { try? JSONDecoder().decode(AgentSettings.self, from: $0) } ?? AgentSettings()
         hotKey = defaults.data(forKey: Keys.hotKey)
@@ -75,6 +102,7 @@ final class AppModel {
             hotKeyError = "\(hotKey.label) is taken by another app. Record a different shortcut."
         }
         installEscapeMonitors()
+        installTakeoverMonitor()
         AXLiveCache.shared.startObserving()
         if Permission.accessibility.status != .granted { showPermissions() }
     }
@@ -135,27 +163,34 @@ final class AppModel {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
         notice = nil
+        revisionContext = nil
         stopListening()
-        let settings = self.settings
-        guard let endpoint = ProviderEndpoint(settings.baseURL) else {
-            notice = "Check the provider URL in Settings."
-            showSettings()
-            return
-        }
+        let settings = runSettings
         let apiKey: String
-        do {
-            // The key is looked up by the exact base URL, so a key is never sent to another endpoint.
-            apiKey = try KeychainStore.read(account: endpoint.account) ?? ""
-        } catch {
-            notice = "Couldn't read the API key from the Keychain."
-            return
-        }
-        guard !apiKey.isEmpty || endpoint.isLoopback else {
-            notice = "No API key is saved for \(settings.baseURL). Add one in Settings."
-            showSettings()
-            return
+        if Agent.handlesLocally(text, settings: settings) {
+            apiKey = ""
+        } else {
+            guard let endpoint = ProviderEndpoint(settings.baseURL) else {
+                notice = "Check the provider URL in Settings."
+                showSettings()
+                return
+            }
+            do {
+                // The key is looked up by the exact base URL, so a key is never sent to another endpoint.
+                apiKey = try KeychainStore.read(account: endpoint.account) ?? ""
+            } catch {
+                notice = "Couldn't read the API key from the Keychain."
+                return
+            }
+            guard !apiKey.isEmpty || endpoint.isLoopback else {
+                notice = "No API key is saved for \(settings.baseURL). Add one in Settings."
+                showSettings()
+                return
+            }
         }
         captureTarget()
+        activeRequest = text
+        activeScope = ConversationScope(settings: settings)
         goal = ""
         trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
         lastEscape = 0
@@ -163,12 +198,17 @@ final class AppModel {
         isStopping = false
         panel.allowsKey = false
         runTask = Task {
-            await handFocusToTarget()
+            // An app launch establishes its own focus. Avoid activating the previous
+            // app and waiting for it before opening the app the user asked for.
+            if !Agent.handlesLocally(text, settings: settings) {
+                await handFocusToTarget()
+            }
             if Task.isCancelled {
                 record(.stopped("Stopped before starting."))
             } else {
                 _ = await Agent.run(
                     goal: text, settings: settings, apiKey: apiKey,
+                    context: activeScope.flatMap { conversations[$0] } ?? [],
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason in await self.requestApproval(action, reason) })
@@ -184,6 +224,22 @@ final class AppModel {
         append(.info, "Stop requested")
         resolveApproval(false)
         runTask?.cancel()
+    }
+
+    /// Cancels the current run, then returns its original request as an editable draft.
+    /// It deliberately never starts another run. The user must review and submit the
+    /// revised text, preserving the usual approval and execution safeguards.
+    func stopAndRevise() {
+        guard isRunning, !isStopping else { return }
+        reviseAfterStopping = true
+        stop()
+    }
+
+    /// The arrow explicitly accepts the current partial without waiting for a pause.
+    func submitDictation() {
+        guard isListening else { return }
+        stopListening()
+        submit()
     }
 
     /// Gives keyboard focus back to the app the user was in before the agent starts typing.
@@ -208,6 +264,35 @@ final class AppModel {
         isRunning = false
         isStopping = false
         panelStorage?.allowsKey = true
+        if reviseAfterStopping {
+            reviseAfterStopping = false
+            goal = activeRequest
+            revisionContext = "Stopped. Some actions may already have run. Edit the request, verify the target, then submit when ready."
+            notice = revisionContext
+            // Stopping to edit is an explicit request to reclaim the panel, so restore
+            // keyboard focus only after the cancelled task has completely ended.
+            showPanel()
+        } else if panelStorage?.isVisible == true, !isListening {
+            focusRequest += 1
+        }
+    }
+
+    /// Starts a clean conversation. A running task remains the only authority that
+    /// can change the desktop, so reset is intentionally unavailable until it ends.
+    func resetSession() {
+        guard !isRunning else { return }
+        stopListening()
+        conversations.removeAll()
+        Agent.resetLocalHistory()
+        goal = ""
+        notice = nil
+        trail.removeAll()
+        target = nil
+        targetName = nil
+        activeRequest = ""
+        activeScope = nil
+        revisionContext = nil
+        reviseAfterStopping = false
     }
 
     private func record(_ event: AgentEvent) {
@@ -233,6 +318,10 @@ final class AppModel {
         case .finished(let summary):
             if trail.last?.kind == .assistant, trail.last?.detail == summary { trail.removeLast() }
             append(.finished, "Finished", summary)
+            if let activeScope, !activeRequest.isEmpty {
+                conversations[activeScope, default: []].append(ConversationTurn(request: activeRequest, report: summary))
+                conversations[activeScope] = ConversationContext.bounded(conversations[activeScope] ?? [])
+            }
         case .stopped(let reason): append(.stopped, "Stopped", reason)
         }
     }
@@ -270,6 +359,21 @@ final class AppModel {
         continuation.resume(returning: approved)
     }
 
+    // Stop before the next step if the user takes control of another app.
+    // Pointer movement alone only interrupts active pointer motion.
+    private func installTakeoverMonitor() {
+        let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            guard !isAgentSynthetic(event), !isUserEscape(event) else { return }
+            if event.type == .keyDown && event.keyCode == escapeKeyCode { return }
+            MainActor.assumeIsolated {
+                guard let self, self.isRunning, !self.isStopping, self.pending == nil else { return }
+                self.notice = "You took control. Check the last action before continuing."
+                self.stop()
+            }
+        }) { monitors.append(monitor) }
+    }
+
     // MARK: Esc Esc
 
     private func installEscapeMonitors() {
@@ -298,6 +402,7 @@ final class AppModel {
     }
 
     private func escapePressed(at time: TimeInterval) {
+        if isListening { stopListening(); return }
         guard isRunning else { return }
         if time - lastEscape <= 1 {
             lastEscape = 0
@@ -310,6 +415,7 @@ final class AppModel {
     // MARK: Dictation
 
     func toggleListening() {
+        guard !isRunning else { return }
         if isListening { return stopListening() }
         guard Permission.microphone.status == .granted, Permission.speech.status == .granted else {
             notice = "Dictation needs Microphone and Speech Recognition access."
@@ -317,46 +423,65 @@ final class AppModel {
             return
         }
         AXLiveCache.shared.warmFrontmost()
-        let transcriber = AppleSpeechTranscriber()
+        beginListening(with: AppleSpeechTranscriber(endOnSilence: runAfterSpeaking))
+    }
+
+    func beginListening(with source: any SpeechTranscriber) {
+        guard !isRunning, !isListening else { return }
         let prefix = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        transcriber.onFinish = { [weak self, weak transcriber] in
-            if self?.transcriber === transcriber { self?.stopListening() }
-        }
-        self.transcriber = transcriber
+        let automatic = runAfterSpeaking
+        transcriber = source
         isListening = true
         notice = nil
-        Task {
+        source.onFinish = { [weak self, weak source] final in
+            guard let self, let source, self.transcriber === source else { return }
+            self.stopListening()
+            let spoken = final.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard spoken.contains(where: { $0.isLetter || $0.isNumber }) else { return }
+            let command = spoken.lowercased().trimmingCharacters(in: .punctuationCharacters)
+            if automatic && ["cancel", "stop", "never mind", "nevermind"].contains(command) {
+                self.goal = prefix
+                return
+            }
+            self.goal = prefix.isEmpty ? spoken : prefix + " " + spoken
+            if automatic { self.submit() }
+        }
+        Task { [weak self, weak source] in
+            guard let self, let source, self.transcriber === source else { return }
             do {
-                try await transcriber.start(
-                    onText: { text in
-                        guard self.transcriber === transcriber else { return }
+                try await source.start(
+                    onText: { [weak self, weak source] text in
+                        guard let self, let source, self.transcriber === source else { return }
                         self.goal = prefix.isEmpty ? text : prefix + " " + text
                     },
-                    onError: { message in
-                        guard self.transcriber === transcriber else { return }
+                    onError: { [weak self, weak source] message in
+                        guard let self, let source, self.transcriber === source else { return }
                         self.notice = message
                         self.stopListening()
                     })
-                if self.transcriber !== transcriber { transcriber.stop() }
+                if self.transcriber !== source { source.stop() }
             } catch {
-                guard self.transcriber === transcriber else { return }
-                notice = "Couldn't start dictation."
-                stopListening()
+                guard self.transcriber === source else { return }
+                self.notice = "Couldn't start dictation."
+                self.stopListening()
             }
         }
     }
 
     func stopListening() {
-        transcriber?.stop()
+        let source = transcriber
         transcriber = nil
         isListening = false
+        source?.onFinish = nil
+        source?.stop()
     }
 
     // MARK: Settings
 
     func updateSettings(_ new: AgentSettings) {
+        if settings != new { Agent.resetLocalHistory() }
         settings = new
-        if let data = try? JSONEncoder().encode(new) { UserDefaults.standard.set(data, forKey: Keys.settings) }
+        if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }
     }
 
     func recordHotKey() {
@@ -391,7 +516,7 @@ final class AppModel {
         if HotKey.register(spec) {
             hotKey = spec
             hotKeyError = nil
-            if let data = try? JSONEncoder().encode(spec) { UserDefaults.standard.set(data, forKey: Keys.hotKey) }
+            if let data = try? JSONEncoder().encode(spec) { defaults.set(data, forKey: Keys.hotKey) }
         } else {
             hotKeyError = "\(spec.label) is unavailable. Try another shortcut."
             _ = HotKey.register(hotKey)
