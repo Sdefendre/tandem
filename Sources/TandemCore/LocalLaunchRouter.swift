@@ -62,23 +62,3 @@ enum LocalLaunchRouter {
         return applications[app].map(Action.openApp)
     }
 }
-
-@MainActor
-final class LocalLaunchPlanner: Planner {
-    private let action: Action
-    private let appName: String
-    private var result: ActionResult?
-
-    init(action: Action) {
-        self.action = action
-        if case .openApp(let name) = action { appName = name } else { appName = "app" }
-    }
-
-    func next() async throws -> Action {
-        guard let result else { return action }
-        if result.failed { return .done("Couldn't open \(appName). \(result.text)") }
-        return .done("Opened \(appName).")
-    }
-
-    func observe(_ result: ActionResult) { self.result = result }
-}

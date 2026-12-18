@@ -262,6 +262,10 @@ final class MacExecutor: Executor {
 
 @MainActor
 public enum Agent {
+    public static func resetLocalHistory() {
+        LocalCommandRouter.shared.resetHistory()
+    }
+
     public static func handlesLocally(_ request: String, settings: Settings) -> Bool {
         LocalLaunchRouter.permittedAction(for: request, settings: settings) != nil
     }
@@ -292,7 +296,7 @@ public enum Agent {
                                 highlight: @escaping @MainActor (CGPoint, String) -> Void,
                                 onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
         if let action = LocalCommandRouter.shared.routeLaunch(goal, settings: settings) {
-            return (LocalLaunchPlanner(action: action), MacExecutor())
+            return (LocalFastPathPlanner(action), MacExecutor())
         }
         if let route = await LocalCommandRouter.shared.route(goal, settings: settings) {
             let executor = MacExecutor()

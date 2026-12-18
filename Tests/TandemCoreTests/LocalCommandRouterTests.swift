@@ -43,6 +43,24 @@ struct LocalCommandRouterTests {
         #expect(await local.route("again")?.action == .openApp("Calendar"))
     }
 
+    @Test func resetClearsBothRepeatForms() async {
+        let local = router()
+        _ = await local.route("scroll down")
+        local.resetHistory()
+        #expect(await local.route("again") == nil)
+        #expect(await local.route("a little more") == nil)
+    }
+
+    @Test func localLaunchFinishesInOneStep() async {
+        let recorder = Recorder()
+        var settings = Settings()
+        settings.maxSteps = 1
+        let ok = await recorder.run(.openApp("Calendar"), settings: settings, approve: true)
+        #expect(ok)
+        #expect(recorder.executed == [.openApp("Calendar")])
+        #expect(recorder.stopped.isEmpty)
+    }
+
     @Test func scrollCommands() async {
         let local = router()
         #expect(await local.route("scroll down")?.action == .scroll(direction: .down, amount: 5))
