@@ -3,16 +3,18 @@ import Foundation
 @MainActor
 enum AgentLoop {
     static func run(planner: Planner, executor: Executor, settings: Settings,
+                    live: LiveSource? = nil,
                     onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
-        await run(prepare: { (planner, executor) }, settings: settings, onEvent: onEvent, confirm: confirm)
+        await run(prepare: { (planner, executor) }, settings: settings, live: live, onEvent: onEvent, confirm: confirm)
     }
 
     // Resolving a local command may require a cold Accessibility traversal.
     static func run(prepare: @escaping @MainActor () async throws -> (any Planner, any Executor),
-                    settings: Settings, onEvent: @escaping Trail,
+                    settings: Settings, live: LiveSource? = nil, onEvent: @escaping Trail,
                     confirm: @escaping Approval) async -> Bool {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
+        var captureError: AgentError?
         let work = Task {
             func check() throws {
                 try Task.checkCancellation()
@@ -21,9 +23,26 @@ enum AgentLoop {
             do {
                 try check()
                 let (planner, executor) = try await prepare()
+                if settings.liveVision {
+                    _ = try settings.provider()
+                    guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
+                }
+                var refresh = false
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
-                    let action = try await planner.next()
+                    let action: Action
+                    if let live, live.active, let planner = planner as? LivePlanner {
+                        let frame = try await live.reviewedFrame(refresh: refresh, settings: settings, executor: executor,
+                                                                 onEvent: onEvent, confirm: confirm)
+                        try check()
+                        if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
+                        refresh = false
+                        try await live.validate()
+                        action = try await planner.next(liveImage: frame?.jpeg)
+                        try await live.validate()
+                    } else {
+                        action = try await planner.next()
+                    }
                     try check()
                     onEvent(.call(action))
                     try check()
@@ -33,6 +52,11 @@ enum AgentLoop {
                     }
                     guard settings.permits(action.name) else {
                         throw AgentError.invalidCall
+                    }
+                    if settings.liveVision, action == .screenshot {
+                        guard live?.active == true else { throw AgentError.windowChanged }
+                        refresh = true
+                        continue
                     }
                     let target = executor.context(for: action)
                     if let reason = Policy.reason(for: action, context: target) {
@@ -49,6 +73,7 @@ enum AgentLoop {
                         }
                     }
                     try check()
+                    if let live, live.active { try await live.validate() }
                     let result: ActionResult
                     do {
                         result = try await executor.execute(action)
@@ -61,6 +86,10 @@ enum AgentLoop {
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok))
                     try check()
+                    if settings.liveVision, action == .getUITree, let live {
+                        guard !result.failed else { throw AgentError.windowChanged }
+                        try await live.start()
+                    }
                     if planner is LocalFastPathPlanner {
                         // A local command has exactly one attempt and no model to recover from failure.
                         if result.failed { onEvent(.stopped(result.text)) }
@@ -72,22 +101,31 @@ enum AgentLoop {
                 throw AgentError.stepLimit
             } catch {
                 let message: String
-                if ContinuousClock.now >= deadline { message = "Timed out." }
+                if let captureError { message = captureError.localizedDescription }
+                else if ContinuousClock.now >= deadline { message = "Timed out." }
                 else if Task.isCancelled || error is CancellationError { message = "Cancelled." }
                 else { message = ((error as? AgentError) ?? .network).localizedDescription }
                 onEvent(.stopped(message))
                 return false
             }
         }
+        live?.onFailure = { error in
+            guard !work.isCancelled, ContinuousClock.now < deadline else { return }
+            captureError = error
+            work.cancel()
+        }
         let timer = Task {
             try await Task.sleep(until: deadline, clock: .continuous)
             work.cancel()
         }
         defer { timer.cancel() }
-        return await withTaskCancellationHandler {
+        let result = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
             work.cancel()
         }
+        await live?.stop()
+        live?.onFailure = { _ in }
+        return result
     }
 }

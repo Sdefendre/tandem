@@ -1,5 +1,19 @@
 import Foundation
 
+public struct LiveVisionOptions: Codable, Sendable, Equatable {
+    public var fps = 2
+    public var maxEdge = 768
+    public var threshold = 8
+    public var jpegQuality = 0.75
+
+    public init() {}
+
+    public var isValid: Bool {
+        (1...10).contains(fps) && (64...4096).contains(maxEdge)
+            && (1...255).contains(threshold) && (0...1).contains(jpegQuality)
+    }
+}
+
 public struct Settings: Codable, Sendable, Equatable {
     public var baseURL = "http://127.0.0.1:18642/v1"
     public var model = "Qwen3-1.7B-Q4_K_M"
@@ -7,11 +21,14 @@ public struct Settings: Codable, Sendable, Equatable {
     public var maxSteps = 16
     public var timeoutSeconds = 120
     public var vision = false
+    public var liveVision = false
+    public var liveOptions = LiveVisionOptions()
     public var streaming = true
     public var allowedTools: Set<String>?
 
     func permits(_ name: String) -> Bool {
         if name == "done" { return true }
+        if liveVision && !["list_apps", "get_ui_tree", "wait", "screenshot"].contains(name) { return false }
         if name == "screenshot" && !vision { return false }
         return allowedTools?.contains(name) ?? true
     }
@@ -32,6 +49,19 @@ public struct Settings: Codable, Sendable, Equatable {
         streaming = try values.decodeIfPresent(Bool.self, forKey: .streaming)
             ?? decoder.container(keyedBy: LegacyKey.self).decodeIfPresent(Bool.self, forKey: .stream)
             ?? true
+        liveVision = try values.decodeIfPresent(Bool.self, forKey: .liveVision) ?? false
+        liveOptions = try values.decodeIfPresent(LiveVisionOptions.self, forKey: .liveOptions) ?? LiveVisionOptions()
+    }
+
+    func provider() throws -> ProviderEndpoint {
+        guard let provider = ProviderEndpoint(baseURL) else { throw AgentError.invalidEndpoint }
+        if liveVision {
+            guard provider.isLoopback else { throw AgentError.remoteVision }
+            guard permits("screenshot"), permits("get_ui_tree"), liveOptions.isValid else {
+                throw AgentError.invalidVision
+            }
+        }
+        return provider
     }
 }
 

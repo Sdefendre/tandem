@@ -2,9 +2,20 @@ import Foundation
 
 enum AgentError: Error, Equatable, LocalizedError {
     case invalidCall, invalidEndpoint, invalidResponse, invalidStream, http(Int), network, stepLimit, secretInModel
+    case remoteVision, invalidVision
+    case recordingDenied, windowChanged, captureFailed, frameTimeout
+    case declined, invalidBenchmarkResponse
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
+        case .remoteVision: "Live vision requires a loopback provider."
+        case .invalidVision: "Live vision requires vision, get_ui_tree, screenshot and valid capture settings."
+        case .recordingDenied: "Screen Recording permission required."
+        case .windowChanged: "Cannot uniquely identify the inspected window. Inspect the front window again."
+        case .captureFailed: "Live window capture failed."
+        case .frameTimeout: "No fresh complete window frame arrived."
+        case .declined: "Approval declined."
+        case .invalidBenchmarkResponse: "The benchmark expected one nonempty model answer."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
         case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."
         case .invalidStream: "Invalid or incomplete event stream from the model provider."

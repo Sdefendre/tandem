@@ -14,6 +14,16 @@ final class MacExecutor: Executor {
     private var inspected: pid_t?
     private var front: NSRunningApplication? { workspace.frontmostApplication }
 
+    var inspectedWindow: WindowTarget? {
+        guard AXIsProcessTrusted(), let pid = owner, inspected == pid, front?.processIdentifier == pid,
+              let window else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        guard let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute),
+              CFEqual(window, current), let bounds = AXReader.frame(window) else { return nil }
+        return WindowTarget(pid: pid, bounds: bounds, title: AXReader.read(window, kAXTitleAttribute) as? String,
+                            element: window)
+    }
     init(cache: AXLiveCache = .shared) { self.cache = cache }
 
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
@@ -238,6 +248,18 @@ public enum Agent {
     public static func run(goal: String, settings: Settings, apiKey: String,
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
+        if settings.liveVision {
+            do {
+                let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, onEvent: onEvent)
+                let executor = MacExecutor()
+                let live = LiveObservation(executor: executor, options: settings.liveOptions)
+                return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
+                                           onEvent: onEvent, confirm: confirm)
+            } catch {
+                onEvent(.stopped(error.localizedDescription))
+                return false
+            }
+        }
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, apiKey: apiKey, highlight: highlight, onEvent: onEvent)
         }, settings: settings, onEvent: onEvent, confirm: confirm)
