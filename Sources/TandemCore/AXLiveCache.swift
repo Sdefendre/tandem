@@ -39,7 +39,7 @@ public final class AXLiveCache {
     private var order = [pid_t]() // least recently used first
     private var dirty = Set<pid_t>()
     private(set) var flush: Task<Void, Never>?
-    private var observations = [pid_t: Observation]()
+    private var observations = [pid_t: AXObservation]()
     private var activation: Activation?
 
     init(ttl: Duration = .milliseconds(1500), debounce: Duration = .milliseconds(100), capacity: Int = 24,
@@ -164,7 +164,7 @@ public final class AXLiveCache {
         order = []
     }
 
-    func attachObserver(_ pid: pid_t) -> Observation? {
+    func attachObserver(_ pid: pid_t) -> AXObservation? {
         var created: AXObserver?
         guard AXIsProcessTrusted(), AXObserverCreate(pid, axCallback, &created) == .success, let observer = created
         else { return nil }
@@ -174,7 +174,7 @@ public final class AXLiveCache {
             AXObserverAddNotification(observer, app, name as CFString, refcon.toOpaque())
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        return Observation(observer: observer, app: app, refcon: refcon)
+        return AXObservation(observer: observer, app: app, refcon: refcon)
     }
 
     // MARK: Live traversal
@@ -204,7 +204,7 @@ public final class AXLiveCache {
     }
 }
 
-/// The observer's refcon. Retained by its `Observation` and released only after the run-loop
+/// The observer's refcon. Retained by its `AXObservation` and released only after the run-loop
 /// source is removed on the main thread, so a callback can never see a freed pointer.
 @MainActor
 final class Refcon {
@@ -217,7 +217,7 @@ final class Refcon {
 }
 
 /// AX and CF references here are only used on the main thread; `detach` must run there.
-struct Observation: @unchecked Sendable {
+struct AXObservation: @unchecked Sendable {
     let observer: AXObserver
     let app: AXUIElement
     let refcon: Unmanaged<Refcon>

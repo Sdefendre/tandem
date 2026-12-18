@@ -3,14 +3,14 @@ import Foundation
 @MainActor
 enum AgentLoop {
     static func run(planner: Planner, executor: Executor, settings: Settings,
-                    live: LiveSource? = nil,
+                    live: LiveSource? = nil, corrections: Corrections? = nil,
                     onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
-        await run(prepare: { (planner, executor) }, settings: settings, live: live, onEvent: onEvent, confirm: confirm)
+        await run(prepare: { (planner, executor) }, settings: settings, live: live, corrections: corrections, onEvent: onEvent, confirm: confirm)
     }
 
     // Resolving a local command may require a cold Accessibility traversal.
     static func run(prepare: @escaping @MainActor () async throws -> (any Planner, any Executor),
-                    settings: Settings, live: LiveSource? = nil, onEvent: @escaping Trail,
+                    settings: Settings, live: LiveSource? = nil, corrections: Corrections? = nil, onEvent: @escaping Trail,
                     confirm: @escaping Approval) async -> Bool {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
@@ -30,6 +30,12 @@ enum AgentLoop {
                 var refresh = false
                 var lastActionSucceeded: Bool?
                 var createdNoteTexts = Set<String>()
+                // A correction that asks for an action needs a successful action after it.
+                @MainActor func fold() {
+                    let requests = planner.executionRequests
+                    corrections?.fold(into: planner)
+                    if planner.executionRequests != requests { lastActionSucceeded = nil }
+                }
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
                     let action: Action
@@ -40,10 +46,14 @@ enum AgentLoop {
                         if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
                         refresh = false
                         try await live.validate()
+                        fold()
                         action = try await planner.next(liveImage: frame?.jpeg)
+                        corrections?.applied(onEvent: onEvent)
                         try await live.validate()
                     } else {
+                        fold()
                         action = try await planner.next()
+                        corrections?.applied(onEvent: onEvent)
                     }
                     try check()
                     onEvent(.call(action))
@@ -96,7 +106,7 @@ enum AgentLoop {
                     } catch {
                         // macOS may already have accepted a side effect before a
                         // focus check or settling delay was interrupted.
-                        let cancelled = Task.isCancelled || error is CancellationError
+                        let cancelled = Task.isCancelled || error is CancellationError || error as? AgentError == .takeover
                         onEvent(.result(action.name, status: cancelled ? .interrupted : .failed))
                         throw error
                     }
@@ -123,6 +133,7 @@ enum AgentLoop {
                 else if ContinuousClock.now >= deadline { message = "Timed out." }
                 else if Task.isCancelled || error is CancellationError { message = "Cancelled." }
                 else { message = ((error as? AgentError) ?? .network).localizedDescription }
+                if error as? AgentError == .takeover { onEvent(.tookOver) }
                 onEvent(.stopped(message))
                 return false
             }

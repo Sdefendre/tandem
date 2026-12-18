@@ -1,0 +1,297 @@
+import AppKit
+import Testing
+@testable import TandemApp
+@testable import TandemCore
+
+@MainActor
+private final class SpokenCorrection: SpeechTranscriber {
+    var onFinish: (@MainActor (String) -> Void)?
+    var text: (@MainActor @Sendable (String) -> Void)?
+    var error: (@MainActor @Sendable (String) -> Void)?
+    var failure: Error?
+    func start(onText: @escaping @MainActor @Sendable (String) -> Void,
+               onError: @escaping @MainActor @Sendable (String) -> Void) async throws {
+        if let failure { throw failure }
+        text = onText
+        error = onError
+    }
+    func stop() {}
+}
+
+/// Drives the real panel model, run loop and chat planner against a loopback provider.
+/// The only tool offered is `wait`, so no run can change the desktop.
+@MainActor @Suite(.serialized)
+struct CorrectionFlowTests {
+    private let provider: LoopbackProvider
+    private let app: AppModel
+
+    init() async throws {
+        _ = NSApplication.shared
+        provider = try LoopbackProvider()
+        var settings = TandemCore.Settings()
+        settings.baseURL = try await provider.start()
+        settings.allowedTools = ["wait"]
+        settings.timeoutSeconds = 30
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        defaults.set(try JSONEncoder().encode(settings), forKey: "settings")
+        app = AppModel(defaults: defaults)
+    }
+
+    private func until(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func speak(_ words: String) {
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        #expect(app.isListening && app.isCorrecting)
+        source.onFinish?(words)
+    }
+
+    /// Starts a run whose first planner request waits for `provider.reply`.
+    private func startRun(_ request: String = "What is on screen right now?") async throws {
+        app.goal = request
+        app.submit()
+        #expect(app.isRunning)
+        try await until { provider.requests.count == 1 }
+    }
+
+    private func finishStopped() async throws {
+        app.stop()
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.trail.last?.kind == .stopped)
+    }
+
+    @Test func correctionJoinsTheRunningTaskWithoutCancellingIt() async throws {
+        try await startRun()
+        speak("Use the March report instead")
+        #expect(app.isRunning && !app.isListening)
+        #expect(app.corrections.pending == ["Use the March report instead"])
+        speak("and keep the window open")
+        #expect(app.corrections.pending.count == 2)
+
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c1"))
+        try await until { provider.requests.count == 2 }
+        #expect(app.isRunning)
+        #expect(app.corrections.pending.isEmpty)
+        #expect(!provider.requests[0].contains("User correction"))
+        let next = provider.requests[1]
+        let first = try #require(next.range(of: "User correction while running: Use the March report instead"))
+        let second = try #require(next.range(of: "User correction while running: and keep the window open"))
+        #expect(first.lowerBound < second.lowerBound)
+        #expect(!app.trail.contains { $0.kind == .correction }, "Not applied until its request succeeds")
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c2"))
+        try await until { provider.requests.count == 3 }
+        #expect(Array(app.trail.map(\.title).dropFirst().prefix(5))
+            == ["wait", "wait succeeded", "Correction applied", "Correction applied", "wait"])
+        #expect(app.trail.filter { $0.kind == .correction }.map(\.detail)
+            == ["Use the March report instead", "and keep the window open"])
+        #expect(!app.trail.contains { $0.kind == .stopped })
+        try await finishStopped()
+    }
+
+    @Test func stopDiscardsQueuedCorrections() async throws {
+        try await startRun()
+        speak("Open the other folder")
+        let draft = SpokenCorrection()
+        app.beginListening(with: draft)
+        let late = try #require(draft.onFinish)
+        app.stop()
+        #expect(app.corrections.pending.isEmpty && !app.isListening)
+        late("This arrives too late")
+        #expect(app.corrections.pending.isEmpty)
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.trail.last?.detail == "Cancelled.")
+        #expect(!app.trail.contains { $0.kind == .correction })
+        #expect(app.goal.isEmpty && app.notice == nil)
+    }
+
+    @Test func pointerTakeoverDiscardsCorrectionsLikeStop() async throws {
+        try await startRun()
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c1"))
+        try await until { provider.requests.count == 2 }
+        speak("Open the other folder")
+        let draft = SpokenCorrection()
+        app.beginListening(with: draft)
+        let late = try #require(draft.onFinish)
+        // The run loop reports a pointer takeover with this event, then stops.
+        app.record(.tookOver)
+        #expect(app.isStopping && app.corrections.pending.isEmpty && !app.isListening)
+        late("This arrives too late")
+        #expect(app.corrections.pending.isEmpty)
+        provider.reply("{}")
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.goal.isEmpty && app.notice == AgentEvent.takeoverReason)
+    }
+
+    @Test func appliedCorrectionsJoinTheFollowUpContext() async throws {
+        try await startRun("Summarize the open report window")
+        speak("Use the March report instead")
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c1"))
+        try await until { provider.requests.count == 2 }
+        provider.reply(#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"d1","type":"function","function":{"name":"done","arguments":"{\"message\":\"March summarized.\"}"}}]}}]}"#)
+        try await until { !app.isRunning }
+        #expect(app.trail.last?.kind == .finished)
+        app.goal = "Now the April one"
+        app.submit()
+        try await until { provider.requests.count == 3 }
+        #expect(provider.requests[2].contains("Correction while running: Use the March report instead"))
+        try await finishStopped()
+    }
+
+    @Test func recognitionFailureKeepsThePartialAsAFollowUpDraft() async throws {
+        try await startRun()
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.error != nil }
+        source.text?("Use the March")
+        source.error?("Speech recognition did not finish. Check the draft before running it.")
+        #expect(!app.isListening && app.isRunning)
+        #expect(app.corrections.pending.isEmpty, "A partial never joins the run")
+        #expect(app.notice?.contains("follow-up draft") == true)
+        try await finishStopped()
+        #expect(app.goal == "Use the March", "Never runs by itself")
+        #expect(provider.requests.count == 1)
+    }
+
+    private func failRecognition(after partial: String) async throws {
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.error != nil }
+        source.text?(partial)
+        source.error?("Speech recognition did not finish.")
+    }
+
+    @Test func followUpDraftKeepsSpokenOrder() async throws {
+        try await startRun()
+        speak("Use the March report")
+        try await failRecognition(after: "and the April")
+        speak("then compare them")
+        provider.reply(#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"d1","type":"function","function":{"name":"done","arguments":"{\"message\":\"Done.\"}"}}]}}]}"#)
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.goal == "Use the March report and the April then compare them")
+    }
+
+    @Test func reviseKeepsASavedPartial() async throws {
+        try await startRun()
+        try await failRecognition(after: "Use the March")
+        app.stopAndRevise()
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.goal == "What is on screen right now? Use the March")
+    }
+
+    @Test func reviseStaysAvailableWhileSpeakingACorrection() async throws {
+        try await startRun()
+        app.beginListening(with: SpokenCorrection())
+        #expect(app.isCorrecting && app.showsRevise)
+        app.stopAndRevise()
+        #expect(!app.isListening)
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(!app.showsRevise && app.goal == "What is on screen right now?")
+    }
+
+    @Test func inFlightCorrectionIsExposedUntilApplied() async throws {
+        try await startRun()
+        speak("Use the March report instead")
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c1"))
+        try await until { provider.requests.count == 2 }
+        #expect(app.corrections.sending == ["Use the March report instead"] && app.corrections.pending.isEmpty)
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c2"))
+        try await until { provider.requests.count == 3 }
+        #expect(app.corrections.sending.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func missingSpeechAccessDuringARunNeverOpensPermissions() async throws {
+        app.dictationAllowed = { false }
+        try await startRun()
+        app.toggleListening()
+        #expect(!app.isListening && app.isRunning)
+        #expect(app.notice?.contains("Microphone and Speech Recognition") == true)
+        #expect(!NSApp.windows.contains { $0.title == "Tandem Permissions" && $0.isVisible })
+        try await finishStopped()
+    }
+
+    @Test func correctionCaptureIsOnDeviceOnly() async throws {
+        #expect(!app.makeTranscriber().requiresOnDevice)
+        try await startRun()
+        #expect(app.makeTranscriber().requiresOnDevice)
+        let source = SpokenCorrection()
+        source.failure = SpeechError.onDeviceUnavailable
+        app.beginListening(with: source)
+        try await until { !app.isListening }
+        #expect(app.notice == SpeechError.onDeviceUnavailable.errorDescription)
+        #expect(app.corrections.pending.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func escapeTwiceStillStopsWhileCorrecting() async throws {
+        try await startRun()
+        speak("Open the other folder")
+        app.beginListening(with: SpokenCorrection())
+        app.escapePressed(at: 10)
+        #expect(!app.isListening && app.isRunning, "The first press cancels only the spoken correction")
+        app.escapePressed(at: 10.5)
+        #expect(app.isStopping && app.corrections.pending.isEmpty)
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.trail.last?.detail == "Cancelled.")
+        #expect(app.goal.isEmpty && app.notice == nil)
+    }
+
+    @Test func correctionThatMissesTheLastStepBecomesAFollowUpDraft() async throws {
+        try await startRun()
+        speak("Also list the open windows")
+        provider.reply(#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"d1","type":"function","function":{"name":"done","arguments":"{\"message\":\"Finder is open.\"}"}}]}}]}"#)
+        try await until { !app.isRunning }
+        provider.stop()
+        #expect(app.trail.last?.kind == .finished)
+        #expect(provider.requests.count == 1)
+        #expect(app.goal == "Also list the open windows")
+        #expect(app.notice?.contains("submit it as a follow-up") == true)
+        #expect(app.corrections.pending.isEmpty)
+        #expect(!app.isRunning, "A follow-up draft never starts a run by itself")
+    }
+
+    @Test func idleDictationIsNotACorrection() throws {
+        let source = SpokenCorrection()
+        app.runAfterSpeaking = false
+        app.beginListening(with: source)
+        #expect(app.isListening && !app.isCorrecting)
+        source.onFinish?("Open Notes")
+        provider.stop()
+        #expect(app.goal == "Open Notes" && !app.isRunning && app.corrections.pending.isEmpty)
+    }
+
+    /// Writes the Before/After panel evidence. Opt in with TANDEM_RENDER_EVIDENCE=<directory>.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_RENDER_EVIDENCE"] != nil))
+    func renderPanelWithCorrections() async throws {
+        let directory = try #require(ProcessInfo.processInfo.environment["TANDEM_RENDER_EVIDENCE"])
+        app.showPanel()
+        defer { app.hidePanel() }
+        try await startRun("Summarize the open report window")
+        speak("Use the March report instead")
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c1"))
+        try await until { provider.requests.count == 2 }
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":20}"#, id: "c2"))
+        try await until { provider.requests.count == 3 }
+        speak("and keep the window open")
+        try await Task.sleep(for: .milliseconds(600))
+        let view = try #require(app.panel.contentView)
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("after-running-panel.png")
+        try rep.representation(using: .png, properties: [:])?.write(to: url)
+        try await finishStopped()
+    }
+}

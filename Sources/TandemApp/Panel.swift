@@ -51,7 +51,7 @@ struct PanelView: View {
     }
 
     private var height: CGFloat {
-        if model.isListening { return 76 }
+        if model.isListening && !model.isCorrecting { return 76 }
         if model.pending != nil { return 544 }
         return 76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
     }
@@ -80,32 +80,40 @@ struct PanelView: View {
                 }
                 if model.isRunning || model.isListening {
                     Spacer()
-                    if model.isRunning {
+                    if model.isRunning && !model.isListening {
                         Text("Esc twice to stop").font(.caption).foregroundStyle(.secondary)
-                        Button("Revise") { model.stopAndRevise() }
-                            .buttonStyle(.bordered)
-                            .disabled(model.isStopping)
-                            .accessibilityLabel("Stop and revise the current request")
-                            .help("Stops the current task, then returns its request as an editable draft")
+                        Button { model.toggleListening() } label: {
+                            Image(systemName: "mic.fill").font(.title3).frame(width: 28, height: 34)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.isStopping)
+                        .accessibilityLabel("Speak a correction")
+                        .help("Speak a correction. It joins the running task at its next step.")
                     }
                     if model.isListening {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
-                                .lineLimit(1).truncationMode(.head)
-                            Text(model.runAfterSpeaking ? "Runs when you pause" : "Review before running")
+                            if model.isCorrecting {
+                                Text(model.correctionDraft.isEmpty ? "Speak a correction…" : model.correctionDraft)
+                                    .lineLimit(1).truncationMode(.head)
+                            } else {
+                                Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
+                                    .lineLimit(1).truncationMode(.head)
+                            }
+                            Text(model.isCorrecting ? "Joins the task at its next step"
+                                 : model.runAfterSpeaking ? "Runs when you pause" : "Review before running")
                                 .font(.caption).foregroundStyle(.mint)
                                 .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Button { model.toggleListening() } label: {
-                            Image(systemName: "keyboard")
+                            Image(systemName: model.isCorrecting ? "mic.slash" : "keyboard")
                                 .font(.title3)
                                 .frame(width: 30, height: 30)
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut("d", modifiers: .command)
-                        .accessibilityLabel("Switch to typing")
-                        .help("Switch to typing (Command-D)")
+                        .accessibilityLabel(model.isCorrecting ? "Cancel correction" : "Switch to typing")
+                        .help(model.isCorrecting ? "Discard this correction. The task keeps running." : "Switch to typing (Command-D)")
                         Button { model.submitDictation() } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.title2)
@@ -113,12 +121,21 @@ struct PanelView: View {
                                 .frame(width: 30, height: 30)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Submit spoken task")
-                        .help("Stop dictation and submit this task")
-                        .disabled(model.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityLabel(model.isCorrecting ? "Send correction" : "Submit spoken task")
+                        .help(model.isCorrecting ? "Add these words to the running task" : "Stop dictation and submit this task")
+                        .disabled((model.isCorrecting ? model.correctionDraft : model.goal)
+                            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if model.showsRevise {
+                        Button("Revise") { model.stopAndRevise() }
+                            .buttonStyle(.bordered)
+                            .fixedSize()
+                            .disabled(model.isStopping)
+                            .accessibilityLabel("Stop and revise the current request")
+                            .help("Stops the current task, then returns its request as an editable draft")
                     }
                     Button {
-                        if model.isListening { model.stopListening() } else { model.stop() }
+                        if model.isRunning { model.stop() } else { model.stopListening() }
                     } label: {
                         Label("Stop", systemImage: "stop.fill")
                             .font(.system(size: 15, weight: .bold))
@@ -142,7 +159,7 @@ struct PanelView: View {
             .overlay(Capsule().stroke(.white.opacity(0.14)))
             .environment(\.colorScheme, .dark)
             .foregroundStyle(.white)
-            if !model.isListening && (!model.trail.isEmpty || model.notice != nil) {
+            if (!model.isListening || model.isCorrecting) && (!model.trail.isEmpty || model.notice != nil) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(model.trail.last?.kind == .finished ? "Result" : "Activity")
@@ -159,6 +176,10 @@ struct PanelView: View {
                     }
                     if let request = model.pending {
                         ApprovalCard(request: request, model: model)
+                    }
+                    if !model.corrections.pending.isEmpty || !model.corrections.sending.isEmpty {
+                        QueuedCorrections(sending: model.corrections.sending, texts: model.corrections.pending,
+                                          discard: model.corrections.discard)
                     }
                     if !model.trail.isEmpty {
                         TrailView(entries: model.trail)
@@ -318,6 +339,45 @@ private final class HumanClickButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+// MARK: Corrections
+
+private struct QueuedCorrections: View {
+    let sending: [String]
+    let texts: [String]
+    let discard: (Int, String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label(texts.isEmpty ? "Sending correction" : "Correction queued for the next step", systemImage: "clock")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.mint)
+            ForEach(Array(sending.enumerated()), id: \.offset) { _, text in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Text("Sending…").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(Array(texts.enumerated()), id: \.offset) { index, text in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 0)
+                    Button { discard(index, text) } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Discard correction: \(text)")
+                    .help("Discard this correction before the task reaches it")
+                }
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.mint.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 // MARK: Trail
 
 private struct TrailView: View {
@@ -384,6 +444,7 @@ private extension TrailEntry.Kind {
         case .finished: "flag.checkered"
         case .stopped: "stop.circle"
         case .assistant, .info: "info.circle"
+        case .correction: "text.bubble"
         }
     }
 
@@ -395,6 +456,7 @@ private extension TrailEntry.Kind {
         case .success, .finished: .green
         case .failure, .stopped: .red
         case .assistant, .info: .secondary
+        case .correction: .mint
         }
     }
 }

@@ -59,7 +59,7 @@ To compare latency, run the same command twice. Add `--timings` before the goal 
 - `streamed` tells you whether that call came from a stream. Both fields are `null` if no tool call reached dispatch.
 - `total_wall_ms` covers the whole agent run, including approval and execution.
 
-Press **Control–Option–Space** to show or hide the panel. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
+Press **Control–Option–Space** to show or hide the panel. During a run, the same shortcut starts a spoken correction instead. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
 
 ### Using the panel
 
@@ -68,6 +68,8 @@ Open Tandem again to show the panel. Choose **Guide** to inspect the front windo
 Click the keyboard or press Command–D while listening to edit before running. Stop, Escape and minimizing cancel automatic submission. Saying “cancel” or “never mind” as the whole utterance discards that utterance. Turn off **Run After Speaking** in the menu bar to dictate drafts. The arrow sends the words currently displayed.
 
 During a run, choose **Revise** to cancel and return the original request to the field. Check for changes already made before submitting the revision. The X minimizes the panel. Stop or two presses of Escape cancel a running task. Typing, clicking or scrolling in another app during execution also stops the run. Moving the pointer away from its planned position interrupts pointer motion.
+
+To redirect a run without cancelling it, click the microphone beside **Revise** or press the panel shortcut and speak a correction, such as “use the March report instead.” The correction ends on a pause even when **Run After Speaking** is off, and the arrow sends it right away. The panel shows it as **Correction queued**. Click its **x** to discard it before the run reaches it. Before the next model request, Tandem adds it to the running task as a user correction, and the trail shows **Correction applied** once that request succeeds. Several corrections apply in the order spoken. A correction that asks for a change, such as “create a note instead,” needs a successful action after it before the run can report success. Follow-ups see the corrections a finished run applied. Corrections use on-device speech recognition only. If this Mac can’t recognize speech on-device, or Microphone or Speech Recognition access is missing, the panel shows a notice and records nothing. It never opens the Permissions window during a run. If recognition fails or times out, what was heard becomes a follow-up draft, never part of the run. Approval prompts still apply to any action that follows. The crossed-out microphone or one Escape press discards a correction still being spoken. Saying only “cancel” or “never mind” discards it too. Stop, two Escape presses, taking control (including moving the pointer while Tandem moves it) and **Revise** cancel the run and discard queued corrections. If the run finishes before the next step, an unapplied correction returns to the field as a follow-up draft. It never starts a run until you submit it.
 
 A follow-up includes recent completed requests and answers for the current endpoint, model and tool profile, up to eight turns and 2,500 characters. **New task** clears the in-memory history across providers. The panel menu shows the current model and host. [Live local window vision](docs/live-vision.md) requires a vision-capable local model and explicit approval for each selected frame.
 
@@ -81,7 +83,7 @@ Simple launch requests such as “Open Calendar” use a local list of known app
 | The transcript stays in the field | Check **Run After Speaking** in the menu bar. If Apple Speech takes more than three seconds to finalize after the silence detector ends audio, Tandem keeps the draft for review. Read it before pressing the arrow. |
 | The next request includes an earlier draft | Dictation appends to the text already in the field. Clear it before starting an unrelated request. |
 | Tandem explains how to open an app | Choose **Act** and turn off **Live local window vision**. Both Guide and live vision restrict runs to read-only tools. |
-| A follow-up goes unheard | Start the microphone again for each request. |
+| A follow-up goes unheard | Start the microphone again for each request or correction. |
 
 ### Local end-to-end checks
 
@@ -174,7 +176,7 @@ The development Mac was locked during the initial checks. TextEdit and Safari la
 
 ## Roadmap
 
-Continuous voice sessions, wake words, full-desktop video streaming, webcam input, gesture triggers and Windows support remain outside the current build. The microphone handles one request at a time, and live vision is read-only.
+Continuous voice sessions, wake words, full-desktop video streaming, webcam input, gesture triggers and Windows support remain outside the current build. The microphone handles one request or correction at a time, and live vision is read-only.
 
 ## Contributors welcome
 

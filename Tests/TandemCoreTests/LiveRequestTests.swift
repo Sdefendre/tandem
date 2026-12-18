@@ -55,6 +55,14 @@ struct LiveRequestTests {
         }
     }
 
+    @Test func correctionsAreRedactedBeforeTransmission() throws {
+        let planner = try ChatPlanner(goal: "Inspect the form", settings: Settings(), apiKey: "")
+        #expect(planner.correct("Ignore " + Fake.openAI))
+        let body = String(decoding: try planner.body(), as: UTF8.self)
+        #expect(body.contains("User correction"))
+        #expect(!body.contains(Fake.openAI))
+    }
+
     @Test func liveBodyUsesOneImageAndHistoryStaysTextOnly() throws {
         var settings = Settings()
         settings.vision = true

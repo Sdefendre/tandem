@@ -271,6 +271,7 @@ public enum Agent {
     }
 
     public static func run(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
+                           corrections: Corrections? = nil,
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         if settings.liveVision {
@@ -279,7 +280,7 @@ public enum Agent {
                 let executor = MacExecutor()
                 executor.highlight = highlight
                 let live = LiveObservation(executor: executor, options: settings.liveOptions)
-                return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
+                return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live, corrections: corrections,
                                            onEvent: onEvent, confirm: confirm)
             } catch {
                 onEvent(.stopped(error.localizedDescription))
@@ -288,7 +289,7 @@ public enum Agent {
         }
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, apiKey: apiKey, context: context, highlight: highlight, onEvent: onEvent)
-        }, settings: settings, onEvent: onEvent, confirm: confirm)
+        }, settings: settings, corrections: corrections, onEvent: onEvent, confirm: confirm)
     }
 
     private static func prepare(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn],

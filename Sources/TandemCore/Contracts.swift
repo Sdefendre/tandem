@@ -146,6 +146,13 @@ public enum AgentEvent: Sendable {
     case result(String, status: ToolStatus) // tool name only
     case finished(String)
     case stopped(String)
+    /// A spoken correction reached the planner in a request that succeeded.
+    case corrected(String)
+    /// The user moved the pointer during agent pointer motion. A `stopped` event follows.
+    case tookOver
+
+    /// The stop reason when the user moved the pointer during agent pointer motion.
+    public static let takeoverReason = "You took control. Check the last action before continuing."
 }
 
 public typealias Trail = @MainActor (AgentEvent) -> Void
@@ -156,13 +163,19 @@ public typealias Approval = @MainActor (Action, String) async -> Bool
     func observe(_ result: ActionResult)
     /// Whether this request explicitly asked Tandem to carry out a desktop action.
     var requiresObservedAction: Bool { get }
+    /// How many times the request or its corrections explicitly asked for a desktop action.
+    var executionRequests: Int { get }
     /// A clarification or an honest blocker may conclude an execution request before an action runs.
     func allowsCompletionWithoutAction(_ summary: String) -> Bool
+    /// Adds a user correction to the running request. Returns false when this planner cannot revise its plan.
+    func correct(_ text: String) -> Bool
 }
 
 public extension Planner {
     var requiresObservedAction: Bool { false }
+    var executionRequests: Int { 0 }
     func allowsCompletionWithoutAction(_ summary: String) -> Bool { true }
+    func correct(_ text: String) -> Bool { false }
 }
 
 @MainActor public protocol Executor {
