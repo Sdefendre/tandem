@@ -4,12 +4,12 @@ import Foundation
 enum AgentLoop {
     static func run(planner: Planner, executor: Executor, settings: Settings,
                     onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
-        await run(makePlanner: { planner }, executor: executor, settings: settings, onEvent: onEvent, confirm: confirm)
+        await run(prepare: { (planner, executor) }, settings: settings, onEvent: onEvent, confirm: confirm)
     }
 
     // Resolving a local command may require a cold Accessibility traversal.
-    static func run(makePlanner: @escaping @MainActor () async throws -> any Planner,
-                    executor: Executor, settings: Settings, onEvent: @escaping Trail,
+    static func run(prepare: @escaping @MainActor () async throws -> (any Planner, any Executor),
+                    settings: Settings, onEvent: @escaping Trail,
                     confirm: @escaping Approval) async -> Bool {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
@@ -20,7 +20,7 @@ enum AgentLoop {
             }
             do {
                 try check()
-                let planner = try await makePlanner()
+                let (planner, executor) = try await prepare()
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
                     let action = try await planner.next()

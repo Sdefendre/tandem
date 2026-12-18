@@ -214,15 +214,28 @@ public enum Agent {
     public static func run(goal: String, settings: Settings, apiKey: String,
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
-        let executor = MacExecutor()
-        executor.highlight = highlight
-        return await AgentLoop.run(makePlanner: {
-            if let route = await LocalCommandRouter.shared.route(goal) {
-                if let window = route.window { executor.adopt(window) }
-                return LocalFastPathPlanner(route.action)
-            }
-            try Task.checkCancellation()
-            return try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
-        }, executor: executor, settings: settings, onEvent: onEvent, confirm: confirm)
+        return await AgentLoop.run(prepare: {
+            try await prepare(goal: goal, settings: settings, apiKey: apiKey, highlight: highlight, onEvent: onEvent)
+        }, settings: settings, onEvent: onEvent, confirm: confirm)
+    }
+
+    private static func prepare(goal: String, settings: Settings, apiKey: String,
+                                highlight: @escaping @MainActor (CGPoint, String) -> Void,
+                                onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
+        if let route = await LocalCommandRouter.shared.route(goal) {
+            let executor = MacExecutor()
+            executor.highlight = highlight
+            if let window = route.window { executor.adopt(window) }
+            return (LocalFastPathPlanner(route.action), executor)
+        }
+        try Task.checkCancellation()
+        do {
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
+            let executor = MacExecutor()
+            executor.highlight = highlight
+            return (planner, executor)
+        } catch {
+            throw AgentError.invalidEndpoint
+        }
     }
 }

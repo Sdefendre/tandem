@@ -179,10 +179,10 @@ struct LocalCommandRouterTests {
             try? await Task.sleep(for: .seconds(5))
             return nil
         })
-        let ok = await AgentLoop.run(makePlanner: {
+        let ok = await AgentLoop.run(prepare: {
             _ = await local.route("click Save")
-            return LocalFastPathPlanner(.listApps)
-        }, executor: recorder, settings: settings, onEvent: {
+            return (LocalFastPathPlanner(.listApps), recorder)
+        }, settings: settings, onEvent: {
             if case .stopped(let reason) = $0 { recorder.stopped = reason }
         }, confirm: { _, _ in true })
         #expect(!ok)
