@@ -25,7 +25,9 @@ struct PendingApproval: Identifiable {
 final class AppModel {
     private(set) var settings: AgentSettings
     private(set) var hotKey: HotKeySpec
-    var guideOnly = false
+    var guideOnly = false {
+        didSet { if oldValue != guideOnly { Agent.resetLocalHistory() } }
+    }
     var runAfterSpeaking: Bool {
         didSet { defaults.set(runAfterSpeaking, forKey: Keys.runAfterSpeaking) }
     }
@@ -281,6 +283,7 @@ final class AppModel {
         guard !isRunning else { return }
         stopListening()
         conversations.removeAll()
+        Agent.resetLocalHistory()
         goal = ""
         notice = nil
         trail.removeAll()
@@ -476,6 +479,7 @@ final class AppModel {
     // MARK: Settings
 
     func updateSettings(_ new: AgentSettings) {
+        if settings != new { Agent.resetLocalHistory() }
         settings = new
         if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }
     }
