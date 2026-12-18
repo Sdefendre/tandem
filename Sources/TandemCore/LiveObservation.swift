@@ -159,10 +159,7 @@ final class LiveObservation: LiveSource {
     func nextFrame() async throws -> LiveFrame? {
         try await validate()
         guard let output = session?.output else { throw AgentError.windowChanged }
-        if lastTaken != 0, try await output.latest() == lastTaken {
-            return nil
-        }
-        let frame = try await output.next(after: lastTaken)
+        guard let frame = try await output.nextSelected(after: lastTaken) else { return nil }
         try await validate()
         guard let session, let window = session.target.element else { throw AgentError.windowChanged }
         // The stream may hold a selected JPEG from an earlier turn. Use it only as a change
@@ -187,6 +184,7 @@ final class LiveObservation: LiveSource {
 
     static func freshFrame(window: CGRect, quality: Double, selectionMS: Double,
                            masks: () async throws -> [CGRect], capture: () async throws -> CGImage) async throws -> LiveFrame {
+        let captureStart = ContinuousClock.now
         let before = try await masks()
         try Task.checkCancellation()
         let image = try await capture()
@@ -200,10 +198,12 @@ final class LiveObservation: LiveSource {
               let data = NSBitmapImageRep(cgImage: result)
                 .representation(using: .jpeg, properties: [.compressionFactor: quality])
         else { throw AgentError.captureFailed }
+        let captureTime = captureStart.duration(to: start).components
         let elapsed = start.duration(to: .now).components
         return LiveFrame(jpeg: data, size: FrameSize(width: image.width, height: image.height),
                          capturedAt: captured, selectionMS: selectionMS,
-                         encodeMS: Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+                         encodeMS: Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15,
+                         freshCaptureMS: Double(captureTime.seconds) * 1000 + Double(captureTime.attoseconds) / 1e15)
     }
 
     func stop() async {

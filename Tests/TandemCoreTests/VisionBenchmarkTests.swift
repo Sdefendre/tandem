@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct VisionBenchmarkTests {
     let frame = LiveFrame(jpeg: Data([1, 2, 3]), size: FrameSize(width: 448, height: 252),
-                          capturedAt: 1, selectionMS: 2.5, encodeMS: 1.5)
+                          capturedAt: 1, selectionMS: 2.5, encodeMS: 1.5, freshCaptureMS: 7)
 
     @Test func fixedPromptAndOnlyNumericalResults() throws {
         let body = VisionBenchmark.request(model: "fixture", jpeg: frame.jpeg)
@@ -17,7 +17,7 @@ struct VisionBenchmarkTests {
         let reply = Data(#"{"choices":[{"message":{"content":"data:image/jpeg;base64,AQID"}}],"usage":{"prompt_tokens":51}}"#.utf8)
         let metrics = try VisionBenchmark.metrics(frame: frame, response: reply, elapsed: 25.2)
         #expect(metrics == ["width": 448, "height": 252, "capture_to_selected_ms": 2.5, "encode_ms": 1.5,
-                            "jpeg_bytes": 3, "vlm_ms": 25.2, "prompt_tokens": 51])
+                            "fresh_capture_ms": 7, "jpeg_bytes": 3, "vlm_ms": 25.2, "prompt_tokens": 51])
     }
 
     @Test func missingUsageAndFailedAnswersDoNotBecomeZeroSamples() throws {
