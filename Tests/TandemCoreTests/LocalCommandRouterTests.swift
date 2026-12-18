@@ -32,6 +32,17 @@ private final class Recorder: Executor {
 
 @MainActor
 struct LocalCommandRouterTests {
+    @Test func commonLaunchReplacesPreviousRepeatAndDeniedCommandsDoNot() async {
+        let local = router(apps: ["Calendar"])
+        _ = await local.route("scroll down")
+        #expect(local.routeLaunch("open my calendar", settings: Settings()) == .openApp("Calendar"))
+        var restricted = Settings()
+        restricted.allowedTools = ["list_apps"]
+        #expect(local.routeLaunch("open Safari", settings: restricted) == nil)
+        #expect(await local.route("scroll up", settings: restricted) == nil)
+        #expect(await local.route("again")?.action == .openApp("Calendar"))
+    }
+
     @Test func scrollCommands() async {
         let local = router()
         #expect(await local.route("scroll down")?.action == .scroll(direction: .down, amount: 5))

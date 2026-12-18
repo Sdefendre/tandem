@@ -274,6 +274,7 @@ public enum Agent {
             do {
                 let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
                 let executor = MacExecutor()
+                executor.highlight = highlight
                 let live = LiveObservation(executor: executor, options: settings.liveOptions)
                 return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live, corrections: corrections,
                                            onEvent: onEvent, confirm: confirm)
@@ -290,10 +291,10 @@ public enum Agent {
     private static func prepare(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn],
                                 highlight: @escaping @MainActor (CGPoint, String) -> Void,
                                 onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
-        if let action = LocalLaunchRouter.permittedAction(for: goal, settings: settings) {
+        if let action = LocalCommandRouter.shared.routeLaunch(goal, settings: settings) {
             return (LocalLaunchPlanner(action: action), MacExecutor())
         }
-        if let route = await LocalCommandRouter.shared.route(goal), settings.permits(route.action.name) {
+        if let route = await LocalCommandRouter.shared.route(goal, settings: settings) {
             let executor = MacExecutor()
             executor.highlight = highlight
             if let window = route.window { executor.adopt(window) }
