@@ -185,7 +185,7 @@ public final class AXLiveCache {
         AXUIElementSetMessagingTimeout(app, 0.4)
         guard let window = AXReader.element(app, kAXFocusedWindowAttribute)
                 ?? AXReader.element(app, kAXMainWindowAttribute) else { return nil }
-        let tree = UITree(root: window, attributes: AXReader.attributes, children: AXReader.children)
+        let tree = UITree(root: window, attributes: AXReader.attributes, children: { AXReader.children($0) })
         return Snapshot(pid: pid, window: window, tree: tree, menu: menuTitles(app))
     }
 

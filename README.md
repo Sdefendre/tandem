@@ -61,7 +61,7 @@ Press **Control–Option–Space** to show or hide the panel. Type a goal or cho
 | Permission | What it enables |
 | --- | --- |
 | Accessibility | Inspect and operate controls, post keyboard and pointer events, observe global Escape presses |
-| Screen Recording | Capture an image of the main display when vision is enabled and you approve a screenshot |
+| Screen Recording | Capture the inspected app's windows on the main display when vision is enabled and you approve a screenshot |
 | Microphone and Speech Recognition | Transcribe dictation with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
 | Automation | macOS may prompt separately for AppleScript control of another app |
 
@@ -109,6 +109,10 @@ The planner requests one typed action at a time. After a tool observation, a pla
 
 - The app stores API keys in the macOS Keychain by validated base URL. A rebuilt ad-hoc app may need renewed access. Other settings use local preferences. The CLI reads a named variable only when requested. Use HTTPS except for a trusted loopback server.
 - The selected provider receives your goal, instructions and tool results. These can include app names, window text, document contents, script output and approved screenshots. Standard secure AX text fields are skipped, but other sensitive content may be visible. Close private windows first.
+- Before each request, Tandem masks common API keys (`sk-`, `xai-`, `ghp_`, `github_pat_`, `AKIA`, `AIza`, `xox…-`, `xapp-` and similar), JWTs, PEM and PGP private keys, US Social Security numbers and Luhn-valid cards in common groupings. This includes text in decoded tool arguments, even if it looks like an image attachment. Tandem refuses model names that match a secret pattern.
+- Tandem checks Accessibility titles and values separately and looks for secrets split across sibling fields. Private-key blocks can span lines in the same window. A split inside a card group, a split across unrelated controls or a continuation after an already valid token can go undetected. Joining fields can also mask ordinary text.
+- Screenshots are limited to the inspected app on the main display. Tandem excludes listed windows on other layers, checks the focused window as well as the app's window list, and blacks out fields with recognized secrets. A failed Accessibility read or traversal limit (1,000 elements or depth 20 per window) blacks out the affected subtree. Tandem refuses capture if the window list is unavailable or a required frame is unknown. A change of foreground app discards the capture.
+- **Check the screen before you approve.** There is no OCR. Images, custom drawing, normal-layer windows missing from Accessibility and content that changes during capture can expose secrets. Passwords, unprefixed tokens, names and addresses can also reach the provider. See the [fake-data examples and test results](docs/evidence/pr-secret-redaction/README.md).
 - Tandem asks before sending an Accessibility tree or screenshot to the provider, typing text, replacing a value, pressing a control, clicking a position, running a script or visiting a URL. Most shortcuts need approval too.
 - Without asking, the model can list or open apps, open a standard Finder folder, create a temporary note, wait, finish or use a limited set of shortcuts (`cmd+n`, `cmd+shift+g`, `cmd+option+l`, `cmd+l`, Tab and arrow keys). Shortcut effects vary by app. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
 - AppleScript is powerful and runs with your user privileges. Review the whole script. The Stop button cancels the agent task and requests termination of an active helper. It cannot recall events, stop external processes already started or interrupt a synchronous macOS call mid-flight.

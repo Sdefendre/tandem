@@ -147,17 +147,9 @@ final class LocalCommandRouter {
 /// Plays one routed action, then finishes without calling a model.
 @MainActor
 final class LocalFastPathPlanner: Planner {
-    private var pending: Action?
-    private var report = "Handled locally without a model call."
+    private let action: Action
 
-    init(_ action: Action) { pending = action }
-
-    func next() async throws -> Action {
-        defer { pending = nil }
-        return pending ?? .done(report)
-    }
-
-    func observe(_ result: ActionResult) {
-        if result.failed { report = result.text }
-    }
+    init(_ action: Action) { self.action = action }
+    func next() async throws -> Action { action }
+    func observe(_ result: ActionResult) {}
 }

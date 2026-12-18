@@ -61,10 +61,43 @@ final class MacExecutor: Executor {
             try await Task.sleep(for: .milliseconds(ms))
             return ActionResult("Waited.")
         case .screenshot:
-            guard let inspected, inspected == front?.processIdentifier else {
+            guard let inspected, inspected == front?.processIdentifier,
+                  inspected != ProcessInfo.processInfo.processIdentifier else {
                 return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
             }
-            return try await Input.capture()
+            // Black out secrets that the app's Accessibility text places on screen, plus any subtree
+            // that could not be fully read. The capture holds only this app's normal-layer windows.
+            // Fail closed whenever a secret or unreadable subtree has no known position.
+            guard AXIsProcessTrusted() else { return failure("Accessibility is required to redact screenshots.") }
+            let app = AXUIElementCreateApplication(inspected)
+            AXUIElementSetMessagingTimeout(app, 0.4)
+            let focusedRead = AXReader.readStatus(app, kAXFocusedWindowAttribute)
+            guard var windows = AXReader.read(app, kAXWindowsAttribute) as? [AXUIElement],
+                  !windows.isEmpty, focusedRead.ok else {
+                return failure("Could not read the app's windows to check the screenshot for secrets.")
+            }
+            if let raw = focusedRead.value, CFGetTypeID(raw) == AXUIElementGetTypeID() {
+                let focused = raw as! AXUIElement
+                if !windows.contains(where: { CFEqual($0, focused) }) { windows.append(focused) }
+            }
+            let mainDisplay = CGDisplayBounds(CGMainDisplayID())
+            var boxes = [SecretRedactor.TextBox]()
+            var fallbackFrames = [CGRect]()
+            for (index, window) in windows.enumerated() {
+                if let rect = AXReader.frame(window), !rect.intersects(mainDisplay) { continue }
+                let read = await AXReader.textBoxes(WindowReference(element: window), index: index)
+                try Task.checkCancellation()
+                guard !read.refused else {
+                    return failure("Could not read all window content with known bounds. Screenshot refused; use get_ui_tree.")
+                }
+                boxes += read.boxes
+                fallbackFrames += read.fallbackFrames
+            }
+            guard let secretFrames = await SecretRedactor.coverAsync(boxes) else {
+                return failure("A secret on screen has no known position. Screenshot refused.")
+            }
+            try Task.checkCancellation()
+            return try await Input.capture(app: inspected, covering: secretFrames + fallbackFrames)
         case .done: throw AgentError.invalidCall
         default: break
         }
@@ -183,18 +216,13 @@ public enum Agent {
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let executor = MacExecutor()
         executor.highlight = highlight
-        if let route = await LocalCommandRouter.shared.route(goal) {
-            if let window = route.window { executor.adopt(window) }
-            return await AgentLoop.run(planner: LocalFastPathPlanner(route.action), executor: executor,
-                                       settings: settings, onEvent: onEvent, confirm: confirm)
-        }
-        do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
-            return await AgentLoop.run(planner: planner, executor: executor, settings: settings,
-                                       onEvent: onEvent, confirm: confirm)
-        } catch {
-            onEvent(.stopped(AgentError.invalidEndpoint.localizedDescription))
-            return false
-        }
+        return await AgentLoop.run(makePlanner: {
+            if let route = await LocalCommandRouter.shared.route(goal) {
+                if let window = route.window { executor.adopt(window) }
+                return LocalFastPathPlanner(route.action)
+            }
+            try Task.checkCancellation()
+            return try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
+        }, executor: executor, settings: settings, onEvent: onEvent, confirm: confirm)
     }
 }

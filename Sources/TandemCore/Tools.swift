@@ -1,7 +1,7 @@
 import Foundation
 
 enum AgentError: Error, Equatable, LocalizedError {
-    case invalidCall, invalidEndpoint, invalidResponse, http(Int), network, stepLimit
+    case invalidCall, invalidEndpoint, invalidResponse, http(Int), network, stepLimit, secretInModel
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
@@ -10,6 +10,7 @@ enum AgentError: Error, Equatable, LocalizedError {
         case .http(let status): "Provider returned HTTP \(status). Check the endpoint, model and API key."
         case .network: "Could not reach the model provider."
         case .stepLimit: "Step limit reached."
+        case .secretInModel: "The model name looks like a secret, so it was not sent. Check the model setting."
         }
     }
 }

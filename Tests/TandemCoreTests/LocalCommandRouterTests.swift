@@ -15,11 +15,12 @@ private final class Recorder: Executor {
     var executed = [Action]()
     var prompts = [String]()
     var stopped = ""
+    var result = ActionResult("ok")
 
     func context(for action: Action) -> String { target }
     func execute(_ action: Action) async throws -> ActionResult {
         executed.append(action)
-        return ActionResult("ok")
+        return result
     }
 
     func run(_ action: Action, settings: Settings = Settings(), approve: Bool = false) async -> Bool {
@@ -161,10 +162,31 @@ struct LocalCommandRouterTests {
         }
     }
 
-    @Test func failedActionIsReported() async throws {
-        let planner = LocalFastPathPlanner(.press("e1"))
-        #expect(try await planner.next() == .press("e1"))
-        planner.observe(ActionResult("Element changed. Inspect the UI again.", failed: true))
-        #expect(try await planner.next() == .done("Element changed. Inspect the UI again."))
+    @Test func failedActionStopsRun() async {
+        let recorder = Recorder()
+        recorder.result = ActionResult("Scroll failed.", failed: true)
+        let ok = await recorder.run(.scroll(direction: .down, amount: 5))
+        #expect(!ok)
+        #expect(recorder.stopped == "Scroll failed.")
+        #expect(recorder.executed.count == 1)
+    }
+
+    @Test func resolutionUsesRunDeadline() async {
+        let recorder = Recorder()
+        var settings = Settings()
+        settings.timeoutSeconds = 1
+        let local = LocalCommandRouter(resolveApp: { _ in nil }, frontWindow: {
+            try? await Task.sleep(for: .seconds(5))
+            return nil
+        })
+        let ok = await AgentLoop.run(makePlanner: {
+            _ = await local.route("click Save")
+            return LocalFastPathPlanner(.listApps)
+        }, executor: recorder, settings: settings, onEvent: {
+            if case .stopped(let reason) = $0 { recorder.stopped = reason }
+        }, confirm: { _, _ in true })
+        #expect(!ok)
+        #expect(recorder.stopped == "Timed out.")
+        #expect(recorder.executed.isEmpty)
     }
 }
