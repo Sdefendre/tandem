@@ -6,7 +6,7 @@ import TandemCore
 typealias AgentSettings = TandemCore.Settings
 
 struct TrailEntry: Identifiable {
-    enum Kind { case goal, call, approval, success, failure, finished, stopped, info }
+    enum Kind { case goal, assistant, call, approval, success, failure, finished, stopped, info }
     let id = UUID()
     let kind: Kind
     let title: String
@@ -212,6 +212,13 @@ final class AppModel {
 
     private func record(_ event: AgentEvent) {
         switch event {
+        case .firstToolDispatch: break
+        case .assistantText(let fragment):
+            if trail.last?.kind == .assistant {
+                trail[trail.count - 1].detail += fragment
+            } else {
+                append(.assistant, "Assistant", fragment)
+            }
         case .call(let action):
             acting = true
             if action.name != "done" { append(.call, action.name, action.detail) }
@@ -223,7 +230,9 @@ final class AppModel {
             case .failed: append(.failure, "\(name) failed")
             case .interrupted: append(.info, "\(name) interrupted", "Check the target before retrying. The action may have taken effect.")
             }
-        case .finished(let summary): append(.finished, "Finished", summary)
+        case .finished(let summary):
+            if trail.last?.kind == .assistant, trail.last?.detail == summary { trail.removeLast() }
+            append(.finished, "Finished", summary)
         case .stopped(let reason): append(.stopped, "Stopped", reason)
         }
     }

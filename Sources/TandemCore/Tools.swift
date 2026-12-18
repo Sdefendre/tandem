@@ -1,12 +1,13 @@
 import Foundation
 
 enum AgentError: Error, Equatable, LocalizedError {
-    case invalidCall, invalidEndpoint, invalidResponse, http(Int), network, stepLimit, secretInModel
+    case invalidCall, invalidEndpoint, invalidResponse, invalidStream, http(Int), network, stepLimit, secretInModel
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
         case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."
+        case .invalidStream: "Invalid or incomplete event stream from the model provider."
         case .http(let status): "Provider returned HTTP \(status). Check the endpoint, model and API key."
         case .network: "Could not reach the model provider."
         case .stepLimit: "Step limit reached."
@@ -54,10 +55,13 @@ struct Tool {
         return ["type": "function", "function": ["name": name, "description": description, "parameters": parameters]]
     }
 
+    static let maxArgumentBytes = 16_384
+
     static func decode(name: String, arguments: String) throws -> Action {
-        guard arguments.utf8.count <= 16_384,
-              let tool = all.first(where: { $0.name == name }),
-              let object = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any],
+        guard arguments.utf8.count <= maxArgumentBytes else { throw AgentError.invalidCall }
+        let data = Data(arguments.utf8)
+        guard !data.hasTrailingJSONComma, let tool = all.first(where: { $0.name == name }),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == Set(tool.fields.keys) else { throw AgentError.invalidCall }
 
         func string(_ key: String) throws -> String {
@@ -95,5 +99,25 @@ struct Tool {
         case "done": return .done(try string("message"))
         default: throw AgentError.invalidCall
         }
+    }
+}
+
+extension Data {
+    // JSONDecoder and JSONSerialization both accept trailing commas. Ignore
+    // punctuation inside quoted strings, including escaped tool arguments.
+    var hasTrailingJSONComma: Bool {
+        var quoted = false, escaped = false, afterComma = false
+        for byte in self {
+            if quoted {
+                if escaped { escaped = false }
+                else if byte == UInt8(ascii: "\\") { escaped = true }
+                else if byte == UInt8(ascii: "\"") { quoted = false }
+            } else if byte > 0x20 {
+                if afterComma && (byte == UInt8(ascii: "}") || byte == UInt8(ascii: "]")) { return true }
+                quoted = byte == UInt8(ascii: "\"")
+                afterComma = byte == UInt8(ascii: ",")
+            }
+        }
+        return false
     }
 }

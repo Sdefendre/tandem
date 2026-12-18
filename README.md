@@ -54,6 +54,12 @@ curl -fsS http://127.0.0.1:18642/health
 .build/debug/tandem --base-url http://127.0.0.1:18642/v1 --model Qwen3-1.7B-Q4_K_M --max-steps 5 --timeout 75 --tools list_apps --instructions 'Never call done in parallel. On your first turn call list_apps alone. After receiving a result, reply in plain English.' 'Check whether TextEdit and Safari are running. Report only those two statuses.'
 ```
 
+To compare latency, run the same command twice. Add `--timings` before the goal for the default streaming run and `--no-stream --timings` for the buffered run. The last JSON line has `event` set to `timings`.
+
+- `first_tool_dispatch_ms` measures the time from starting the first provider request until the first validated tool call goes to policy review. It includes any fallback request and excludes approval and execution.
+- `streamed` tells you whether that call came from a stream. Both fields are `null` if no tool call reached dispatch.
+- `total_wall_ms` covers the whole agent run, including approval and execution.
+
 Press **Control–Option–Space** to show or hide the panel. Type a goal or choose the microphone, then submit it. Inspect actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel.
 
 ## Permissions
@@ -70,6 +76,8 @@ Use the onboarding window to check and request access, or go to **System Setting
 ## CLI and providers
 
 For a hosted provider, pass the name of an already-set variable with `--key-env`, for example `--key-env OPENAI_API_KEY`. Set the provider using `--base-url` and `--model`. Never put a key in the goal, base URL, instructions or command arguments.
+
+Tandem requests streaming by default. Disable **Stream model responses** in Settings or pass `--no-stream` in the CLI to wait for complete JSON responses. Tandem retries without streaming if the provider initially rejects the request format or explicitly reports a streaming error. Unrelated errors such as context limits stop the run. If it returns ordinary JSON, Tandem uses that response directly. Both cases switch the rest of the run to buffered requests. A broken stream stops the run without a retry.
 
 Standard output is a JSON Lines trail without free-form arguments, raw UI text, model responses or images. It can include standard folder names and known foreground app IDs. A terminal shows the final report on standard error. An interrupted result means execution started and its effect may be unknown. Check the target before retrying.
 
@@ -103,7 +111,7 @@ SwiftUI menu / panel + Apple Speech     CLI + JSONL
               ScreenCaptureKit · NSAppleScript helper
 ```
 
-The planner requests one typed action at a time. After a tool observation, a plain final reply can only end the run. A pruned Accessibility tree gives controls short IDs. The executor invalidates references after changes and checks the target again before using it. Structured actions take priority. Coordinate clicks and screenshots are fallbacks. Direct tools can show a standard Finder folder, open a reviewed HTTPS address in Safari, or create a new temporary UTF-8 note and reveal it in Finder. General file edits require an approved script or interaction with an editor.
+The planner requests one typed action at a time with parallel calls disabled. Both modes reject responses containing multiple calls before executing any of them. A single streamed call goes to review as soon as the provider signals a successful finish and the arguments pass validation. Tandem closes the stream without waiting for `[DONE]`. The panel shows assistant text as it arrives. After a tool observation, a plain final reply can only end the run. A pruned Accessibility tree gives controls short IDs. The executor invalidates references after changes and checks the target again before using it. Structured actions take priority. Coordinate clicks and screenshots are fallbacks. Direct tools can show a standard Finder folder, open a reviewed HTTPS address in Safari, or create a new temporary UTF-8 note and reveal it in Finder. General file edits require an approved script or interaction with an editor.
 
 ## Safety
 

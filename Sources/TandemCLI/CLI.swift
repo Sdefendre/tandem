@@ -6,7 +6,7 @@ import TandemCore
 struct CLI {
     static let usage = """
     tandem --permissions
-    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision]
+    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision] [--no-stream] [--timings]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
     JSONL on stdout. Use a terminal for interactive review. No blanket approval.
     """
@@ -15,7 +15,12 @@ struct CLI {
         FileHandle.standardError.write(Data((string + "\n").utf8))
     }
 
-    static func log(_ fields: [String: String]) {
+    static func milliseconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
+    }
+
+    static func log(_ fields: [String: Any]) {
         var event = fields
         event["time"] = ISO8601DateFormatter().string(from: Date())
         guard var data = try? JSONSerialization.data(withJSONObject: event, options: .sortedKeys) else { return }
@@ -25,6 +30,7 @@ struct CLI {
 
     @MainActor static func record(_ event: AgentEvent) {
         switch event {
+        case .firstToolDispatch, .assistantText: break // Keep model output out of JSONL.
         case .call(let action):
             var fields = ["event": "call", "tool": action.name]
             if case .openFolder(let folder) = action,
@@ -81,14 +87,22 @@ struct CLI {
         return false
     }
 
+    @MainActor private final class DispatchTiming {
+        var milliseconds: Double?
+        var streamed: Bool?
+    }
+
     @MainActor static func main() async {
         var args = CommandLine.arguments.dropFirst()
         if args.first == "--permissions" { Permissions.report(); return }
         if args.first == "--help" { print(usage); return }
         var config = Settings()
         var key = ""
+        var timings = false
         while let option = args.first, option.hasPrefix("--") {
             args = args.dropFirst()
+            if option == "--timings" { timings = true; continue }
+            if option == "--no-stream" { config.streaming = false; continue }
             if option == "--vision" { config.vision = true; continue }
             guard let value = args.popFirst() else { say(usage); exit(2) }
             switch option {
@@ -107,8 +121,16 @@ struct CLI {
         guard args.count == 1, let goal = args.first, !goal.isEmpty,
               (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
         else { say(usage); exit(2) }
+        let start = ContinuousClock.now
+        let dispatch = DispatchTiming()
         let work = Task {
-            await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: record, confirm: approve)
+            await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: { event in
+                if case .firstToolDispatch(let elapsed, let streaming) = event {
+                    dispatch.milliseconds = milliseconds(elapsed)
+                    dispatch.streamed = streaming
+                }
+                record(event)
+            }, confirm: approve)
         }
         signal(SIGINT, SIG_IGN)
         let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -116,6 +138,10 @@ struct CLI {
         interrupt.resume()
         let success = await work.value
         interrupt.cancel()
+        if timings {
+            log(["event": "timings", "first_tool_dispatch_ms": dispatch.milliseconds as Any,
+                 "streamed": dispatch.streamed as Any, "total_wall_ms": milliseconds(start.duration(to: .now))])
+        }
         exit(success ? 0 : 1)
     }
 }

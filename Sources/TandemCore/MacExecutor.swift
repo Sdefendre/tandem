@@ -254,7 +254,7 @@ public enum Agent {
         }
         try Task.checkCancellation()
         do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, onEvent: onEvent)
             let executor = MacExecutor()
             executor.highlight = highlight
             return (planner, executor)

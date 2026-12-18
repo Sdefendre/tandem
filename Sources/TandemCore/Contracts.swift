@@ -7,6 +7,7 @@ public struct Settings: Codable, Sendable, Equatable {
     public var maxSteps = 16
     public var timeoutSeconds = 120
     public var vision = false
+    public var streaming = true
     public var allowedTools: Set<String>?
 
     func permits(_ name: String) -> Bool {
@@ -16,6 +17,22 @@ public struct Settings: Codable, Sendable, Equatable {
     }
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = try values.decode(String.self, forKey: .baseURL)
+        model = try values.decode(String.self, forKey: .model)
+        instructions = try values.decode(String.self, forKey: .instructions)
+        maxSteps = try values.decode(Int.self, forKey: .maxSteps)
+        timeoutSeconds = try values.decode(Int.self, forKey: .timeoutSeconds)
+        vision = try values.decode(Bool.self, forKey: .vision)
+        allowedTools = try values.decodeIfPresent(Set<String>.self, forKey: .allowedTools)
+        // Early streaming builds saved the preference under "stream".
+        enum LegacyKey: CodingKey { case stream }
+        streaming = try values.decodeIfPresent(Bool.self, forKey: .streaming)
+            ?? decoder.container(keyedBy: LegacyKey.self).decodeIfPresent(Bool.self, forKey: .stream)
+            ?? true
+    }
 }
 
 public enum ScrollDirection: String, Sendable, Equatable, CaseIterable {
@@ -89,6 +106,8 @@ public enum ToolStatus: String, Sendable {
 }
 
 public enum AgentEvent: Sendable {
+    case firstToolDispatch(Duration, streaming: Bool)
+    case assistantText(String) // incremental, local display only
     case call(Action)
     case confirmation(Action, String)
     case result(String, status: ToolStatus) // tool name only

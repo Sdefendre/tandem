@@ -24,6 +24,7 @@ enum AgentLoop {
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
                     let action = try await planner.next()
+                    try check()
                     onEvent(.call(action))
                     try check()
                     if case .done(let message) = action {

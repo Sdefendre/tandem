@@ -17,9 +17,69 @@ final class ChatPlanner: Planner {
     private let apiKey: String
     private var messages: [[String: Any]]
     private var callID = ""
-    private let session = URLSession(configuration: .ephemeral)
+    private let session: URLSession
+    private let onEvent: Trail
+    private var streaming: Bool
 
-    init(goal: String, settings: Settings, apiKey: String) throws {
+    private struct SSEReader {
+        var iterator: URLSession.AsyncBytes.AsyncIterator
+        var afterCR = false
+        var firstLine = true
+        // Each argument byte can arrive as a six-byte JSON escape, plus the frame.
+        private static let limit = Tool.maxArgumentBytes * 6 + 4096
+
+        // A CR ends a line immediately, even if the server never sends an LF.
+        private mutating func nextLine() async throws -> String {
+            var data = Data()
+            while let byte = try await iterator.next() {
+                let skip = afterCR && byte == 10
+                afterCR = byte == 13
+                if skip { continue }
+                if afterCR || byte == 10 {
+                    guard var line = String(data: data, encoding: .utf8) else { throw AgentError.invalidStream }
+                    if firstLine && line.first == "\u{FEFF}" { line.removeFirst() }
+                    firstLine = false
+                    return line
+                }
+                guard data.count < Self.limit else { throw AgentError.invalidStream }
+                data.append(byte)
+            }
+            throw AgentError.invalidStream
+        }
+
+        mutating func nextEvent() async throws -> String {
+            var event = ""
+            var keepalive = false
+            while true {
+                let line = try await nextLine()
+                if line.isEmpty {
+                    if !keepalive && !event.isEmpty { return String(event.dropLast()) }
+                    keepalive = false
+                    event = ""
+                    continue
+                }
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                var value = line[line.index(after: colon)...]
+                if value.first == " " { value = value.dropFirst() }
+                switch line[..<colon] {
+                case "event":
+                    if value == "error" { throw AgentError.invalidStream }
+                    keepalive = ["ping", "keepalive", "keep-alive", "heartbeat"].contains(value)
+                    continue
+                case "data": event += value
+                default: continue // Comments and non-data fields.
+                }
+                event += "\n"
+                guard event.utf8.count <= Self.limit else { throw AgentError.invalidStream }
+            }
+        }
+    }
+
+    init(goal: String, settings: Settings, apiKey: String,
+         session: URLSession = URLSession(configuration: .ephemeral), onEvent: @escaping Trail = { _ in }) throws {
+        self.onEvent = onEvent
+        self.session = session
+        self.streaming = settings.streaming
         self.settings = settings
         guard let provider = ProviderEndpoint(settings.baseURL) else { throw AgentError.invalidEndpoint }
         self.endpoint = provider.completions
@@ -40,18 +100,119 @@ final class ChatPlanner: Planner {
         ]
     }
 
-    func next() async throws -> Action {
+    private func makeRequest() throws -> URLRequest {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
         request.httpBody = try body()
-        let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
+        return request
+    }
+
+    func next() async throws -> Action {
         try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
-        guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil else { throw AgentError.invalidResponse }
-        return try consume(data)
+        let request = try makeRequest()
+        let first = callID.isEmpty
+        let start = ContinuousClock.now
+        let action = try await send(request)
+        try Task.checkCancellation()
+        if first { onEvent(.firstToolDispatch(start.duration(to: .now), streaming: streaming)) }
+        return action
+    }
+
+    private func send(_ request: URLRequest) async throws -> Action {
+        if !streaming {
+            let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
+            guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
+            return try consume(data)
+        }
+
+        let (bytes, response) = try await session.bytes(for: request, delegate: RefuseRedirects())
+        guard let http = response as? HTTPURLResponse, !Task.isCancelled else {
+            bytes.task.cancel()
+            try Task.checkCancellation()
+            throw AgentError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            guard try await rejectsStreaming(http.statusCode, bytes: bytes) else { throw AgentError.http(http.statusCode) }
+            try Task.checkCancellation()
+            streaming = false
+            return try await send(makeRequest())
+        }
+        guard response.mimeType == "text/event-stream" else {
+            // Some providers ignore stream: true. Use their answer without replaying the request.
+            var data = Data()
+            for try await byte in bytes { data.append(byte) }
+            try Task.checkCancellation()
+            streaming = false
+            return try consume(data)
+        }
+        let task = bytes.task
+        // Keep a potential key prefix private until the next fragment rules it out.
+        let maxPrefix = max(0, apiKey.count - 1)
+        var tail = ""
+        let stream = try await withTaskCancellationHandler {
+            defer { task.cancel() }
+            var cursor = SSEReader(iterator: bytes.makeAsyncIterator())
+            var stream = ChatStream()
+            while !stream.finished {
+                let payload = try await cursor.nextEvent()
+                guard apiKey.isEmpty || !payload.contains(apiKey) else { throw AgentError.invalidResponse }
+                try Task.checkCancellation()
+                if let text = try stream.consume(payload), !text.isEmpty {
+                    let window = tail + text
+                    guard apiKey.isEmpty || !window.contains(apiKey) else { throw AgentError.invalidResponse }
+                    var prefix = window.suffix(maxPrefix)
+                    while !prefix.isEmpty && !apiKey.starts(with: prefix) { prefix.removeFirst() }
+                    let visible = window[..<prefix.startIndex]
+                    tail = String(prefix)
+                    if !visible.isEmpty { onEvent(.assistantText(String(visible))) }
+                }
+            }
+            return stream
+        } onCancel: {
+            task.cancel()
+        }
+        try Task.checkCancellation()
+        if !tail.isEmpty { onEvent(.assistantText(tail)) }
+        guard let call = stream.completed else { return try report(stream.text) }
+        guard apiKey.isEmpty || ![call.id, call.name, call.arguments].contains(where: { $0.contains(apiKey) })
+        else { throw AgentError.invalidResponse }
+        return try record(call.decode(), id: call.id, call: call.message)
+    }
+
+    private func rejectsStreaming(_ status: Int, bytes: URLSession.AsyncBytes) async throws -> Bool {
+        defer { bytes.task.cancel() }
+        guard [400, 406, 415, 422, 501].contains(status) else { return false }
+
+        // An empty rejection may be the initial capability probe. Later failures
+        // need explicit evidence, and "upstream" alone is unrelated.
+        var body = Data()
+        for try await byte in bytes.prefix(8192) { body.append(byte) }
+        let message = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        if message.isEmpty { return callID.isEmpty }
+        // A context or quota error can mention streaming without rejecting the mode.
+        let words = message.lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+        let normalized = " " + words + " "
+        return ["stream", "streaming"].contains { mode in
+            ["unsupported " + mode, "does not support " + mode, "unknown parameter " + mode,
+             "unsupported parameter " + mode, mode + " is unsupported", mode + " unsupported",
+             mode + " is not supported", mode + " not supported", mode + " is disabled",
+             mode + " must be false"].contains { normalized.contains(" " + $0 + " ") }
+        }
+    }
+
+    private func report(_ text: String) throws -> Action {
+        // Text after a tool result can only finish a run, never trigger another action.
+        guard !callID.isEmpty, !text.isEmpty, apiKey.isEmpty || !text.contains(apiKey)
+        else { throw AgentError.invalidResponse }
+        if text.hasPrefix("done\n"),
+           let final = try? Tool.decode(name: "done", arguments: String(text.dropFirst(5))) {
+            return final
+        }
+        return .done(String(text.prefix(4096)))
     }
 
     // The single place request bodies are built: every string in every message is redacted here.
@@ -59,36 +220,41 @@ final class ChatPlanner: Planner {
         // The model name is sent as is, so refuse it outright if it holds a secret.
         guard SecretRedactor.matches(in: settings.model).isEmpty else { throw AgentError.secretInModel }
         let tools = Tool.all.filter { settings.permits($0.name) }
-        return try JSONSerialization.data(withJSONObject: [
+        var payload: [String: Any] = [
             "model": settings.model, "messages": SecretRedactor.redact(json: messages),
             "tool_choice": callID.isEmpty ? "required" : "auto",
             "parallel_tool_calls": false, "tools": tools.map(\.schema)
-        ], options: .sortedKeys)
+        ]
+        if streaming { payload["stream"] = true }
+        return try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
     }
 
     func consume(_ data: Data) throws -> Action {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard !data.hasTrailingJSONComma, apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = json["choices"] as? [[String: Any]], choices.count == 1,
               let message = choices[0]["message"] as? [String: Any],
               message["role"] as? String == "assistant" else { throw AgentError.invalidResponse }
+        let finish = choices[0]["finish_reason"] as? String
+        guard choices[0]["finish_reason"] == nil || finish == "tool_calls" || finish == "stop"
+        else { throw AgentError.invalidResponse }
         let calls = message["tool_calls"] as? [[String: Any]] ?? []
-        if calls.isEmpty, !callID.isEmpty, choices[0]["finish_reason"] as? String == "stop",
-           let report = message["content"] as? String, !report.isEmpty {
-            // Text after a tool result can only finish a run, never trigger another action.
-            if report.hasPrefix("done\n"),
-               let final = try? Tool.decode(name: "done", arguments: String(report.dropFirst(5))) {
-                return final
-            }
-            return .done(String(report.prefix(4096)))
+        if calls.isEmpty, finish == "stop",
+           let text = message["content"] as? String {
+            return try report(text)
         }
         guard calls.count == 1, calls[0]["type"] as? String == "function",
               let id = calls[0]["id"] as? String, !id.isEmpty,
               let function = calls[0]["function"] as? [String: Any],
               let name = function["name"] as? String, let arguments = function["arguments"] as? String
         else { throw AgentError.invalidResponse }
-        let action = try Tool.decode(name: name, arguments: arguments)
+        return try record(Tool.decode(name: name, arguments: arguments), id: id, call: calls[0])
+    }
+
+    private func record(_ action: Action, id: String, call: [String: Any]) throws -> Action {
+        guard settings.permits(action.name) else { throw AgentError.invalidCall }
         callID = id
-        messages.append(["role": "assistant", "tool_calls": calls])
+        messages.append(["role": "assistant", "tool_calls": [call]])
         return action
     }
 
