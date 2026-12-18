@@ -161,14 +161,23 @@ final class MacExecutor: Executor {
         case .keyCombo(let keys):
             guard Input.shortcut(keys) else { return failure("Unsupported shortcut.") }
         case .scroll(let direction, let amount):
-            // Wheel events go to the window under the pointer, so bring it over the target first.
-            if let frame = current.flatMap(AXReader.frame), let mouse = CGEvent(source: nil)?.location,
-               !frame.contains(mouse) {
-                try await Input.move(to: CGPoint(x: frame.midX, y: frame.midY))
-                try Task.checkCancellation()
-                guard front?.processIdentifier == pid else { return failure("Focus changed.") }
-            }
-            guard Input.scroll(direction: direction, amount: amount) else { return failure("Scroll failed.") }
+            guard let current else { return failure("No accessible scroll target.") }
+            let sent = try await Self.scrollIfTargeted(
+                frame: { AXReader.frame(current) }, pointer: { CGEvent(source: nil)?.location },
+                move: { try await Input.move(to: $0) },
+                matches: { point in
+                    // A floating window can cover the target even inside its bounds.
+                    var hit: AXUIElement?
+                    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                              Float(point.y), &hit) == .success, let hit,
+                          CFEqual(AXReader.element(hit, kAXWindowAttribute) ?? hit, current),
+                          let focused = AXReader.element(app, kAXFocusedWindowAttribute)
+                              ?? AXReader.element(app, kAXMainWindowAttribute)
+                    else { return false }
+                    return CFEqual(focused, current) && self.front?.processIdentifier == pid
+                },
+                post: { Input.scroll(direction: direction, amount: amount) })
+            guard sent else { return failure("Scroll failed or target could not be verified.") }
         case .clickAt(let x, let y):
             let point = CGPoint(x: x, y: y)
             guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return failure("Outside main display.") }
@@ -182,6 +191,21 @@ final class MacExecutor: Executor {
         }
         try await Task.sleep(for: .milliseconds(180))
         return ActionResult("Action dispatched. Inspect the UI to verify.")
+    }
+
+    // Wheel events follow the pointer. Recheck after moving and after the AX hit test.
+    static func scrollIfTargeted(frame: () -> CGRect?, pointer: () -> CGPoint?,
+                                 move: (CGPoint) async throws -> Void, matches: (CGPoint) -> Bool,
+                                 post: () -> Bool) async throws -> Bool {
+        guard let bounds = frame(), !bounds.isEmpty, let start = pointer() else { return false }
+        if !bounds.contains(start) {
+            try await move(CGPoint(x: bounds.midX, y: bounds.midY))
+        }
+        try Task.checkCancellation()
+        guard let point = pointer(), let latest = frame(), latest.contains(point),
+              matches(point), pointer() == point else { return false }
+        try Task.checkCancellation()
+        return post()
     }
 
     private func open(_ name: String) async throws -> ActionResult {

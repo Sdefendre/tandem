@@ -162,6 +162,30 @@ struct LocalCommandRouterTests {
         }
     }
 
+    @Test func scrollRequiresVerifiedWindowUnderPointer() async throws {
+        var bounds: CGRect?
+        var pointer = CGPoint(x: 120, y: 120)
+        var matches = true
+        var posted = 0
+        func attempt() async throws -> Bool {
+            try await MacExecutor.scrollIfTargeted(frame: { bounds }, pointer: { pointer },
+                move: { pointer = $0 }, matches: { _ in matches }, post: { posted += 1; return true })
+        }
+        let unreadable = try await attempt()
+        #expect(!unreadable)
+        #expect(pointer.x == 120)
+        bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+        matches = false
+        let covered = try await attempt()
+        #expect(!covered)
+        #expect(pointer.x == 50)
+        #expect(posted == 0)
+        matches = true
+        let verified = try await attempt()
+        #expect(verified)
+        #expect(posted == 1)
+    }
+
     @Test func failedActionStopsRun() async {
         let recorder = Recorder()
         recorder.result = ActionResult("Scroll failed.", failed: true)
