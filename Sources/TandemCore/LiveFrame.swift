@@ -1,4 +1,3 @@
-import AppKit
 import Accelerate
 import CoreImage
 import ImageIO
@@ -23,17 +22,6 @@ struct LiveFrame: Sendable {
     let capturedAt: UInt64
     let selectionMS: Double
     let encodeMS: Double
-
-    func masked(_ frames: [CGRect], in window: CGRect, quality: Double) throws -> LiveFrame {
-        guard !frames.isEmpty else { return self }
-        guard let image = NSBitmapImageRep(data: jpeg)?.cgImage,
-              let rects = SecretRedactor.pixels(frames, display: window, width: image.width, height: image.height),
-              let result = SecretRedactor.blackout(image, rects),
-              let data = NSBitmapImageRep(cgImage: result)
-                .representation(using: .jpeg, properties: [.compressionFactor: quality])
-        else { throw AgentError.captureFailed }
-        return LiveFrame(jpeg: data, size: size, capturedAt: capturedAt, selectionMS: selectionMS, encodeMS: encodeMS)
-    }
 }
 
 // ScreenCaptureKit invokes the sample handler on queue. All selector state stays there.

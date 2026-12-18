@@ -2,6 +2,8 @@
 
 Live vision is a read-only CLI option for macOS 14 or newer. It sends selected JPEGs of one inspected window to a local OpenAI-compatible vision model. You approve each image separately. The option is off by default.
 
+The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. The buffered stream image never goes to the provider. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
+
 ## Start a local model
 
 Use a server you trust. A loopback address can still point to a proxy that forwards requests elsewhere. Use a disposable window without private text, credentials, or notifications. Images can expose fields that Accessibility hides.
