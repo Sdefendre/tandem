@@ -121,7 +121,8 @@ final class MacExecutor: Executor {
             try await Task.sleep(for: .milliseconds(ms))
             return ActionResult("Waited.")
         case .screenshot:
-            guard let inspected, inspected == desktop.front?.pid else {
+            guard let inspected, inspected != ownPID, inspected == desktop.front?.pid,
+                  let window, desktop.window(of: inspected) == window else {
                 return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
             }
             // Black out secrets that the app's Accessibility text places on screen, plus any subtree
@@ -161,7 +162,7 @@ final class MacExecutor: Executor {
         default: break
         }
 
-        if action == .getUITree { inspected = desktop.front?.pid }
+        if action == .getUITree { inspected = nil }
         guard desktop.trusted else { return failure("Accessibility required. AXIsProcessTrusted() = false.") }
         guard let pid = desktop.front?.pid, pid != ownPID else {
             return failure("Activate another app first.")
@@ -181,6 +182,7 @@ final class MacExecutor: Executor {
                 forget()
                 return failure("Focus changed during inspection.")
             }
+            inspected = pid
             descriptions = snapshot.descriptions
             owner = pid
             window = approved

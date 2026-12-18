@@ -7,6 +7,10 @@ struct UIAttributes: Equatable {
     var value = ""
     var identifier = ""
     var valueKnown = true
+    var enabledKnown = true
+    var selectedKnown = true
+    var focusKnown = true
+    var identityKnown = true
     var secure = false
     var focused = false
     var enabled = true
@@ -35,7 +39,9 @@ struct UITree<Node> {
             visited += 1
             let me = visited
             let info = attributes(node)
-            if !info.valueKnown { incomplete = true }
+            if !info.valueKnown || !info.enabledKnown || !info.selectedKnown || !info.focusKnown || !info.identityKnown {
+                incomplete = true
+            }
             guard !info.secure else { return }
             let grouping = ["AXGroup", "AXUnknown", "AXSplitGroup", "AXScrollArea"].contains(info.role)
             if !grouping || info.focused || !info.title.isEmpty || !info.value.isEmpty {
@@ -158,11 +164,12 @@ enum AXReader {
         }
         let title = attribute(kAXTitleAttribute) as? String ?? ""
         let description = attribute(kAXDescriptionAttribute) as? String ?? ""
+        let identityKnown = complete
         let value = readStatus(node, kAXValueAttribute)
         let raw = value.value
         complete = complete && value.ok
         let info = UIAttributes(role: role, title: title.isEmpty ? description : title,
-                                value: raw as? String ?? (raw as? NSNumber)?.stringValue ?? "", valueKnown: value.ok)
+                                value: raw as? String ?? (raw as? NSNumber)?.stringValue ?? "", valueKnown: value.ok, identityKnown: identityKnown)
         return (info, complete)
     }
 
@@ -230,10 +237,18 @@ enum AXReader {
     static func attributes(_ node: AXUIElement) -> UIAttributes {
         var info = attributesStatus(node).info
         if !info.secure {
-            info.identifier = read(node, kAXIdentifierAttribute) as? String ?? ""
-            info.focused = read(node, kAXFocusedAttribute) as? Bool ?? false
-            info.enabled = read(node, kAXEnabledAttribute) as? Bool ?? true
-            info.selected = read(node, kAXSelectedAttribute) as? Bool ?? false
+            let identifier = readStatus(node, kAXIdentifierAttribute)
+            info.identifier = identifier.value as? String ?? ""
+            info.identityKnown = info.identityKnown && identifier.ok
+            let focus = readStatus(node, kAXFocusedAttribute)
+            let enabled = readStatus(node, kAXEnabledAttribute)
+            let selected = readStatus(node, kAXSelectedAttribute)
+            info.focusKnown = focus.ok
+            info.enabledKnown = enabled.ok
+            info.selectedKnown = selected.ok
+            info.focused = focus.value as? Bool ?? false
+            info.enabled = enabled.value as? Bool ?? true
+            info.selected = selected.value as? Bool ?? false
         }
         return info
     }

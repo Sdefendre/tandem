@@ -214,6 +214,21 @@ struct ChangeCheckTests {
         #expect(report.summary == UIDiff.partialUnchanged)
     }
 
+    @Test func unknownStatesCannotConfirmTransitions() {
+        var before = button()
+        before.enabled = false
+        before.selected = true
+        before.focused = true
+        var after = button()
+        after.enabledKnown = false
+        after.selectedKnown = false
+        after.focusKnown = false
+        let tree = UITree(root: 0, attributes: { _ in after }, children: { _ in [Int]() })
+        #expect(tree.incomplete)
+        #expect(check(window([before]), window([after], incomplete: true)).summary == UIDiff.partialUnchanged)
+        #expect(check(window([after], incomplete: true), window([before])).summary == UIDiff.partialUnchanged)
+    }
+
     @Test func failedValueReadDoesNotMeanCleared() {
         var unknown = field("")
         unknown.valueKnown = false

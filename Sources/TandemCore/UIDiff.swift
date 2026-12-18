@@ -73,6 +73,9 @@ enum UIDiff {
         guard before.app == after.app else { return plain("Frontmost app changed; windows not compared.") }
         guard before.window == after.window else { return plain("Front window changed; not compared.") }
         let partial = before.incomplete || after.incomplete
+        guard before.nodes.allSatisfy(\.identityKnown), after.nodes.allSatisfy(\.identityKnown) else {
+            return plain(partialUnchanged)
+        }
         var changes = diff(before.nodes, after.nodes, partial: partial, redact: redact)
         // A truncated snapshot lacks whatever came after its cutoff, so a shift across that cutoff would
         // read as an element leaving (after cut short) or arriving (before cut short). Don't claim either.
@@ -124,7 +127,7 @@ enum UIDiff {
 
         // Focus is reported once at the end, unless it stayed on a matched element or sits in a group
         // whose elements can't be told apart.
-        var focusSettled = false
+        var focusSettled = !oldBody.allSatisfy(\.focusKnown) || !newBody.allSatisfy(\.focusKnown)
         func compare(_ was: UIAttributes, _ now: UIAttributes) {
             if was.focused, now.focused { focusSettled = true }
             if was.title != now.title {
@@ -138,8 +141,8 @@ enum UIDiff {
                 }
                 add(.value, text)
             }
-            if was.enabled != now.enabled { add(.enabled, describe(was) + (now.enabled ? " enabled" : " disabled")) }
-            if was.selected != now.selected { add(.selected, describe(was) + (now.selected ? " selected" : " deselected")) }
+            if was.enabledKnown, now.enabledKnown, was.enabled != now.enabled { add(.enabled, describe(was) + (now.enabled ? " enabled" : " disabled")) }
+            if was.selectedKnown, now.selectedKnown, was.selected != now.selected { add(.selected, describe(was) + (now.selected ? " selected" : " deselected")) }
         }
 
         for key in order {
