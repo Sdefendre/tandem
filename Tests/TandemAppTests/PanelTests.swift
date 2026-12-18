@@ -56,6 +56,7 @@ struct PanelTests {
         while app.isRunning { try await Task.sleep(for: .milliseconds(100)) }
         #expect(app.trail.last?.kind == .finished)
         #expect(app.trail.last?.detail.localizedCaseInsensitiveContains("Finder") == true)
+        #expect(app.trail.contains { $0.kind == .success && $0.title == "list_apps succeeded" })
         app.goal = "Check again."
         app.submit()
         app.stop()
