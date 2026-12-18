@@ -22,6 +22,7 @@ struct LiveFrame: Sendable {
     let capturedAt: UInt64
     let selectionMS: Double
     let encodeMS: Double
+    var freshCaptureMS: Double = 0
 }
 
 // ScreenCaptureKit invokes the sample handler on queue. All selector state stays there.
@@ -74,6 +75,11 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private func cancelWait(_ id: UUID) {
         guard waitID == id else { return }
         resetFrames(after: latestTime)
+    }
+
+    func nextSelected(after time: UInt64) async throws -> LiveFrame? {
+        if time != 0, try await latest() == time { return nil }
+        return try await next(after: time)
     }
 
     func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> LiveFrame {

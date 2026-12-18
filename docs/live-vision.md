@@ -44,7 +44,8 @@ Standard output contains one JSON line per frame and one median per requested lo
 | Field | Meaning |
 | --- | --- |
 | `capture_to_selected_ms` | Window server display timestamp through luma selection, including delivery delay |
-| `encode_ms` | Time to create the JPEG after selection |
+| `fresh_capture_ms` | Both Accessibility reads and the fresh window capture between them |
+| `encode_ms` | Masking and JPEG encoding of the fresh capture |
 | `jpeg_bytes`, `width`, `height` | Compressed byte count before base64 and actual image dimensions in pixels |
 | `vlm_ms` | Request serialization through the HTTP response, including model processing |
 | `prompt_tokens` | Server-reported prompt tokens, when available. The median uses only reported values. |

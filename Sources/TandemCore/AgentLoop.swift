@@ -139,6 +139,7 @@ enum AgentLoop {
             }
         }
         live?.onFailure = { error in
+            guard !work.isCancelled, ContinuousClock.now < deadline else { return }
             captureError = error
             work.cancel()
         }
