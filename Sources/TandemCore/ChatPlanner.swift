@@ -152,7 +152,11 @@ final class ChatPlanner: LivePlanner {
             messages.append(["role": "user", "content": turn.request])
             messages.append(["role": "assistant", "content": turn.report])
         }
-        messages.append(["role": "user", "content": goal])
+        // Earlier text-only reports can prime a local model to repeat the answer
+        // instead of inspecting the current desktop again.
+        let current = messages.count == 1 ? goal :
+            goal + "\nStart a new turn. Call exactly one tool now and wait for its result. Do not repeat the previous answer."
+        messages.append(["role": "user", "content": current])
     }
 
     var requiresObservedAction: Bool { actionOutstanding }
