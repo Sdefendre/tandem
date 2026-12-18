@@ -14,6 +14,7 @@ public extension Action {
         case .typeText(let text): [("text", text)]
         case .keyCombo(let keys): [("keys", keys)]
         case .clickAt(let x, let y): [("x", "\(x)"), ("y", "\(y)")]
+        case .scroll(let direction, let amount): [("direction", direction.rawValue), ("amount", "\(amount)")]
         case .runAppleScript(let script): [("script", script)]
         case .wait(let milliseconds): [("milliseconds", "\(milliseconds)")]
         case .done(let summary): [("summary", summary)]

@@ -64,6 +64,21 @@ enum Input {
         return true
     }
 
+    /// Posts one line-based wheel event. Amounts are clamped to 1...50 lines.
+    static func scroll(direction: ScrollDirection, amount: Int) -> Bool {
+        let lines = Int32(max(1, min(50, amount)))
+        let (vertical, horizontal): (Int32, Int32) = switch direction {
+        case .up: (lines, 0)
+        case .down: (-lines, 0)
+        case .left: (0, lines)
+        case .right: (0, -lines)
+        }
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
+                                  wheel1: vertical, wheel2: horizontal, wheel3: 0) else { return false }
+        event.post(tap: .cghidEventTap)
+        return true
+    }
+
     /// Captures `pid`'s windows on the main display and blacks out `covering`, given in global screen
     /// points. The image is discarded if another app comes to the front before or during the capture.
     static func capture(app pid: pid_t, covering frames: [CGRect]) async throws -> ActionResult {

@@ -18,10 +18,15 @@ public struct Settings: Codable, Sendable, Equatable {
     public init() {}
 }
 
+public enum ScrollDirection: String, Sendable, Equatable, CaseIterable {
+    case up, down, left, right
+}
+
 public enum Action: Sendable, Equatable {
     case openFolder(String), createNote(String), openURL(String)
     case listApps, openApp(String), getUITree, press(String), setValue(id: String, value: String)
-    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), screenshot
+    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), scroll(direction: ScrollDirection, amount: Int)
+    case screenshot
     case runAppleScript(String), wait(milliseconds: Int), done(String)
 
     public var name: String {
@@ -37,6 +42,7 @@ public enum Action: Sendable, Equatable {
         case .typeText: "type_text"
         case .keyCombo: "key_combo"
         case .clickAt: "click_at"
+        case .scroll: "scroll"
         case .screenshot: "screenshot"
         case .runAppleScript: "run_applescript"
         case .wait: "wait"
@@ -46,7 +52,7 @@ public enum Action: Sendable, Equatable {
 
     public var requiresForeground: Bool {
         switch self {
-        case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .screenshot: true
+        case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .scroll, .screenshot: true
         case .listApps, .openApp, .openURL, .openFolder, .createNote, .runAppleScript, .wait, .done: false
         }
     }
@@ -60,6 +66,7 @@ public enum Action: Sendable, Equatable {
              .runAppleScript(let s), .done(let s): s
         case .setValue(let id, let value): "\(id) → \(value)"
         case .clickAt(let x, let y): "(\(x), \(y))"
+        case .scroll(let direction, let amount): "\(direction.rawValue) \(amount)"
         case .wait(let ms): "\(ms) ms"
         }
     }
@@ -120,7 +127,7 @@ public enum Policy {
                 return "Sensitive control in \(context)"
             }
             return "Allow changes in \(context)?"
-        default: break
+        default: break // .scroll, like the safe arrow keys, needs no prompt.
         }
         return nil
     }
