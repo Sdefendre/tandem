@@ -87,6 +87,11 @@ struct CLI {
         return false
     }
 
+    @MainActor private final class DispatchTiming {
+        var milliseconds: Double?
+        var streamed: Bool?
+    }
+
     @MainActor static func main() async {
         var args = CommandLine.arguments.dropFirst()
         if args.first == "--permissions" { Permissions.report(); return }
@@ -117,13 +122,12 @@ struct CLI {
               (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
         else { say(usage); exit(2) }
         let start = ContinuousClock.now
-        var firstDispatch: Double?
-        var streamed: Bool?
+        let dispatch = DispatchTiming()
         let work = Task {
             await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: { event in
                 if case .firstToolDispatch(let elapsed, let streaming) = event {
-                    firstDispatch = milliseconds(elapsed)
-                    streamed = streaming
+                    dispatch.milliseconds = milliseconds(elapsed)
+                    dispatch.streamed = streaming
                 }
                 record(event)
             }, confirm: approve)
@@ -135,8 +139,8 @@ struct CLI {
         let success = await work.value
         interrupt.cancel()
         if timings {
-            log(["event": "timings", "first_tool_dispatch_ms": firstDispatch as Any,
-                 "streamed": streamed as Any, "total_wall_ms": milliseconds(start.duration(to: .now))])
+            log(["event": "timings", "first_tool_dispatch_ms": dispatch.milliseconds as Any,
+                 "streamed": dispatch.streamed as Any, "total_wall_ms": milliseconds(start.duration(to: .now))])
         }
         exit(success ? 0 : 1)
     }
