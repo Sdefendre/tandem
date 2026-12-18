@@ -23,6 +23,8 @@ open dist/Tandem.app
 .build/debug/tandem --permissions
 ```
 
+[macOS CI](.github/workflows/ci.yml) builds the Swift package, runs its tests, and bundles the debug app on pull requests and pushes to `main`.
+
 On the development Mac mini, a standalone Command Line Tools installation initially failed to locate `TestingMacros`. The following invocation passed on that Mac. Plain `swift test` also passed on a subsequent build. Use this workaround if you see the same missing plugin error.
 
 ```sh
@@ -52,6 +54,12 @@ curl -fsS http://127.0.0.1:18642/health
 .build/debug/tandem --base-url http://127.0.0.1:18642/v1 --model Qwen3-1.7B-Q4_K_M --max-steps 5 --timeout 75 --tools list_apps --instructions 'Never call done in parallel. On your first turn call list_apps alone. After receiving a result, reply in plain English.' 'Check whether TextEdit and Safari are running. Report only those two statuses.'
 ```
 
+To compare latency, run the same command twice. Add `--timings` before the goal for the default streaming run and `--no-stream --timings` for the buffered run. The last JSON line has `event` set to `timings`.
+
+- `first_tool_dispatch_ms` measures the time from starting the first provider request until the first validated tool call goes to policy review. It includes any fallback request and excludes approval and execution.
+- `streamed` tells you whether that call came from a stream. Both fields are `null` if no tool call reached dispatch.
+- `total_wall_ms` covers the whole agent run, including approval and execution.
+
 Press **Control–Option–Space** to show or hide the panel. Type a goal or choose the microphone, then submit it. Inspect actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel.
 
 ## Permissions
@@ -59,7 +67,7 @@ Press **Control–Option–Space** to show or hide the panel. Type a goal or cho
 | Permission | What it enables |
 | --- | --- |
 | Accessibility | Inspect and operate controls, post keyboard and pointer events, observe global Escape presses |
-| Screen Recording | Capture an image of the main display when vision is enabled and you approve a screenshot |
+| Screen Recording | Capture the inspected app's windows on the main display when vision is enabled and you approve a screenshot |
 | Microphone and Speech Recognition | Transcribe dictation with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
 | Automation | macOS may prompt separately for AppleScript control of another app |
 
@@ -68,6 +76,8 @@ Use the onboarding window to check and request access, or go to **System Setting
 ## CLI and providers
 
 For a hosted provider, pass the name of an already-set variable with `--key-env`, for example `--key-env OPENAI_API_KEY`. Set the provider using `--base-url` and `--model`. Never put a key in the goal, base URL, instructions or command arguments.
+
+Tandem requests streaming by default. Disable **Stream model responses** in Settings or pass `--no-stream` in the CLI to wait for complete JSON responses. Tandem retries without streaming if the provider initially rejects the request format or explicitly reports a streaming error. Unrelated errors such as context limits stop the run. If it returns ordinary JSON, Tandem uses that response directly. Both cases switch the rest of the run to buffered requests. A broken stream stops the run without a retry.
 
 Standard output is a JSON Lines trail without free-form arguments, raw UI text, model responses or images. It can include standard folder names and known foreground app IDs. A terminal shows the final report on standard error. An interrupted result means execution started and its effect may be unknown. Check the target before retrying.
 
@@ -101,12 +111,16 @@ SwiftUI menu / panel + Apple Speech     CLI + JSONL
               ScreenCaptureKit · NSAppleScript helper
 ```
 
-The planner requests one typed action at a time. After a tool observation, a plain final reply can only end the run. A pruned Accessibility tree gives controls short IDs. The executor invalidates references after changes and checks the target again before using it. Structured actions take priority. Coordinate clicks and screenshots are fallbacks. Direct tools can show a standard Finder folder, open a reviewed HTTPS address in Safari, or create a new temporary UTF-8 note and reveal it in Finder. General file edits require an approved script or interaction with an editor.
+The planner requests one typed action at a time with parallel calls disabled. Both modes reject responses containing multiple calls before executing any of them. A single streamed call goes to review as soon as the provider signals a successful finish and the arguments pass validation. Tandem closes the stream without waiting for `[DONE]`. The panel shows assistant text as it arrives. After a tool observation, a plain final reply can only end the run. A pruned Accessibility tree gives controls short IDs. The executor invalidates references after changes and checks the target again before using it. Structured actions take priority. Coordinate clicks and screenshots are fallbacks. Direct tools can show a standard Finder folder, open a reviewed HTTPS address in Safari, or create a new temporary UTF-8 note and reveal it in Finder. General file edits require an approved script or interaction with an editor.
 
 ## Safety
 
 - The app stores API keys in the macOS Keychain by validated base URL. A rebuilt ad-hoc app may need renewed access. Other settings use local preferences. The CLI reads a named variable only when requested. Use HTTPS except for a trusted loopback server.
 - The selected provider receives your goal, instructions and tool results. These can include app names, window text, document contents, script output and approved screenshots. Standard secure AX text fields are skipped, but other sensitive content may be visible. Close private windows first.
+- Before each request, Tandem masks common API keys (`sk-`, `xai-`, `ghp_`, `github_pat_`, `AKIA`, `AIza`, `xox…-`, `xapp-` and similar), JWTs, PEM and PGP private keys, US Social Security numbers and Luhn-valid cards in common groupings. This includes text in decoded tool arguments, even if it looks like an image attachment. Tandem refuses model names that match a secret pattern.
+- Tandem checks Accessibility titles and values separately and looks for secrets split across sibling fields. Private-key blocks can span lines in the same window. A split inside a card group, a split across unrelated controls or a continuation after an already valid token can go undetected. Joining fields can also mask ordinary text.
+- Screenshots are limited to the inspected app on the main display. Tandem excludes listed windows on other layers, checks the focused window as well as the app's window list, and blacks out fields with recognized secrets. A failed Accessibility read or traversal limit (1,000 elements or depth 20 per window) blacks out the affected subtree. Tandem refuses capture if the window list is unavailable or a required frame is unknown. A change of foreground app discards the capture.
+- **Check the screen before you approve.** There is no OCR. Images, custom drawing, normal-layer windows missing from Accessibility and content that changes during capture can expose secrets. Passwords, unprefixed tokens, names and addresses can also reach the provider. See the [fake-data examples and test results](docs/evidence/pr-secret-redaction/README.md).
 - Tandem asks before sending an Accessibility tree or screenshot to the provider, typing text, replacing a value, pressing a control, clicking a position, running a script or visiting a URL. Most shortcuts need approval too.
 - Without asking, the model can list or open apps, open a standard Finder folder, create a temporary note, wait, finish or use a limited set of shortcuts (`cmd+n`, `cmd+shift+g`, `cmd+option+l`, `cmd+l`, Tab and arrow keys). Shortcut effects vary by app. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
 - AppleScript is powerful and runs with your user privileges. Review the whole script. The Stop button cancels the agent task and requests termination of an active helper. It cannot recall events, stop external processes already started or interrupt a synchronous macOS call mid-flight.

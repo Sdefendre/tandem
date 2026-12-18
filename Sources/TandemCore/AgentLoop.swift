@@ -5,6 +5,13 @@ enum AgentLoop {
     static func run(planner: Planner, executor: Executor, settings: Settings,
                     live: LiveSource? = nil,
                     onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
+        await run(prepare: { (planner, executor) }, settings: settings, live: live, onEvent: onEvent, confirm: confirm)
+    }
+
+    // Resolving a local command may require a cold Accessibility traversal.
+    static func run(prepare: @escaping @MainActor () async throws -> (any Planner, any Executor),
+                    settings: Settings, live: LiveSource? = nil, onEvent: @escaping Trail,
+                    confirm: @escaping Approval) async -> Bool {
         let timeout = Duration.seconds(max(1, min(1800, settings.timeoutSeconds)))
         let deadline = ContinuousClock.now + timeout
         var captureError: AgentError?
@@ -14,6 +21,8 @@ enum AgentLoop {
                 if ContinuousClock.now >= deadline { throw CancellationError() }
             }
             do {
+                try check()
+                let (planner, executor) = try await prepare()
                 if settings.liveVision {
                     _ = try settings.provider()
                     guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
@@ -34,6 +43,7 @@ enum AgentLoop {
                     } else {
                         action = try await planner.next()
                     }
+                    try check()
                     onEvent(.call(action))
                     try check()
                     if case .done(let message) = action {
@@ -79,6 +89,12 @@ enum AgentLoop {
                     if settings.liveVision, action == .getUITree, let live {
                         guard !result.failed else { throw AgentError.windowChanged }
                         try await live.start()
+                    }
+                    if planner is LocalFastPathPlanner {
+                        // A local command has exactly one attempt and no model to recover from failure.
+                        if result.failed { onEvent(.stopped(result.text)) }
+                        else { onEvent(.finished("Handled locally without a model call.")) }
+                        return !result.failed
                     }
                     planner.observe(result)
                 }
