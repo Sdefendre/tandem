@@ -152,6 +152,22 @@ struct ChangeCheckTests {
         #expect(report.counts == "60 changes (60 added)")
     }
 
+    @Test func maskedReplacementsStillCountWithoutRevealingEitherValue() {
+        func snapshot(_ token: String) -> WindowState {
+            let tree = UITree(root: 0, attributes: { $0 == 0 ? UIAttributes(role: "AXWindow") : field(token) },
+                              children: { $0 == 0 ? [1] : [] })
+            return WindowSnapshot(tree, app: 42, window: WindowID(tag: 1)).state
+        }
+        let first = snapshot(Fake.openAI)
+        let second = snapshot(Fake.openAI.replacingOccurrences(of: "FAKE0", with: "FAKE1"))
+        #expect(check(first, first).summary == UIDiff.unchanged)
+        let report = check(first, second)
+        #expect(report.counts == "1 change (1 value)")
+        #expect(!report.summary.contains("sk-proj-"))
+        #expect(!report.summary.contains("FAKE"))
+        #expect(!report.summary.contains("characters"))
+    }
+
     @Test func redactBeforeTruncatingExcerpts() {
         let report = check(window([field(Fake.openAI)]), window([field("updated")]))
         #expect(!report.summary.contains("sk-proj-"))

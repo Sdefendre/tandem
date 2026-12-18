@@ -6,6 +6,11 @@ struct UIAttributes: Equatable {
     var title = ""
     var value = ""
     var identifier = ""
+    // Local comparison only. Render and transmit only the masked title and value.
+    var originalValue: String?
+    var originalTitle: String?
+    var comparisonValue: String { originalValue ?? value }
+    var comparisonTitle: String { originalTitle ?? title }
     var valueKnown = true
     var enabledKnown = true
     var selectedKnown = true
@@ -81,6 +86,8 @@ struct UITree<Node> {
             var safe = entry.info
             if !safe.title.isEmpty { safe.title = fields[index].first ?? "" }
             if !safe.value.isEmpty { safe.value = fields[index].last ?? "" }
+            if safe.value != entry.info.value { safe.originalValue = entry.info.value }
+            if safe.title != entry.info.title { safe.originalTitle = entry.info.title }
             masked.append(safe)
             lines.append(line)
         }

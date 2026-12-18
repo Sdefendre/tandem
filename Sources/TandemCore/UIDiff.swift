@@ -112,7 +112,7 @@ enum UIDiff {
         func add(_ kind: Kind, _ text: String, count: Int = 1) {
             found[kind, default: []].append(Change(kind: kind, text: text, count: count))
         }
-        if let was = old.first, let now = new.first, was.title != now.title {
+        if let was = old.first, let now = new.first, was.comparisonTitle != now.comparisonTitle {
             add(.title, "window title \(quote(was.title)) -> \(quote(now.title))")
         }
         let oldBody = old.dropFirst(), newBody = new.dropFirst()
@@ -130,13 +130,13 @@ enum UIDiff {
         var focusSettled = !oldBody.allSatisfy(\.focusKnown) || !newBody.allSatisfy(\.focusKnown)
         func compare(_ was: UIAttributes, _ now: UIAttributes) {
             if was.focused, now.focused { focusSettled = true }
-            if was.title != now.title {
+            if was.comparisonTitle != now.comparisonTitle {
                 add(.title, "title of \(describe(was)) \(quote(was.title)) -> \(quote(now.title))")
             }
-            if was.valueKnown, now.valueKnown, was.value != now.value {
+            if was.valueKnown, now.valueKnown, was.comparisonValue != now.comparisonValue {
                 let verb = now.value.isEmpty ? "cleared" : "changed"
                 var text = "value of \(describe(was)) \(verb) \(quote(was.value)) -> \(quote(now.value))"
-                if quote(was.value) == quote(now.value) {
+                if was.originalValue == nil, now.originalValue == nil, quote(was.value) == quote(now.value) {
                     text += " (\(was.value.count) -> \(now.value.count) characters)"
                 }
                 add(.value, text)
@@ -159,9 +159,9 @@ enum UIDiff {
             if !partial, gone.count > 1 || fresh.count > 1 {
                 var unmatched = [UIAttributes]()
                 for was in gone {
-                    if !was.value.isEmpty, gone.filter({ $0.value == was.value }).count == 1,
-                       fresh.filter({ $0.value == was.value }).count == 1,
-                       let match = fresh.firstIndex(where: { $0.value == was.value }) {
+                    if !was.value.isEmpty, gone.filter({ $0.comparisonValue == was.comparisonValue }).count == 1,
+                       fresh.filter({ $0.comparisonValue == was.comparisonValue }).count == 1,
+                       let match = fresh.firstIndex(where: { $0.comparisonValue == was.comparisonValue }) {
                         compare(was, fresh.remove(at: match))
                     } else {
                         unmatched.append(was)
@@ -203,7 +203,7 @@ enum UIDiff {
     }
 
     private static func group(_ node: UIAttributes) -> String {
-        node.identifier.isEmpty ? "t\u{1F}" + node.role + "\u{1F}" + node.title
+        node.identifier.isEmpty ? "t\u{1F}" + node.role + "\u{1F}" + node.comparisonTitle
                                 : "i\u{1F}" + node.role + "\u{1F}" + node.identifier
     }
 
