@@ -74,25 +74,56 @@ enum Input {
         return true
     }
 
-    static func capture() async throws -> ActionResult {
+    /// Posts one line-based wheel event. Amounts are clamped to 1...50 lines.
+    static func scroll(direction: ScrollDirection, amount: Int) -> Bool {
+        let lines = Int32(max(1, min(50, amount)))
+        let (vertical, horizontal): (Int32, Int32) = switch direction {
+        case .up: (lines, 0)
+        case .down: (-lines, 0)
+        case .left: (0, lines)
+        case .right: (0, -lines)
+        }
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
+                                  wheel1: vertical, wheel2: horizontal, wheel3: 0) else { return false }
+        event.post(tap: .cghidEventTap)
+        return true
+    }
+
+    /// Captures `pid`'s windows on the main display and blacks out `covering`, given in global screen
+    /// points. The image is discarded if another app comes to the front before or during the capture.
+    static func capture(app pid: pid_t, covering frames: [CGRect]) async throws -> ActionResult {
         guard CGPreflightScreenCaptureAccess() else {
             return ActionResult("Screen Recording permission required.", failed: true)
         }
+        func front() async -> Bool {
+            await MainActor.run { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+        }
         do {
             let screens = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = screens.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
-                return ActionResult("No main display.", failed: true)
+            guard let display = screens.displays.first(where: { $0.displayID == CGMainDisplayID() }),
+                  let target = screens.applications.first(where: { $0.processID == pid }) else {
+                return ActionResult("No main display or app windows to capture.", failed: true)
             }
             let configuration = SCStreamConfiguration()
             configuration.width = display.width
             configuration.height = display.height
-            let own = screens.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-            let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+            // Exclude non-normal-layer windows (menus, tooltips, floating panels/popovers) that
+            // kAXWindowsAttribute does not list, so uninspected overlay text is not captured.
+            let nonNormal = screens.windows.filter {
+                $0.owningApplication?.processID == pid && $0.windowLayer != 0
+            }
+            let filter = SCContentFilter(display: display, including: [target], exceptingWindows: nonNormal)
             try Task.checkCancellation()
+            guard await front() else { return ActionResult("Focus changed. Screenshot discarded.", failed: true) }
             let cg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-            let bitmap = NSBitmapImageRep(cgImage: cg)
-            if let data = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.75]) {
-                return ActionResult("Main display in points: \(display.width) x \(display.height)", image: data)
+            guard await front() else { return ActionResult("Focus changed. Screenshot discarded.", failed: true) }
+            if let rects = SecretRedactor.pixels(frames, display: display.frame, width: cg.width, height: cg.height),
+               let redacted = SecretRedactor.blackout(cg, rects),
+               let data = NSBitmapImageRep(cgImage: redacted)
+                .representation(using: .jpeg, properties: [.compressionFactor: 0.75]) {
+                let name = target.applicationName.isEmpty ? "the inspected app" : target.applicationName
+                return ActionResult("Main display in points: \(display.width) x \(display.height). Shows only \(name)'s windows.",
+                                    image: data)
             }
         } catch {
             try Task.checkCancellation()

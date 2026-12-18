@@ -7,7 +7,7 @@ struct CLI {
     static let usage = """
     tandem --permissions
     tandem vision-bench [--base-url URL] [--model NAME] [--max-edges 448,768,1280] [--frames 5]
-    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision | --live-vision]
+    tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision | --live-vision] [--no-stream] [--timings]
            [--live-fps 2] [--live-max-edge 768] [--live-threshold 8] [--live-quality 0.75]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
     Live vision is read-only and loopback-only. Inspect one window and review each image.
@@ -18,7 +18,12 @@ struct CLI {
         FileHandle.standardError.write(Data((string + "\n").utf8))
     }
 
-    static func log(_ fields: [String: String]) {
+    static func milliseconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) * 1000 + Double(parts.attoseconds) / 1e15
+    }
+
+    static func log(_ fields: [String: Any]) {
         var event = fields
         event["time"] = ISO8601DateFormatter().string(from: Date())
         guard var data = try? JSONSerialization.data(withJSONObject: event, options: .sortedKeys) else { return }
@@ -28,6 +33,7 @@ struct CLI {
 
     @MainActor static func record(_ event: AgentEvent) {
         switch event {
+        case .firstToolDispatch, .assistantText: break // Keep model output out of JSONL.
         case .call(let action):
             var fields = ["event": "call", "tool": action.name]
             if case .openFolder(let folder) = action,
@@ -84,6 +90,11 @@ struct CLI {
         return false
     }
 
+    @MainActor private final class DispatchTiming {
+        var milliseconds: Double?
+        var streamed: Bool?
+    }
+
     @MainActor static func main() async {
         var args = CommandLine.arguments.dropFirst()
         if args.first == "--permissions" { Permissions.report(); return }
@@ -101,8 +112,11 @@ struct CLI {
         }
         var key = ""
         var hasLiveOptions = false
+        var timings = false
         while let option = args.first, option.hasPrefix("--") {
             args = args.dropFirst()
+            if option == "--timings" { timings = true; continue }
+            if option == "--no-stream" { config.streaming = false; continue }
             if option == "--vision" { config.vision = true; continue }
             if option == "--live-vision" {
                 config.vision = true
@@ -137,6 +151,8 @@ struct CLI {
               (!hasLiveOptions || config.liveVision), config.liveOptions.isValid,
               (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
         else { say(usage); exit(2) }
+        let start = ContinuousClock.now
+        let dispatch = DispatchTiming()
         // The CLI needs a WindowServer connection before ScreenCaptureKit constructs a window filter.
         if config.liveVision { _ = NSApplication.shared }
         let work = Task {
@@ -148,7 +164,13 @@ struct CLI {
                 return await VisionBenchmark.run(settings: config, apiKey: key, maxEdges: maxEdges, frames: frames,
                                                   confirm: approve, report: log)
             }
-            return await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: record, confirm: approve)
+            return await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: { event in
+                if case .firstToolDispatch(let elapsed, let streaming) = event {
+                    dispatch.milliseconds = milliseconds(elapsed)
+                    dispatch.streamed = streaming
+                }
+                record(event)
+            }, confirm: approve)
         }
         signal(SIGINT, SIG_IGN)
         let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -156,6 +178,10 @@ struct CLI {
         interrupt.resume()
         let success = await work.value
         interrupt.cancel()
+        if timings {
+            log(["event": "timings", "first_tool_dispatch_ms": dispatch.milliseconds as Any,
+                 "streamed": dispatch.streamed as Any, "total_wall_ms": milliseconds(start.duration(to: .now))])
+        }
         exit(success ? 0 : 1)
     }
 }

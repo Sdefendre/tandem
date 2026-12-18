@@ -12,6 +12,21 @@ struct LiveRequestTests {
         }
     }
 
+    @Test func liveRequestMasksTextAndRejectsInvalidImagesNeedingMasking() throws {
+        var settings = Settings()
+        settings.vision = true
+        settings.liveVision = true
+        let planner = try ChatPlanner(goal: Fake.openAI, settings: settings, apiKey: "")
+        planner.observe(ActionResult(Fake.github))
+        let body = try planner.requestBody(liveImage: Data([1]))
+        #expect(!String(describing: body).contains(Fake.openAI))
+        #expect(!String(describing: body).contains(Fake.github))
+        let size = FrameSize(source: CGSize(width: 128, height: 128), maxEdge: 128)
+        let frame = LiveFrame(jpeg: Data(), size: size, capturedAt: 0, selectionMS: 0, encodeMS: 0)
+        let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
+        #expect(throws: AgentError.captureFailed) { try frame.masked([rect], in: rect, quality: 0.75) }
+    }
+
     @Test func liveBodyUsesOneImageAndHistoryStaysTextOnly() throws {
         var settings = Settings()
         settings.vision = true

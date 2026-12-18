@@ -13,4 +13,21 @@ if let failure {
     exit(1)
 }
 let value = reply.stringValue ?? "Completed"
-FileHandle.standardOutput.write(Data(value.utf8.prefix(8192)))
+// The app redacts the helper's output. Never give it half a token or card group.
+if value.utf8.count > 8192 {
+    let prefix = String(decoding: value.utf8.prefix(8192), as: UTF8.self)
+    let cut: String.Index
+    if let newline = prefix.lastIndex(where: \.isNewline) {
+        cut = newline
+    } else {
+        let whole = prefix[..<(prefix.lastIndex(where: \.isWhitespace) ?? prefix.startIndex)]
+        // Drop whole groups, including "cc=4111", without shaving digits off a key.
+        let last = whole.split(whereSeparator: \.isWhitespace).last { token in
+            !token.suffix(4).allSatisfy { $0.isNumber || $0 == "-" }
+        }
+        cut = last?.endIndex ?? prefix.startIndex
+    }
+    FileHandle.standardOutput.write(Data((prefix[..<cut] + "\n[output truncated]").utf8))
+} else {
+    FileHandle.standardOutput.write(Data(value.utf8))
+}

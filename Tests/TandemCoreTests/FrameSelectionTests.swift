@@ -15,7 +15,7 @@ struct FrameSelectionTests {
         edit[1] = 255
         accepted.append(selector.select(edit, at: 4))
         edit[2] = 255
-        accepted.append(selector.select(edit, at: 5, hint: CGPoint(x: 0.9, y: 0.9)))
+        accepted.append(selector.select(edit, at: 5))
         accepted.append(selector.select(edit, at: 6))
         accepted.append(selector.select(blank, at: 7))
         #expect(accepted == [true, false, false, false, true, false, true])
