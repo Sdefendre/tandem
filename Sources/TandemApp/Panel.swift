@@ -272,6 +272,9 @@ private struct TrailView: View {
                     Text("Each step Tandem takes will appear here.").foregroundStyle(.secondary)
                 }
             }
+            .onChange(of: entries.last?.detail) {
+                if let last = entries.last, last.kind == .assistant { proxy.scrollTo(last.id, anchor: .bottom) }
+            }
             .onChange(of: entries.last?.id) { _, last in
                 guard let last else { return }
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) }
@@ -294,7 +297,7 @@ private struct TrailRow: View {
                     Text(entry.detail)
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
-                        .lineLimit(entry.kind == .finished ? nil : 3)
+                        .lineLimit(entry.kind == .finished || entry.kind == .assistant ? nil : 3)
                 }
             }
         }
@@ -312,7 +315,7 @@ private extension TrailEntry.Kind {
         case .failure: "xmark.circle"
         case .finished: "flag.checkered"
         case .stopped: "stop.circle"
-        case .info: "info.circle"
+        case .assistant, .info: "info.circle"
         }
     }
 
@@ -323,7 +326,7 @@ private extension TrailEntry.Kind {
         case .approval: .orange
         case .success, .finished: .green
         case .failure, .stopped: .red
-        case .info: .secondary
+        case .assistant, .info: .secondary
         }
     }
 }

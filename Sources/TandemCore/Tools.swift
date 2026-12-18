@@ -1,15 +1,17 @@
 import Foundation
 
 enum AgentError: Error, Equatable, LocalizedError {
-    case invalidCall, invalidEndpoint, invalidResponse, http(Int), network, stepLimit
+    case invalidCall, invalidEndpoint, invalidResponse, invalidStream, http(Int), network, stepLimit, secretInModel
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
         case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."
+        case .invalidStream: "Invalid or incomplete event stream from the model provider."
         case .http(let status): "Provider returned HTTP \(status). Check the endpoint, model and API key."
         case .network: "Could not reach the model provider."
         case .stepLimit: "Step limit reached."
+        case .secretInModel: "The model name looks like a secret, so it was not sent. Check the model setting."
         }
     }
 }
@@ -37,6 +39,8 @@ struct Tool {
         Tool("type_text", "Type literal text into the focused field.", ["text": "string"]),
         Tool("key_combo", "One US shortcut, e.g. cmd+n, cmd+shift+g, return.", ["keys": "string"]),
         Tool("click_at", "Fallback click in global screen points.", ["x": "integer", "y": "integer"]),
+        Tool("scroll", "Scroll the front window up, down, left or right by 1 to 50 lines.",
+             ["direction": "string", "amount": "integer"]),
         Tool("screenshot", "Inspect main display only when the UI tree is insufficient."),
         Tool("run_applescript", "Run AppleScript with approval. Never use a shell.", ["script": "string"]),
         Tool("wait", "Pause for 1 to 5000 milliseconds.", ["milliseconds": "integer"]),
@@ -51,10 +55,13 @@ struct Tool {
         return ["type": "function", "function": ["name": name, "description": description, "parameters": parameters]]
     }
 
+    static let maxArgumentBytes = 16_384
+
     static func decode(name: String, arguments: String) throws -> Action {
-        guard arguments.utf8.count <= 16_384,
-              let tool = all.first(where: { $0.name == name }),
-              let object = try? JSONSerialization.jsonObject(with: Data(arguments.utf8)) as? [String: Any],
+        guard arguments.utf8.count <= maxArgumentBytes else { throw AgentError.invalidCall }
+        let data = Data(arguments.utf8)
+        guard !data.hasTrailingJSONComma, let tool = all.first(where: { $0.name == name }),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == Set(tool.fields.keys) else { throw AgentError.invalidCall }
 
         func string(_ key: String) throws -> String {
@@ -78,6 +85,11 @@ struct Tool {
         case "type_text": return .typeText(try string("text"))
         case "key_combo": return .keyCombo(try string("keys"))
         case "click_at": return try .clickAt(x: integer("x"), y: integer("y"))
+        case "scroll":
+            guard let direction = ScrollDirection(rawValue: try string("direction")) else { throw AgentError.invalidCall }
+            let amount = try integer("amount")
+            guard (1...50).contains(amount) else { throw AgentError.invalidCall }
+            return .scroll(direction: direction, amount: amount)
         case "screenshot": return .screenshot
         case "run_applescript": return .runAppleScript(try string("script"))
         case "wait":
@@ -87,5 +99,25 @@ struct Tool {
         case "done": return .done(try string("message"))
         default: throw AgentError.invalidCall
         }
+    }
+}
+
+extension Data {
+    // JSONDecoder and JSONSerialization both accept trailing commas. Ignore
+    // punctuation inside quoted strings, including escaped tool arguments.
+    var hasTrailingJSONComma: Bool {
+        var quoted = false, escaped = false, afterComma = false
+        for byte in self {
+            if quoted {
+                if escaped { escaped = false }
+                else if byte == UInt8(ascii: "\\") { escaped = true }
+                else if byte == UInt8(ascii: "\"") { quoted = false }
+            } else if byte > 0x20 {
+                if afterComma && (byte == UInt8(ascii: "}") || byte == UInt8(ascii: "]")) { return true }
+                quoted = byte == UInt8(ascii: "\"")
+                afterComma = byte == UInt8(ascii: ",")
+            }
+        }
+        return false
     }
 }

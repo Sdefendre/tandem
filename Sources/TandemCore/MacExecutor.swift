@@ -10,7 +10,7 @@ struct WindowSnapshot {
     init<Node>(_ tree: UITree<Node>, app: pid_t, window: WindowID) {
         text = tree.text
         descriptions = tree.descriptions
-        state = WindowState(app: app, window: window, nodes: tree.ordered, incomplete: tree.incomplete)
+        state = WindowState(app: app, window: window, nodes: tree.masked, incomplete: tree.incomplete)
     }
 }
 
@@ -35,6 +35,16 @@ struct WindowSnapshot {
 
 @MainActor
 final class MacExecutor: Executor {
+    static let applicationFolders = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
+                                     "/System/Library/CoreServices", NSHomeDirectory() + "/Applications"]
+    func adopt(_ snapshot: AXLiveCache.Snapshot) {
+        guard let live = desktop as? LiveDesktop else { return }
+        live.adopt(snapshot.tree.elements)
+        descriptions = snapshot.tree.descriptions
+        window = WindowID(snapshot.window)
+        owner = snapshot.pid
+    }
+
     var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
     private let workspace = NSWorkspace.shared
     private let desktop: Desktop
@@ -88,6 +98,11 @@ final class MacExecutor: Executor {
 
     func execute(_ action: Action) async throws -> ActionResult {
         try Task.checkCancellation()
+        let mutates = switch action {
+        case .getUITree, .listApps, .wait, .screenshot, .done: false
+        default: true
+        }
+        defer { if mutates { AXLiveCache.shared.invalidate() } } // after the side effect and settling delay
         switch action {
         case .openFolder, .openURL, .createNote:
             forget()
@@ -109,7 +124,39 @@ final class MacExecutor: Executor {
             guard let inspected, inspected == desktop.front?.pid else {
                 return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
             }
-            return try await Input.capture()
+            // Black out secrets that the app's Accessibility text places on screen, plus any subtree
+            // that could not be fully read. The capture holds only this app's normal-layer windows.
+            // Fail closed whenever a secret or unreadable subtree has no known position.
+            guard AXIsProcessTrusted() else { return failure("Accessibility is required to redact screenshots.") }
+            let app = AXUIElementCreateApplication(inspected)
+            AXUIElementSetMessagingTimeout(app, 0.4)
+            let focusedRead = AXReader.readStatus(app, kAXFocusedWindowAttribute)
+            guard var windows = AXReader.read(app, kAXWindowsAttribute) as? [AXUIElement],
+                  !windows.isEmpty, focusedRead.ok else {
+                return failure("Could not read the app's windows to check the screenshot for secrets.")
+            }
+            if let raw = focusedRead.value, CFGetTypeID(raw) == AXUIElementGetTypeID() {
+                let focused = raw as! AXUIElement
+                if !windows.contains(where: { CFEqual($0, focused) }) { windows.append(focused) }
+            }
+            let mainDisplay = CGDisplayBounds(CGMainDisplayID())
+            var boxes = [SecretRedactor.TextBox]()
+            var fallbackFrames = [CGRect]()
+            for (index, window) in windows.enumerated() {
+                if let rect = AXReader.frame(window), !rect.intersects(mainDisplay) { continue }
+                let read = await AXReader.textBoxes(WindowReference(element: window), index: index)
+                try Task.checkCancellation()
+                guard !read.refused else {
+                    return failure("Could not read all window content with known bounds. Screenshot refused; use get_ui_tree.")
+                }
+                boxes += read.boxes
+                fallbackFrames += read.fallbackFrames
+            }
+            guard let secretFrames = await SecretRedactor.coverAsync(boxes) else {
+                return failure("A secret on screen has no known position. Screenshot refused.")
+            }
+            try Task.checkCancellation()
+            return try await Input.capture(app: inspected, covering: secretFrames + fallbackFrames)
         case .done: throw AgentError.invalidCall
         default: break
         }
@@ -140,6 +187,15 @@ final class MacExecutor: Executor {
             return ActionResult(context(for: action) + "\n" + snapshot.text)
         }
 
+        if case .scroll = action {
+            defer { forget() }
+            if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
+                                                         inspected: nil, highlight: highlight) {
+                return failure(problem)
+            }
+            try await desktop.settle()
+            return ActionResult("Scroll dispatched.")
+        }
         guard action.checksChanges else { throw AgentError.invalidCall }
         defer { forget() }
         switch action {
@@ -179,11 +235,24 @@ final class MacExecutor: Executor {
         return ActionResult(report.summary, change: report)
     }
 
+    // Wheel events follow the pointer. Recheck after moving and after the AX hit test.
+    static func scrollIfTargeted(frame: () -> CGRect?, pointer: () -> CGPoint?,
+                                 move: (CGPoint) async throws -> Void, matches: (CGPoint) -> Bool,
+                                 post: () -> Bool) async throws -> Bool {
+        guard let bounds = frame(), !bounds.isEmpty, let start = pointer() else { return false }
+        if !bounds.contains(start) {
+            try await move(CGPoint(x: bounds.midX, y: bounds.midY))
+        }
+        try Task.checkCancellation()
+        guard let point = pointer(), let latest = frame(), latest.contains(point),
+              matches(point), pointer() == point else { return false }
+        try Task.checkCancellation()
+        return post()
+    }
+
     private func open(_ name: String) async throws -> ActionResult {
         guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
-        let installed = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
-                         "/System/Library/CoreServices", NSHomeDirectory() + "/Applications"]
-            .map { URL(filePath: $0).appending(path: name + ".app") }
+        let installed = Self.applicationFolders.map { URL(filePath: $0).appending(path: name + ".app") }
         let running = workspace.runningApplications.first { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }
         guard let url = running?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: name)
                 ?? installed.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
@@ -227,6 +296,7 @@ private final class LiveDesktop: Desktop {
         return WindowSnapshot(tree, app: pid, window: window)
     }
 
+    func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
     func forget() { elements.removeAll() }
 
     func settle() async throws { try await Task.sleep(for: .milliseconds(180)) }
@@ -271,6 +341,26 @@ private final class LiveDesktop: Desktop {
             return nil
         case .keyCombo(let keys):
             return Input.shortcut(keys) ? nil : "Unsupported shortcut."
+        case .scroll(let direction, let amount):
+            guard let current = window?.element else { return "No accessible scroll target." }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.4)
+            let sent = try await MacExecutor.scrollIfTargeted(
+                frame: { AXReader.frame(current) }, pointer: { CGEvent(source: nil)?.location },
+                move: { try await Input.move(to: $0) },
+                matches: { point in
+                    // A floating window can cover the target even inside its bounds.
+                    var hit: AXUIElement?
+                    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                              Float(point.y), &hit) == .success, let hit,
+                          CFEqual(AXReader.element(hit, kAXWindowAttribute) ?? hit, current),
+                          let focused = AXReader.element(app, kAXFocusedWindowAttribute)
+                              ?? AXReader.element(app, kAXMainWindowAttribute)
+                    else { return false }
+                    return CFEqual(focused, current) && self.front?.pid == pid
+                },
+                post: { Input.scroll(direction: direction, amount: amount) })
+            return sent ? nil : "Scroll failed or target could not be verified."
         case .clickAt(let x, let y):
             let point = CGPoint(x: x, y: y)
             guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return "Outside main display." }
@@ -289,15 +379,28 @@ public enum Agent {
     public static func run(goal: String, settings: Settings, apiKey: String,
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
-        do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
+        return await AgentLoop.run(prepare: {
+            try await prepare(goal: goal, settings: settings, apiKey: apiKey, highlight: highlight, onEvent: onEvent)
+        }, settings: settings, onEvent: onEvent, confirm: confirm)
+    }
+
+    private static func prepare(goal: String, settings: Settings, apiKey: String,
+                                highlight: @escaping @MainActor (CGPoint, String) -> Void,
+                                onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
+        if let route = await LocalCommandRouter.shared.route(goal) {
             let executor = MacExecutor()
             executor.highlight = highlight
-            return await AgentLoop.run(planner: planner, executor: executor, settings: settings,
-                                       onEvent: onEvent, confirm: confirm)
+            if let window = route.window { executor.adopt(window) }
+            return (LocalFastPathPlanner(route.action), executor)
+        }
+        try Task.checkCancellation()
+        do {
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, onEvent: onEvent)
+            let executor = MacExecutor()
+            executor.highlight = highlight
+            return (planner, executor)
         } catch {
-            onEvent(.stopped(AgentError.invalidEndpoint.localizedDescription))
-            return false
+            throw AgentError.invalidEndpoint
         }
     }
 }

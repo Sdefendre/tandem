@@ -7,6 +7,7 @@ public struct Settings: Codable, Sendable, Equatable {
     public var maxSteps = 16
     public var timeoutSeconds = 120
     public var vision = false
+    public var streaming = true
     public var allowedTools: Set<String>?
 
     func permits(_ name: String) -> Bool {
@@ -16,12 +17,33 @@ public struct Settings: Codable, Sendable, Equatable {
     }
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        baseURL = try values.decode(String.self, forKey: .baseURL)
+        model = try values.decode(String.self, forKey: .model)
+        instructions = try values.decode(String.self, forKey: .instructions)
+        maxSteps = try values.decode(Int.self, forKey: .maxSteps)
+        timeoutSeconds = try values.decode(Int.self, forKey: .timeoutSeconds)
+        vision = try values.decode(Bool.self, forKey: .vision)
+        allowedTools = try values.decodeIfPresent(Set<String>.self, forKey: .allowedTools)
+        // Early streaming builds saved the preference under "stream".
+        enum LegacyKey: CodingKey { case stream }
+        streaming = try values.decodeIfPresent(Bool.self, forKey: .streaming)
+            ?? decoder.container(keyedBy: LegacyKey.self).decodeIfPresent(Bool.self, forKey: .stream)
+            ?? true
+    }
+}
+
+public enum ScrollDirection: String, Sendable, Equatable, CaseIterable {
+    case up, down, left, right
 }
 
 public enum Action: Sendable, Equatable {
     case openFolder(String), createNote(String), openURL(String)
     case listApps, openApp(String), getUITree, press(String), setValue(id: String, value: String)
-    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), screenshot
+    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), scroll(direction: ScrollDirection, amount: Int)
+    case screenshot
     case runAppleScript(String), wait(milliseconds: Int), done(String)
 
     public var name: String {
@@ -37,6 +59,7 @@ public enum Action: Sendable, Equatable {
         case .typeText: "type_text"
         case .keyCombo: "key_combo"
         case .clickAt: "click_at"
+        case .scroll: "scroll"
         case .screenshot: "screenshot"
         case .runAppleScript: "run_applescript"
         case .wait: "wait"
@@ -46,7 +69,7 @@ public enum Action: Sendable, Equatable {
 
     public var requiresForeground: Bool {
         switch self {
-        case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .screenshot: true
+        case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .scroll, .screenshot: true
         case .listApps, .openApp, .openURL, .openFolder, .createNote, .runAppleScript, .wait, .done: false
         }
     }
@@ -68,6 +91,7 @@ public enum Action: Sendable, Equatable {
              .runAppleScript(let s), .done(let s): s
         case .setValue(let id, let value): "\(id) → \(value)"
         case .clickAt(let x, let y): "(\(x), \(y))"
+        case .scroll(let direction, let amount): "\(direction.rawValue) \(amount)"
         case .wait(let ms): "\(ms) ms"
         }
     }
@@ -104,6 +128,8 @@ public enum ToolStatus: String, Sendable {
 }
 
 public enum AgentEvent: Sendable {
+    case firstToolDispatch(Duration, streaming: Bool)
+    case assistantText(String) // incremental, local display only
     case call(Action)
     case confirmation(Action, String)
     /// Tool name, plus the change report the provider received. Log only its counts.
@@ -153,7 +179,7 @@ public enum Policy {
                 return "Sensitive control in \(context)"
             }
             return "Allow changes in \(context)?"
-        default: break
+        default: break // .scroll, like the safe arrow keys, needs no prompt.
         }
         return nil
     }

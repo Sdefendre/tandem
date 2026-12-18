@@ -152,12 +152,17 @@ struct ChangeCheckTests {
         #expect(report.counts == "60 changes (60 added)")
     }
 
-    /// Excerpts start at the start of the value, so a redactor still sees a token's prefix.
+    @Test func redactBeforeTruncatingExcerpts() {
+        let report = check(window([field(Fake.openAI)]), window([field("updated")]))
+        #expect(!report.summary.contains("sk-proj-"))
+        #expect(report.summary.contains("updated"))
+    }
+
     @Test func longValuesKeepTheirStart() {
-        let token = "sk-live-" + String(repeating: "a", count: 60)
+        let token = "example-" + String(repeating: "a", count: 60)
         let report = check(window([field(token)]), window([field(token + "!")]))
         #expect(report.summary.count < 200)
-        #expect(report.summary.contains("'sk-live-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…' -> 'sk-live-"))
+        #expect(report.summary.contains("'example-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…' -> 'example-"))
         #expect(report.summary.hasSuffix("(68 -> 69 characters)"))
         #expect(!report.summary.contains("'…"))
     }
@@ -201,6 +206,22 @@ struct ChangeCheckTests {
     }
 
     /// A truncated snapshot can't show that an element left, only that it fell past the cutoff.
+    @Test func partialReadDoesNotPairDuplicateValues() {
+        var inserted = untitled("A")
+        inserted.enabled = false
+        let report = check(window([untitled("A"), untitled("B")]),
+                           window([inserted, untitled("C")], incomplete: true))
+        #expect(report.summary == UIDiff.partialUnchanged)
+    }
+
+    @Test func failedValueReadDoesNotMeanCleared() {
+        var unknown = field("")
+        unknown.valueKnown = false
+        let before = window([field("hello")])
+        #expect(check(before, window([unknown], incomplete: true)).summary == UIDiff.partialUnchanged)
+        #expect(check(before, window([field("")])).summary.contains("cleared"))
+    }
+
     @Test func partialComparisonNeverReportsRemovals() {
         let full = [untitled("Welcome", role: "AXStaticText"), field("Ada"), button()]
         let cut = [untitled("Error", role: "AXStaticText"), untitled("Welcome", role: "AXStaticText"), field("Ada")]

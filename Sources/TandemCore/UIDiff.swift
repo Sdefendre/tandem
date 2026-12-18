@@ -64,9 +64,8 @@ enum UIDiff {
     static func plain(_ text: String) -> ChangeReport { ChangeReport(summary: text, counts: text) }
 
     /// `redact` runs on each full title and value before it is cut to an excerpt or the summary to its cap.
-    /// Whichever of this change and secret redaction (#12) merges second passes `SecretRedactor.redact` here.
     static func report(_ before: WindowState?, _ after: WindowState?,
-                       redact: (String) -> String = { $0 }) -> ChangeReport {
+                       redact: (String) -> String = SecretRedactor.redact) -> ChangeReport {
         guard let before, let after else {
             if before != nil { return plain("Front window closed or unreadable; not compared.") }
             return plain(after == nil ? "No accessible window to compare." : "A front window appeared; not compared.")
@@ -101,7 +100,7 @@ enum UIDiff {
     /// rest. What remains pairs up only when that is unambiguous; otherwise the group reports counts.
     /// With `partial`, leftovers pair only when role and title or identifier name a single element.
     static func diff(_ old: [UIAttributes], _ new: [UIAttributes], partial: Bool = false,
-                     redact: (String) -> String = { $0 }) -> [Change] {
+                     redact: (String) -> String = SecretRedactor.redact) -> [Change] {
         func quote(_ text: String) -> String { UIDiff.quote(redact(text)) }
         func describe(_ node: UIAttributes, quoting value: Bool = false) -> String {
             UIDiff.describe(node, quoting: value, quote: quote)
@@ -131,7 +130,7 @@ enum UIDiff {
             if was.title != now.title {
                 add(.title, "title of \(describe(was)) \(quote(was.title)) -> \(quote(now.title))")
             }
-            if was.value != now.value {
+            if was.valueKnown, now.valueKnown, was.value != now.value {
                 let verb = now.value.isEmpty ? "cleared" : "changed"
                 var text = "value of \(describe(was)) \(verb) \(quote(was.value)) -> \(quote(now.value))"
                 if quote(was.value) == quote(now.value) {
@@ -154,7 +153,7 @@ enum UIDiff {
                 }
             }
             // A value seen once on each side identifies the element even when focus or state changed.
-            if gone.count > 1 || fresh.count > 1 {
+            if !partial, gone.count > 1 || fresh.count > 1 {
                 var unmatched = [UIAttributes]()
                 for was in gone {
                     if !was.value.isEmpty, gone.filter({ $0.value == was.value }).count == 1,
