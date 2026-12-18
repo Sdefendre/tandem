@@ -1,3 +1,4 @@
+import AppKit
 import Accelerate
 import CoreImage
 import ImageIO
@@ -22,6 +23,17 @@ struct LiveFrame: Sendable {
     let capturedAt: UInt64
     let selectionMS: Double
     let encodeMS: Double
+
+    func masked(_ frames: [CGRect], in window: CGRect, quality: Double) throws -> LiveFrame {
+        guard !frames.isEmpty else { return self }
+        guard let image = NSBitmapImageRep(data: jpeg)?.cgImage,
+              let rects = SecretRedactor.pixels(frames, display: window, width: image.width, height: image.height),
+              let result = SecretRedactor.blackout(image, rects),
+              let data = NSBitmapImageRep(cgImage: result)
+                .representation(using: .jpeg, properties: [.compressionFactor: quality])
+        else { throw AgentError.captureFailed }
+        return LiveFrame(jpeg: data, size: size, capturedAt: capturedAt, selectionMS: selectionMS, encodeMS: encodeMS)
+    }
 }
 
 // ScreenCaptureKit invokes the sample handler on queue. All selector state stays there.
@@ -58,7 +70,22 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func refresh(after time: UInt64) async {
-        await queued { $0.selector.requireFresh(after: time) }
+        await queued { $0.resetFrames(after: time) }
+    }
+
+    private func resetFrames(after time: UInt64) {
+        guard let channel else { return }
+        selector.requireFresh(after: time)
+        // A finished stream can drain its buffered JPEG, and a cancelled one can't accept new frames.
+        channel.continuation.finish()
+        self.channel = Frames.makeStream(bufferingPolicy: .bufferingNewest(1))
+        waitID = nil
+        latestTime = 0
+    }
+
+    private func cancelWait(_ id: UUID) {
+        guard waitID == id else { return }
+        resetFrames(after: latestTime)
     }
 
     func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> LiveFrame {
@@ -74,18 +101,27 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
             return (channel.stream, nil)
         }
         guard let stream else { throw error ?? AgentError.captureFailed }
-        for try await frame in stream where frame.capturedAt > time {
-            let closed = await queued { output -> AgentError? in
-                guard output.channel != nil, output.waitID == id else { return output.failure ?? .captureFailed }
-                output.waitID = nil
-                return nil
+        let frame = try await withTaskCancellationHandler {
+            try await stream.first { $0.capturedAt > time }
+        } onCancel: {
+            self.queue.async { self.cancelWait(id) }
+        }
+        guard let frame else {
+            if Task.isCancelled {
+                // The stream can resume before onCancel queues its reset. Finish it before a retry.
+                await queued { $0.cancelWait(id) }
+                throw CancellationError()
             }
-            if let closed { throw closed }
-            try Task.checkCancellation()
-            return frame
+            throw AgentError.captureFailed
+        }
+        let closed = await queued { output -> AgentError? in
+            guard output.channel != nil, output.waitID == id else { return output.failure ?? .captureFailed }
+            output.waitID = nil
+            return nil
         }
         try Task.checkCancellation()
-        throw AgentError.captureFailed
+        if let closed { throw closed }
+        return frame
     }
 
     func finish() async {
@@ -124,26 +160,14 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
                 as? [[SCStreamFrameInfo: Any]], let info = attachments.first,
               let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
               let time = info[.displayTime] as? UInt64, let buffer = sampleBuffer.imageBuffer else { return }
-        do { try process(buffer, at: time, dirtyRects: info[.dirtyRects]) }
+        do { try process(buffer, at: time) }
         catch { close(error: .captureFailed) }
     }
 
-    static func dirtyHint(_ rects: Any?, size: FrameSize) -> CGPoint? {
-        guard let raw = (rects as? [Any])?.first else { return nil }
-        let rect: CGRect?
-        if let dictionary = raw as? NSDictionary {
-            rect = CGRect(dictionaryRepresentation: dictionary)
-        } else {
-            rect = raw as? CGRect
-        }
-        guard let rect, !rect.isEmpty else { return nil }
-        return CGPoint(x: rect.midX / CGFloat(size.width), y: rect.midY / CGFloat(size.height))
-    }
-
-    func process(_ buffer: CVPixelBuffer, at time: UInt64, dirtyRects: Any? = nil) throws {
+    func process(_ buffer: CVPixelBuffer, at time: UInt64) throws {
         let size = FrameSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         let luma = try Self.grid(buffer)
-        guard selector.select(luma, at: time, hint: Self.dirtyHint(dirtyRects, size: size)) else { return }
+        guard selector.select(luma, at: time) else { return }
         let selected = mach_absolute_time()
         let image = CIImage(cvPixelBuffer: buffer)
         let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)

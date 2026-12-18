@@ -161,8 +161,16 @@ final class LiveObservation: LiveSource {
         }
         let frame = try await output.next(after: lastTaken)
         try await validate()
+        guard let target = session?.target, let window = target.element else { throw AgentError.windowChanged }
+        let read = await AXReader.textBoxes(WindowReference(element: window), index: 0)
+        guard !read.refused, let sensitive = await SecretRedactor.coverAsync(read.boxes) else {
+            throw AgentError.captureFailed
+        }
+        let reviewed = try frame.masked(sensitive + read.fallbackFrames, in: target.bounds,
+                                        quality: options.jpegQuality)
+        try await validate()
         lastTaken = frame.capturedAt
-        return frame
+        return reviewed
     }
 
     func stop() async {

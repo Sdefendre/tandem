@@ -91,6 +91,7 @@ struct CoreTests {
             ("key_combo", #"{"keys":"cmd+n"}"#, .keyCombo("cmd+n")),
             ("click_at", #"{"x":16,"y":42}"#, .clickAt(x: 16, y: 42)),
             ("highlight", #"{"id":"e2"}"#, .highlight("e2")),
+            ("scroll", #"{"direction":"down","amount":5}"#, .scroll(direction: .down, amount: 5)),
             ("screenshot", "{}", .screenshot),
             ("run_applescript", #"{"script":"return 2"}"#, .runAppleScript("return 2")),
             ("wait", #"{"milliseconds":50}"#, .wait(milliseconds: 50)),
@@ -109,7 +110,10 @@ struct CoreTests {
                              ("press", #"{"id":3}"#), ("get_ui_tree", #"{"extra":0}"#),
                              ("wait", #"{"milliseconds":true}"#), ("wait", #"{"milliseconds":-1}"#),
                              ("wait", #"{"milliseconds":5001}"#), ("click_at", #"{"x":1.5,"y":1}"#),
-                             ("highlight", #"{"id":3}"#)] {
+                             ("highlight", #"{"id":3}"#),
+                             ("scroll", #"{"direction":"sideways","amount":5}"#),
+                             ("scroll", #"{"direction":"up","amount":0}"#),
+                             ("scroll", #"{"direction":"up","amount":51}"#)] {
             #expect(throws: (any Error).self) { try Tool.decode(name: name, arguments: args) }
         }
     }

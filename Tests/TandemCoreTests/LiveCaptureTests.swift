@@ -73,7 +73,6 @@ struct LiveCaptureTests {
     @Test func timeoutClosesTheSourceAndReleasesTheWait() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1) }
-        await output.refresh(after: 2)
         // The unread image is still buffered, but its capture time predates the request.
         await #expect(throws: AgentError.frameTimeout) { try await output.next(after: 2, timeout: .milliseconds(10)) }
         await #expect(throws: AgentError.frameTimeout) { try await output.latest() }
@@ -88,6 +87,61 @@ struct LiveCaptureTests {
         let second = try await output.next(after: first.capturedAt)
         #expect(second.capturedAt == 2)
         await output.finish()
+    }
+
+    @Test func cancellingARegisteredWaitAllowsAnotherRead() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        await withThrowingTaskGroup(of: LiveFrame.self) { group in
+            // The second reader's rejection proves the other wait is registered.
+            for _ in 0..<2 {
+                group.addTask { try await output.next(after: 0) }
+            }
+            await #expect(throws: AgentError.captureFailed) { try await group.next() }
+            group.cancelAll()
+            await #expect(throws: CancellationError.self) { try await group.next() }
+        }
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
+        #expect(try await output.next(after: 0, timeout: .nanoseconds(0)).capturedAt == 1)
+        await output.finish()
+    }
+
+    #if compiler(>=6.1)
+    @Test @available(macOS 15.4, *)
+    func cancelledReaderWaitsForResetBeforeAnImmediateRetry() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        let readerQueue = DispatchQueue(label: "tandem.test.reader")
+        let completed = DispatchSemaphore(value: 0)
+        let reader = Task(executorPreference: readerQueue) {
+            defer { completed.signal() }
+            return try await output.next(after: 0)
+        }
+
+        readerQueue.sync {} // Enqueue the wait on the capture queue before the canceller.
+        let canceller = Task(executorPreference: output.queue) {
+            readerQueue.sync {} // Let the registered reader suspend in stream.first.
+            reader.cancel()
+            // The reader can resume, but can't finish cleanup while we hold the capture queue.
+            readerQueue.sync {
+                #expect(completed.wait(timeout: .now()) == .timedOut)
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await reader.value }
+        let sample = Task(executorPreference: output.queue) { try output.process(buffer(32), at: 1) }
+        #expect(try await output.next(after: 0).capturedAt == 1)
+        try await sample.value
+        await canceller.value
+        await output.finish()
+    }
+    #endif
+
+    @Test func refreshDiscardsUnreadFrameEvenForAnOlderCursor() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
+        await output.refresh(after: 2)
+        #expect(try await output.latest() == 0)
+        await #expect(throws: AgentError.frameTimeout) {
+            try await output.next(after: 0, timeout: .nanoseconds(0))
+        }
     }
 
     @Test func refreshRejectsQueuedFramesAndAcceptsNewUnchangedPixels() async throws {
@@ -105,13 +159,14 @@ struct LiveCaptureTests {
         await output.finish()
     }
 
-    @Test func dirtyRectsSupportDictionariesAndBoxedRectangles() {
-        let size = FrameSize(width: 200, height: 100)
-        let rect = CGRect(x: 140, y: 20, width: 20, height: 10)
-        let expected = CGPoint(x: 0.75, y: 0.25)
-        #expect(FrameOutput.dirtyHint([rect.dictionaryRepresentation], size: size) == expected)
-        #expect(FrameOutput.dirtyHint([NSValue(rect: rect)], size: size) == expected)
-        #expect(FrameOutput.dirtyHint(["malformed"], size: size) == nil)
+    @Test func selectsAChangeConfinedToTheBottomRightQuadrant() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        try output.queue.sync {
+            try output.process(buffer(32), at: 1)
+            try output.process(buffer(32, quadrant: true), at: 2)
+        }
+        #expect(try await output.next(after: 0).capturedAt == 2)
+        await output.finish()
     }
 
     @Test func scaleReadsTheBottomRightQuadrantAcrossPaddedRows() throws {

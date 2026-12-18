@@ -86,6 +86,7 @@ struct SettingsView: View {
                     }
                 }
                 Section("Agent") {
+                    Toggle("Stream model responses", isOn: $form.draft.streaming)
                     Toggle("Allow screenshots for vision models with approval", isOn: $form.draft.vision)
                         .disabled(form.draft.liveVision)
                     Toggle("Live local window vision", isOn: $form.draft.liveVision)

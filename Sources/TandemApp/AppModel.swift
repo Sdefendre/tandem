@@ -6,7 +6,7 @@ import TandemCore
 typealias AgentSettings = TandemCore.Settings
 
 struct TrailEntry: Identifiable {
-    enum Kind { case goal, call, approval, success, failure, finished, stopped, info, correction }
+    enum Kind { case goal, assistant, call, approval, success, failure, finished, stopped, info, correction }
     let id = UUID()
     let kind: Kind
     let title: String
@@ -115,6 +115,7 @@ final class AppModel {
         }
         installEscapeMonitors()
         installTakeoverMonitor()
+        AXLiveCache.shared.startObserving()
         if Permission.accessibility.status != .granted { showPermissions() }
     }
 
@@ -368,6 +369,13 @@ final class AppModel {
 
     func record(_ event: AgentEvent) {
         switch event {
+        case .firstToolDispatch: break
+        case .assistantText(let fragment):
+            if trail.last?.kind == .assistant {
+                trail[trail.count - 1].detail += fragment
+            } else {
+                append(.assistant, "Assistant", fragment)
+            }
         case .call(let action):
             acting = true
             if action.name != "done" { append(.call, action.name, action.detail) }
@@ -380,6 +388,7 @@ final class AppModel {
             case .interrupted: append(.info, "\(name) interrupted", "Check the target before retrying. The action may have taken effect.")
             }
         case .finished(let summary):
+            if trail.last?.kind == .assistant, trail.last?.detail == summary { trail.removeLast() }
             append(.finished, "Finished", summary)
             if let activeScope, !activeRequest.isEmpty {
                 let request = ([activeRequest] + appliedCorrections.map { "Correction while running: " + $0 })
@@ -499,6 +508,7 @@ final class AppModel {
             if isRunning { notice! += " Open Tandem Permissions after the task." } else { showPermissions() }
             return
         }
+        AXLiveCache.shared.warmFrontmost()
         beginListening(with: makeTranscriber())
     }
 
