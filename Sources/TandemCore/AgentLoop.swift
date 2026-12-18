@@ -84,9 +84,12 @@ enum AgentLoop {
                         continue
                     }
                     let target = executor.context(for: action)
+                    // Kept apart from the reason, which quotes untrusted window text and may be cut short.
+                    let disclosure = Policy.changeDisclosure(for: action, settings: settings)
+                    var reviewed = false
                     if let reason = Policy.reason(for: action, context: target) {
-                        onEvent(.confirmation(action, reason))
-                        let approved = await confirm(action, reason)
+                        onEvent(.confirmation(action, [disclosure, reason].compactMap { $0 }.joined(separator: "\n")))
+                        let approved = await confirm(action, reason, disclosure)
                         try check()
                         guard approved else {
                             onEvent(.stopped("Approval declined."))
@@ -96,10 +99,11 @@ enum AgentLoop {
                             onEvent(.stopped("Target changed during approval."))
                             return false
                         }
+                        reviewed = true
                     }
                     try check()
                     if let live, live.active { try await live.validate() }
-                    let result: ActionResult
+                    var result: ActionResult
                     do {
                         result = try await executor.execute(action)
                         if Self.isDesktopAction(action) { lastActionSucceeded = !result.failed }
@@ -110,7 +114,10 @@ enum AgentLoop {
                         onEvent(.result(action.name, status: cancelled ? .interrupted : .failed))
                         throw error
                     }
-                    onEvent(.result(action.name, status: result.failed ? .failed : .ok))
+                    if let change = result.change, !(reviewed && disclosure != nil) {
+                        result = ActionResult(change.withheld.summary, failed: result.failed, change: change.withheld)
+                    }
+                    onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))
                     if case .createNote(let text) = action, !result.failed { createdNoteTexts.insert(text) }
                     try check()
                     if settings.liveVision, action == .getUITree, let live {

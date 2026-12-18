@@ -27,7 +27,7 @@ public enum VisionBenchmark {
         let executor = MacExecutor()
         let target = executor.context(for: .getUITree)
         let reason = "Inspect the front window of \(target) locally? Only separately approved images go to the model."
-        guard await confirm(.getUITree, reason) else { throw AgentError.declined }
+        guard await confirm(.getUITree, reason, nil) else { throw AgentError.declined }
         try Task.checkCancellation()
         guard executor.context(for: .getUITree) == target else { throw AgentError.windowChanged }
         let inspection = try await executor.execute(.getUITree)

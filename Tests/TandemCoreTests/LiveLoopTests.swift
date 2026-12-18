@@ -62,13 +62,13 @@ private final class LiveFixture: LiveSource, Executor, LivePlanner {
         return ActionResult("fixture", failed: inspectionFailed)
     }
 
-    func run(corrections: Corrections? = nil, review: @escaping Approval = { _, _ in true }) async -> Bool {
+    func run(corrections: Corrections? = nil, review: @escaping Approval = { _, _, _ in true }) async -> Bool {
         await AgentLoop.run(planner: self, executor: self, settings: settings, live: self, corrections: corrections, onEvent: {
             if case .stopped(let reason) = $0 { self.reason = reason }
             if case .corrected(let text) = $0 { self.corrected.append(text) }
         }) {
             self.approvals.append($0)
-            return await review($0, $1)
+            return await review($0, $1, $2)
         }
     }
 }
@@ -92,7 +92,7 @@ struct LiveLoopTests {
     @Test func benchmarkStreamFailureInterruptsApprovalAndPreservesTheCause() async {
         let fixture = LiveFixture([])
         await #expect(throws: AgentError.recordingDenied) {
-            try await VisionBenchmark.capture(live: fixture, settings: fixture.settings, executor: fixture) { action, _ in
+            try await VisionBenchmark.capture(live: fixture, settings: fixture.settings, executor: fixture) { action, _, _ in
                 #expect(action == .screenshot)
                 fixture.onFailure(.recordingDenied)
                 #expect(Task.isCancelled)
@@ -137,7 +137,7 @@ struct LiveLoopTests {
     @Test func denialRevocationAndCancellationDuringReviewSendNothing() async {
         for mode in ["declined", "revoked", "cancelled", "streamError"] {
             let fixture = LiveFixture([.getUITree, .done("read")])
-            let success = await fixture.run { action, _ in
+            let success = await fixture.run { action, _, _ in
                 if action == .getUITree { return true }
                 if mode == "revoked" { fixture.revoked = true }
                 if mode == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }

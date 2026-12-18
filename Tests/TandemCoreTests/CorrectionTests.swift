@@ -46,11 +46,11 @@ private final class CorrectableRun: Planner, Executor {
                                 case .corrected(let text): self.events.append("corrected: " + text)
                                 case .stopped(let reason): self.events.append("stopped: " + reason)
                                 case .finished: self.events.append("finished")
-                                case .result(let name, let status): self.events.append("\(name): \(status)")
+                                case .result(let name, let status, _): self.events.append("\(name): \(status)")
                                 case .tookOver: self.events.append("tookOver")
                                 default: break
                                 }
-                            }, confirm: { _, _ in false })
+                            }, confirm: { _, _, _ in false })
     }
 }
 

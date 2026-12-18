@@ -38,7 +38,7 @@ struct VisionBenchmarkTests {
         settings.baseURL = "https://example.org/v1"
         var rows = [[String: String]]()
         let success = await VisionBenchmark.run(settings: settings, apiKey: "", maxEdges: [448], frames: 1,
-                                                confirm: { _, _ in Issue.record("Unexpected review"); return false },
+                                                confirm: { _, _, _ in Issue.record("Unexpected review"); return false },
                                                 report: { rows.append($0) })
         #expect(!success)
         #expect(rows == [["event": "stopped", "reason": AgentError.remoteVision.localizedDescription]])
