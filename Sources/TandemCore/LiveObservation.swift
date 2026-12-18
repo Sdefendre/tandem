@@ -80,7 +80,8 @@ final class LiveObservation: LiveSource {
     private let executor: MacExecutor
     private let options: LiveVisionOptions
     private var pinned: (target: WindowTarget, id: CGWindowID)?
-    private var session: (target: WindowTarget, stream: SCStream, output: FrameOutput)?
+    private var session: (target: WindowTarget, stream: SCStream, output: FrameOutput,
+                          filter: SCContentFilter, config: SCStreamConfiguration)?
     private var lastTaken: UInt64 = 0
     var onFailure: CaptureFailure = { _ in }
     var active: Bool { session != nil }
@@ -133,7 +134,7 @@ final class LiveObservation: LiveSource {
             await output.refresh(after: requestedAt)
             let stream = SCStream(filter: filter, configuration: config, delegate: output)
             try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
-            session = (target, stream, output)
+            session = (target, stream, output, filter, config)
             try await validate()
             try await stream.startCapture()
             try await validate()
@@ -161,16 +162,46 @@ final class LiveObservation: LiveSource {
         }
         let frame = try await output.next(after: lastTaken)
         try await validate()
-        guard let target = session?.target, let window = target.element else { throw AgentError.windowChanged }
-        let read = await AXReader.textBoxes(WindowReference(element: window), index: 0)
-        guard !read.refused, let sensitive = await SecretRedactor.coverAsync(read.boxes) else {
-            throw AgentError.captureFailed
-        }
-        let reviewed = try frame.masked(sensitive + read.fallbackFrames, in: target.bounds,
-                                        quality: options.jpegQuality)
+        guard let session, let window = session.target.element else { throw AgentError.windowChanged }
+        // The stream may hold a selected JPEG from an earlier turn. Use it only as a change
+        // signal. Capture the pixels for transmission between two reads of this same window.
+        let reviewed = try await Self.freshFrame(window: session.target.bounds, quality: options.jpegQuality,
+            selectionMS: frame.selectionMS, masks: {
+                try await self.validate()
+                let read = await AXReader.textBoxes(WindowReference(element: window), index: 0)
+                guard !read.refused, let sensitive = await SecretRedactor.coverAsync(read.boxes) else {
+                    throw AgentError.captureFailed
+                }
+                try await self.validate()
+                return sensitive + read.fallbackFrames
+            }, capture: {
+                try await SCScreenshotManager.captureImage(contentFilter: session.filter,
+                                                           configuration: session.config)
+            })
         try await validate()
         lastTaken = frame.capturedAt
         return reviewed
+    }
+
+    static func freshFrame(window: CGRect, quality: Double, selectionMS: Double,
+                           masks: () async throws -> [CGRect], capture: () async throws -> CGImage) async throws -> LiveFrame {
+        let before = try await masks()
+        try Task.checkCancellation()
+        let image = try await capture()
+        let captured = mach_absolute_time()
+        let after = try await masks()
+        try Task.checkCancellation()
+        let start = ContinuousClock.now
+        guard let rects = SecretRedactor.pixels(before + after, display: window,
+                                                 width: image.width, height: image.height),
+              let result = SecretRedactor.blackout(image, rects),
+              let data = NSBitmapImageRep(cgImage: result)
+                .representation(using: .jpeg, properties: [.compressionFactor: quality])
+        else { throw AgentError.captureFailed }
+        let elapsed = start.duration(to: .now).components
+        return LiveFrame(jpeg: data, size: FrameSize(width: image.width, height: image.height),
+                         capturedAt: captured, selectionMS: selectionMS,
+                         encodeMS: Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
     }
 
     func stop() async {
