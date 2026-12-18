@@ -89,6 +89,17 @@ struct LiveCaptureTests {
         await output.finish()
     }
 
+    @Test func staticWindowHasNoPendingChangeAndNewPixelsAreConsumedOnce() async throws {
+        let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
+        try output.queue.sync { try output.process(buffer(32), at: 1) }
+        #expect(try await output.nextSelected(after: 0)?.capturedAt == 1)
+        #expect(try await output.nextSelected(after: 1) == nil)
+        try output.queue.sync { try output.process(buffer(200), at: 2) }
+        #expect(try await output.nextSelected(after: 1)?.capturedAt == 2)
+        #expect(try await output.nextSelected(after: 2) == nil)
+        await output.finish()
+    }
+
     @Test func cancellingARegisteredWaitAllowsAnotherRead() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         await withThrowingTaskGroup(of: LiveFrame.self) { group in

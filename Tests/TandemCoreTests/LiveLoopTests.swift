@@ -128,6 +128,18 @@ struct LiveLoopTests {
         }
     }
 
+    @Test func lateFailureDoesNotReplaceCancellation() async {
+        let fixture = LiveFixture([.getUITree, .done("unexpected")])
+        let success = await fixture.run { action, _ in
+            if action == .screenshot {
+                withUnsafeCurrentTask { $0?.cancel() }
+                fixture.onFailure(.captureFailed)
+            }
+            return true
+        }
+        #expect(!success && fixture.reason == "Cancelled.")
+    }
+
     @Test func inspectionRequiredAndNoFallbackToDisplay() async {
         for first in [Action.getUITree, .screenshot] {
             let fixture = LiveFixture([first, .done("unexpected")])

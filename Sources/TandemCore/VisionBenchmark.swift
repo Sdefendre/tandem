@@ -68,6 +68,7 @@ public enum VisionBenchmark {
             return frame
         }
         live.onFailure = { error in
+            guard !review.isCancelled else { return }
             captureError = error
             review.cancel()
         }
@@ -95,6 +96,7 @@ public enum VisionBenchmark {
               let answer = message["content"] as? String, !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { throw AgentError.invalidBenchmarkResponse }
         var result = ["capture_to_selected_ms": frame.selectionMS, "encode_ms": frame.encodeMS,
+                      "fresh_capture_ms": frame.freshCaptureMS,
                       "width": Double(frame.size.width), "height": Double(frame.size.height),
                       "jpeg_bytes": Double(frame.jpeg.count), "vlm_ms": elapsed]
         if let usage = json["usage"] as? [String: Any], let tokens = usage["prompt_tokens"] as? Int, tokens >= 0 {
