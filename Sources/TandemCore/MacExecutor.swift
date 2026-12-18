@@ -3,15 +3,27 @@ import ApplicationServices
 
 @MainActor
 final class MacExecutor: Executor {
+    static let applicationFolders = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
+                                     "/System/Library/CoreServices", NSHomeDirectory() + "/Applications"]
     var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
     private let workspace = NSWorkspace.shared
+    private let cache: AXLiveCache
     private var tree: UITree<AXUIElement>?
     private var window: AXUIElement?
     private var owner: pid_t?
     private var inspected: pid_t?
     private var front: NSRunningApplication? { workspace.frontmostApplication }
 
+    init(cache: AXLiveCache = .shared) { self.cache = cache }
+
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
+
+    /// Binds element IDs to the exact snapshot a local route resolved, without sending it anywhere.
+    func adopt(_ snapshot: AXLiveCache.Snapshot) {
+        tree = snapshot.tree
+        window = snapshot.window
+        owner = snapshot.pid
+    }
 
     func context(for action: Action) -> String {
         guard let app = front else { return "No foreground app" }
@@ -26,6 +38,11 @@ final class MacExecutor: Executor {
 
     func execute(_ action: Action) async throws -> ActionResult {
         try Task.checkCancellation()
+        let mutates = switch action {
+        case .getUITree, .listApps, .wait, .screenshot, .done: false
+        default: true
+        }
+        defer { if mutates { cache.invalidate() } } // after the side effect and settling delay
         switch action {
         case .openFolder, .openURL, .createNote:
             tree = nil
@@ -63,7 +80,9 @@ final class MacExecutor: Executor {
         if case .getUITree = action {
             tree = nil
             guard let current else { return failure("No accessible front window.") }
-            let snapshot = await AXReader.snapshot(WindowReference(element: current)).tree
+            let cached = await cache.snapshot(for: pid)
+            let snapshot = if let cached, CFEqual(cached.window, current) { cached.tree }
+                else { await AXReader.snapshot(WindowReference(element: current)).tree }
             try Task.checkCancellation()
             guard front?.processIdentifier == pid else { return failure("Focus changed during inspection.") }
             tree = snapshot
@@ -108,6 +127,15 @@ final class MacExecutor: Executor {
             }
         case .keyCombo(let keys):
             guard Input.shortcut(keys) else { return failure("Unsupported shortcut.") }
+        case .scroll(let direction, let amount):
+            // Wheel events go to the window under the pointer, so bring it over the target first.
+            if let frame = current.flatMap(AXReader.frame), let mouse = CGEvent(source: nil)?.location,
+               !frame.contains(mouse) {
+                try await Input.move(to: CGPoint(x: frame.midX, y: frame.midY))
+                try Task.checkCancellation()
+                guard front?.processIdentifier == pid else { return failure("Focus changed.") }
+            }
+            guard Input.scroll(direction: direction, amount: amount) else { return failure("Scroll failed.") }
         case .clickAt(let x, let y):
             let point = CGPoint(x: x, y: y)
             guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return failure("Outside main display.") }
@@ -125,9 +153,7 @@ final class MacExecutor: Executor {
 
     private func open(_ name: String) async throws -> ActionResult {
         guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
-        let installed = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
-                         "/System/Library/CoreServices", NSHomeDirectory() + "/Applications"]
-            .map { URL(filePath: $0).appending(path: name + ".app") }
+        let installed = Self.applicationFolders.map { URL(filePath: $0).appending(path: name + ".app") }
         let running = workspace.runningApplications.first { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }
         guard let url = running?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: name)
                 ?? installed.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
@@ -155,10 +181,15 @@ public enum Agent {
     public static func run(goal: String, settings: Settings, apiKey: String,
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
+        let executor = MacExecutor()
+        executor.highlight = highlight
+        if let route = await LocalCommandRouter.shared.route(goal) {
+            if let window = route.window { executor.adopt(window) }
+            return await AgentLoop.run(planner: LocalFastPathPlanner(route.action), executor: executor,
+                                       settings: settings, onEvent: onEvent, confirm: confirm)
+        }
         do {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey)
-            let executor = MacExecutor()
-            executor.highlight = highlight
             return await AgentLoop.run(planner: planner, executor: executor, settings: settings,
                                        onEvent: onEvent, confirm: confirm)
         } catch {

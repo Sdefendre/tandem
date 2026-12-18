@@ -75,6 +75,7 @@ final class AppModel {
             hotKeyError = "\(hotKey.label) is taken by another app. Record a different shortcut."
         }
         installEscapeMonitors()
+        AXLiveCache.shared.startObserving()
         if Permission.accessibility.status != .granted { showPermissions() }
     }
 
@@ -306,6 +307,7 @@ final class AppModel {
             showPermissions()
             return
         }
+        AXLiveCache.shared.warmFrontmost()
         let transcriber = AppleSpeechTranscriber()
         let prefix = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         transcriber.onFinish = { [weak self, weak transcriber] in

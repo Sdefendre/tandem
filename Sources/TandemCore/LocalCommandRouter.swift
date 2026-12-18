@@ -1,0 +1,163 @@
+import AppKit
+
+// Deterministic, zero-token routing for short, unambiguous commands. Anything it does not
+// recognize exactly falls through to the model. Architecture inspired by wrong-nebula/glide (MIT).
+//
+// Routed actions are ordinary `Action`s run by `AgentLoop`, so the allow list, `Policy`,
+// approvals and the target-changed check all still apply.
+@MainActor
+final class LocalCommandRouter {
+    static let shared = LocalCommandRouter()
+
+    enum Command: Equatable {
+        case scroll(ScrollDirection, Int), keys(String), open(String), press(String), again, littleMore
+    }
+
+    struct Route {
+        let action: Action
+        /// The snapshot a `.press` ID refers to; the executor must act on exactly this tree.
+        var window: AXLiveCache.Snapshot?
+    }
+
+    static let chords = [
+        "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab", "new tab": "cmd+t", "reopen tab": "cmd+shift+t",
+        "reload": "cmd+r", "refresh": "cmd+r", "go back": "cmd+[", "go forward": "cmd+]",
+        "zoom in": "cmd+=", "zoom out": "cmd+-", "reset zoom": "cmd+0",
+        "top of page": "cmd+up", "bottom of page": "cmd+down",
+        "copy": "cmd+c", "paste": "cmd+v", "cut": "cmd+x", "undo": "cmd+z", "redo": "cmd+shift+z",
+        "select all": "cmd+a", "save": "cmd+s", "minimize": "cmd+m", "hide": "cmd+h"
+    ]
+    static let pressable: Set = ["AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton",
+                                 "AXLink", "AXMenuItem", "AXMenuBarItem", "AXDisclosureTriangle", "AXTab"]
+    static let scrollStep = 5, scrollFar = 15
+
+    private let resolveApp: @MainActor (String) -> String?
+    private let frontWindow: @MainActor () async -> AXLiveCache.Snapshot?
+    private(set) var last: Command?
+
+    init(resolveApp: @escaping @MainActor (String) -> String? = { LocalCommandRouter.installedApp($0) },
+         frontWindow: @escaping @MainActor () async -> AXLiveCache.Snapshot? = { await AXLiveCache.shared.frontmost() }) {
+        self.resolveApp = resolveApp
+        self.frontWindow = frontWindow
+    }
+
+    func route(_ goal: String) async -> Route? {
+        guard var command = Self.parse(goal) else { return nil }
+        switch command {
+        case .again:
+            guard let last else { return nil }
+            command = last
+        case .littleMore:
+            guard case .scroll(let direction, let amount)? = last else { return nil }
+            command = .scroll(direction, max(1, amount / 2))
+        default: break
+        }
+        let route: Route? = switch command {
+        case .scroll(let direction, let amount): Route(action: .scroll(direction: direction, amount: amount))
+        case .keys(let keys): Route(action: .keyCombo(keys))
+        case .open(let name): resolveApp(name).map { Route(action: .openApp($0)) }
+        case .press(let label): await press(label)
+        case .again, .littleMore: nil
+        }
+        if route != nil { last = command }
+        return route
+    }
+
+    private func press(_ label: String) async -> Route? {
+        guard let window = await frontWindow(), let id = Self.match(label, in: window.tree) else { return nil }
+        return Route(action: .press(id), window: window)
+    }
+
+    // MARK: Parsing
+
+    static func parse(_ goal: String) -> Command? {
+        var text = goal.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let edges = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".!?"))
+        var previous = ""
+        while text != previous {
+            previous = text
+            text = text.trimmingCharacters(in: edges)
+            for prefix in ["please ", "can you ", "could you ", "would you ", "will you "] where text.hasPrefix(prefix) {
+                text.removeFirst(prefix.count)
+            }
+            for suffix in [", please", " please"] where text.hasSuffix(suffix) {
+                text.removeLast(suffix.count)
+            }
+        }
+        let words = text.split(separator: " ").map(String.init)
+        guard let first = words.first, !text.contains(","), !text.contains(";"),
+              !["don't", "dont", "never", "stop", "no", "not"].contains(first), !text.hasPrefix("do not "),
+              !words.contains("and"), !words.contains("then") else { return nil }
+
+        switch text {
+        case "again", "repeat": return .again
+        case "a little more": return .littleMore
+        default: break
+        }
+        if let keys = chords[text] { return .keys(keys) }
+        if first == "scroll", words.count >= 2, let direction = ScrollDirection(rawValue: words[1]) {
+            switch words.dropFirst(2).joined(separator: " ") {
+            case "": return .scroll(direction, scrollStep)
+            case "a lot", "far": return .scroll(direction, scrollFar)
+            default: return nil
+            }
+        }
+        let verbs: [(String, (String) -> Command)] = [("open ", Command.open), ("launch ", Command.open),
+                                                       ("switch to ", Command.open), ("click ", Command.press),
+                                                       ("press ", Command.press)]
+        for (prefix, command) in verbs where text.hasPrefix(prefix) {
+            let argument = String(text.dropFirst(prefix.count))
+            return argument.isEmpty ? nil : command(argument)
+        }
+        return nil
+    }
+
+    // MARK: Resolution
+
+    /// The single pressable element whose label matches exactly, ignoring case and edge punctuation.
+    /// Ambiguous or missing labels return nil, so the model handles them instead of a guess.
+    static func match<Node>(_ label: String, in tree: UITree<Node>) -> String? {
+        let target = normalized(label)
+        guard !target.isEmpty else { return nil }
+        let hits = tree.descriptions.filter { pressable.contains($0.value.role) && normalized($0.value.title) == target }
+        return hits.count == 1 ? hits.first?.key : nil
+    }
+
+    static func normalized(_ label: String) -> String {
+        label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
+    /// The canonical name of a running or installed app, matched case-insensitively.
+    static func installedApp(_ name: String) -> String? {
+        guard !name.isEmpty, !name.contains("/") else { return nil }
+        if let running = NSWorkspace.shared.runningApplications.first(where: {
+            $0.activationPolicy == .regular && $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame
+        }) { return running.localizedName }
+        for folder in MacExecutor.applicationFolders {
+            let bundles = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+            if let bundle = bundles.first(where: { $0.caseInsensitiveCompare(name + ".app") == .orderedSame }) {
+                return String(bundle.dropLast(4))
+            }
+        }
+        return nil
+    }
+}
+
+/// Plays one routed action, then finishes without calling a model.
+@MainActor
+final class LocalFastPathPlanner: Planner {
+    private var pending: Action?
+    private var report = "Handled locally without a model call."
+
+    init(_ action: Action) { pending = action }
+
+    func next() async throws -> Action {
+        defer { pending = nil }
+        return pending ?? .done(report)
+    }
+
+    func observe(_ result: ActionResult) {
+        if result.failed { report = result.text }
+    }
+}
