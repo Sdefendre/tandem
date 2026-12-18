@@ -179,7 +179,7 @@ struct StreamingPlannerTests {
         }
         let fixture = Fixture([])
         var approvals = [Action]()
-        let success = await fixture.run(planner: planner) { action, _ in
+        let success = await fixture.run(planner: planner) { action, _, _ in
             approvals.append(action)
             return false
         }
@@ -267,7 +267,7 @@ struct StreamingPlannerTests {
         }
         let fixture = Fixture([])
         let task = Task {
-            await fixture.run(planner: planner) { _, _ in
+            await fixture.run(planner: planner) { _, _, _ in
                 entered.finish()
                 try? await Task.sleep(for: .seconds(5))
                 #expect(Task.isCancelled)
@@ -317,7 +317,7 @@ struct StreamingPlannerTests {
         let fixture = Fixture([])
         let start = ContinuousClock.now
         var beforeApproval = Duration.zero
-        let success = await fixture.run(planner: planner) { _, _ in
+        let success = await fixture.run(planner: planner) { _, _, _ in
             beforeApproval = start.duration(to: .now)
             #expect(dispatch != nil)
             try? await Task.sleep(for: .milliseconds(100))

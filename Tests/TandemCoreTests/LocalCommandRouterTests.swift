@@ -26,7 +26,7 @@ private final class Recorder: Executor {
     func run(_ action: Action, settings: Settings = Settings(), approve: Bool = false) async -> Bool {
         await AgentLoop.run(planner: LocalFastPathPlanner(action), executor: self, settings: settings,
                             onEvent: { if case .stopped(let reason) = $0 { self.stopped = reason } },
-                            confirm: { _, reason in self.prompts.append(reason); return approve })
+                            confirm: { _, reason, _ in self.prompts.append(reason); return approve })
     }
 }
 
@@ -237,7 +237,7 @@ struct LocalCommandRouterTests {
             return (LocalFastPathPlanner(.listApps), recorder)
         }, settings: settings, onEvent: {
             if case .stopped(let reason) = $0 { recorder.stopped = reason }
-        }, confirm: { _, _ in true })
+        }, confirm: { _, _, _ in true })
         #expect(!ok)
         #expect(recorder.stopped == "Timed out.")
         #expect(recorder.executed.isEmpty)

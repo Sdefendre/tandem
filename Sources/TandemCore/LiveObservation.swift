@@ -68,7 +68,7 @@ extension LiveSource {
         let prompt = "\(reason)\n\(details)\nProvider \(provider.account)"
         if !refresh { onEvent(.call(.screenshot)) }
         onEvent(.confirmation(.screenshot, prompt))
-        guard await confirm(.screenshot, prompt) else { throw AgentError.declined }
+        guard await confirm(.screenshot, prompt, nil) else { throw AgentError.declined }
         try Task.checkCancellation()
         guard target == executor.context(for: .screenshot) else { throw AgentError.windowChanged }
         try await validate()

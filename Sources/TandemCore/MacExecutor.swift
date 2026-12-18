@@ -1,22 +1,45 @@
 import AppKit
 import ApplicationServices
 
+/// What one read of a window produced.
+struct WindowSnapshot {
+    var text: String
+    var descriptions: [String: UIAttributes]
+    var state: WindowState
+
+    init<Node>(_ tree: UITree<Node>, app: pid_t, window: WindowID) {
+        text = tree.text
+        descriptions = tree.descriptions
+        state = WindowState(app: app, window: window, nodes: tree.masked, incomplete: tree.incomplete)
+    }
+}
+
+/// MacExecutor's boundary with macOS: the front app and window, Accessibility reads, and input events.
+/// Tests substitute a desktop that reacts to the dispatched action.
+@MainActor protocol Desktop: AnyObject {
+    var trusted: Bool { get }
+    var front: (pid: pid_t, name: String)? { get }
+    /// The focused or main window of `pid`.
+    func window(of pid: pid_t) -> WindowID?
+    /// Reads `window`, which belongs to `pid`, whatever is frontmost meanwhile. With `keep`, the element
+    /// references replace those `dispatch` can act on.
+    func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot?
+    /// Drops kept element references.
+    func forget()
+    /// Sends the action to `pid`. Returns a failure message, or nil once the action is dispatched.
+    func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
+                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
+    /// Gives the app time to react before the second read.
+    func settle() async throws
+}
+
 @MainActor
 final class MacExecutor: Executor {
     static let applicationFolders = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
                                      "/System/Library/CoreServices", NSHomeDirectory() + "/Applications"]
-    var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
-    private let workspace = NSWorkspace.shared
-    private let cache: AXLiveCache
-    private var tree: UITree<AXUIElement>?
-    private var window: AXUIElement?
-    private var owner: pid_t?
-    private var inspected: pid_t?
-    private var front: NSRunningApplication? { workspace.frontmostApplication }
-
     var inspectedWindow: WindowTarget? {
-        guard AXIsProcessTrusted(), let pid = owner, inspected == pid, front?.processIdentifier == pid,
-              let window else { return nil }
+        guard AXIsProcessTrusted(), let pid = owner, inspected == pid, desktop.front?.pid == pid,
+              let window = window?.element else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.4)
         guard let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute),
@@ -24,23 +47,60 @@ final class MacExecutor: Executor {
         return WindowTarget(pid: pid, bounds: bounds, title: AXReader.read(window, kAXTitleAttribute) as? String,
                             element: window)
     }
-    init(cache: AXLiveCache = .shared) { self.cache = cache }
-
-    private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
-
-    /// Binds element IDs to the exact snapshot a local route resolved, without sending it anywhere.
     func adopt(_ snapshot: AXLiveCache.Snapshot) {
-        tree = snapshot.tree
-        window = snapshot.window
+        guard let live = desktop as? LiveDesktop else { return }
+        live.adopt(snapshot.tree.elements)
+        descriptions = snapshot.tree.descriptions
+        window = WindowID(snapshot.window)
         owner = snapshot.pid
     }
 
+    var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
+    private let workspace = NSWorkspace.shared
+    private let desktop: Desktop
+    private let ownPID: pid_t
+    private var descriptions: [String: UIAttributes]?
+    private var window: WindowID?
+    private var owner: pid_t?
+    private var inspected: pid_t?
+    /// Windows named in approval contexts, in first-seen order. Their position is the window's label.
+    private var seen = [WindowID]()
+    /// The app and window the latest context named. A step runs only against them.
+    private var bound: (pid: pid_t?, window: WindowID?)?
+
+    init(desktop: Desktop = LiveDesktop(), ownPID: pid_t = ProcessInfo.processInfo.processIdentifier) {
+        self.desktop = desktop
+        self.ownPID = ownPID
+    }
+
+    private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
+
+    private func forget() {
+        descriptions = nil
+        desktop.forget()
+    }
+
     func context(for action: Action) -> String {
-        guard let app = front else { return "No foreground app" }
-        let target = "\(app.localizedName ?? "App") (\(app.processIdentifier))"
+        guard let app = desktop.front else {
+            // Approved with no app in front: an app that appears later was never approved.
+            if action.requiresForeground { bound = (nil, nil) }
+            return "No foreground app"
+        }
+        var target = "\(app.name) (\(app.pid))"
+        if action.requiresForeground {
+            // Naming the window binds approval to it: AgentLoop stops when the context changes during approval.
+            let window = desktop.window(of: app.pid)
+            bound = (app.pid, window)
+            if let window {
+                if !seen.contains(window) { seen.append(window) }
+                target += " window \(seen.firstIndex(of: window)! + 1)"
+            } else {
+                target += " (no window)"
+            }
+        }
         switch action {
         case .press(let id), .setValue(let id, _), .highlight(let id):
-            guard let info = tree?.descriptions[id] else { return target + " unknown control" }
+            guard let info = descriptions?[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
         default: return target
         }
@@ -52,27 +112,27 @@ final class MacExecutor: Executor {
         case .getUITree, .listApps, .wait, .screenshot, .done: false
         default: true
         }
-        defer { if mutates { cache.invalidate() } } // after the side effect and settling delay
+        defer { if mutates { AXLiveCache.shared.invalidate() } } // after the side effect and settling delay
         switch action {
         case .openFolder, .openURL, .createNote:
-            tree = nil
+            forget()
             return try await WorkspaceActions.run(action)
         case .listApps:
             let apps = workspace.runningApplications.filter { $0.activationPolicy == .regular }
                 .compactMap(\.localizedName).sorted()
-            return ActionResult("Frontmost: \(front?.localizedName ?? "none"). Running: " + apps.joined(separator: ", "))
+            return ActionResult("Frontmost: \(desktop.front?.name ?? "none"). Running: " + apps.joined(separator: ", "))
         case .openApp(let name):
-            tree = nil
+            forget()
             return try await open(name)
         case .runAppleScript(let script):
-            tree = nil
+            forget()
             return try await ScriptRunner.run(script)
         case .wait(let ms):
             try await Task.sleep(for: .milliseconds(ms))
             return ActionResult("Waited.")
         case .screenshot:
-            guard let inspected, inspected == front?.processIdentifier,
-                  inspected != ProcessInfo.processInfo.processIdentifier else {
+            guard let inspected, inspected != ownPID, inspected == desktop.front?.pid,
+                  let window, desktop.window(of: inspected) == window else {
                 return failure("Inspect the current app with get_ui_tree before requesting a screenshot.")
             }
             // Black out secrets that the app's Accessibility text places on screen, plus any subtree
@@ -112,112 +172,89 @@ final class MacExecutor: Executor {
         default: break
         }
 
-        if action == .getUITree { inspected = front?.processIdentifier }
-        guard AXIsProcessTrusted() else { return failure("Accessibility required. AXIsProcessTrusted() = false.") }
-        guard let pid = front?.processIdentifier, pid != ProcessInfo.processInfo.processIdentifier else {
+        if action == .getUITree { inspected = nil }
+        guard desktop.trusted else { return failure("Accessibility required. AXIsProcessTrusted() = false.") }
+        guard let pid = desktop.front?.pid, pid != ownPID else {
             return failure("Activate another app first.")
         }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.4)
-        let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute)
+        // Every read below is scoped to the app and window the step was approved for.
+        let approved = desktop.window(of: pid)
+        if let bound, bound.pid != pid || bound.window != approved {
+            return failure("Target changed after approval.")
+        }
         if case .getUITree = action {
-            tree = nil
-            guard let current else { return failure("No accessible front window.") }
-            let cached = await cache.snapshot(for: pid)
-            let snapshot = if let cached, CFEqual(cached.window, current) { cached.tree }
-                else { await AXReader.snapshot(WindowReference(element: current)).tree }
+            forget()
+            guard let approved, let snapshot = await desktop.snapshot(approved, of: pid, keep: true) else {
+                return failure("No accessible front window.")
+            }
             try Task.checkCancellation()
-            guard front?.processIdentifier == pid else { return failure("Focus changed during inspection.") }
-            tree = snapshot
+            guard desktop.front?.pid == pid, desktop.window(of: pid) == approved else {
+                forget()
+                return failure("Focus changed during inspection.")
+            }
+            inspected = pid
+            descriptions = snapshot.descriptions
             owner = pid
-            window = current
+            window = approved
             return ActionResult(context(for: action) + "\n" + snapshot.text)
         }
 
-        // Guidance is intentionally non-mutating and preserves the verified snapshot.
-        // A later action still rechecks the target before doing anything.
-        if case .highlight = action {
-            guard owner == pid, let current, let window, CFEqual(window, current),
-                  let node = tree?.elements[highlightID(action)],
-                  let info = tree?.descriptions[highlightID(action)],
-                  info == AXReader.attributes(node), let point = AXReader.center(node)
-            else { return failure("Element changed. Inspect the UI again.") }
-            let label = info.title.isEmpty ? info.role : info.title
-            highlight(point, "Here: " + String(label.prefix(48)))
-            return ActionResult("Highlighted \(highlightID(action)). No click or other change was made.")
+        if case .highlight(let id) = action {
+            guard owner == pid, let window, window == approved, descriptions?[id] != nil else {
+                return failure("Element changed. Inspect the UI again.")
+            }
+            if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
+                                                        inspected: descriptions, highlight: highlight) {
+                return failure(problem)
+            }
+            return ActionResult("Highlighted \(id). No click or other change was made.")
         }
-        defer { tree = nil }
-        try Task.checkCancellation()
-        guard front?.processIdentifier == pid else { return failure("Focus changed.") }
+        if case .scroll = action {
+            defer { forget() }
+            if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
+                                                         inspected: nil, highlight: highlight) {
+                return failure(problem)
+            }
+            try await desktop.settle()
+            return ActionResult("Scroll dispatched.")
+        }
+        guard action.checksChanges else { throw AgentError.invalidCall }
+        defer { forget() }
         switch action {
         case .press(let id), .setValue(let id, _):
-            guard owner == pid, let current, let window, CFEqual(window, current),
-                  let node = tree?.elements[id], tree?.descriptions[id] == AXReader.attributes(node)
+            guard owner == pid, let window, window == approved, descriptions?[id] != nil
             else { return failure("Element changed. Inspect the UI again.") }
-            if let point = AXReader.center(node) {
-                let label = tree?.descriptions[id]?.title ?? ""
-                if case .press = action {
-                    highlight(point, label.isEmpty ? "Press control" : "Press " + String(label.prefix(48)))
-                    try await Input.move(to: point)
-                } else {
-                    highlight(point, "Update field")
-                }
-                try Task.checkCancellation()
-                guard front?.processIdentifier == pid, tree?.descriptions[id] == AXReader.attributes(node),
-                      AXReader.center(node) == point else { return failure("Target moved. Inspect again.") }
-            }
-            let error: AXError
-            if case .setValue(_, let value) = action {
-                error = AXUIElementSetAttributeValue(node, kAXValueAttribute as CFString, value as CFString)
-            } else {
-                error = AXUIElementPerformAction(node, kAXPressAction as CFString)
-            }
-            if error != .success { return failure("AX error \(error.rawValue).") }
-        case .typeText(let text):
-            for scalar in text.unicodeScalars {
-                try Task.checkCancellation()
-                guard front?.processIdentifier == pid,
-                      Input.post(0, units: Array(String(scalar).utf16)) else { return failure("Typing interrupted.") }
-                try await Task.sleep(for: .milliseconds(5))
-            }
-        case .keyCombo(let keys):
-            guard Input.shortcut(keys) else { return failure("Unsupported shortcut.") }
-        case .scroll(let direction, let amount):
-            guard let current else { return failure("No accessible scroll target.") }
-            let sent = try await Self.scrollIfTargeted(
-                frame: { AXReader.frame(current) }, pointer: { CGEvent(source: nil)?.location },
-                move: { try await Input.move(to: $0) },
-                matches: { point in
-                    // A floating window can cover the target even inside its bounds.
-                    var hit: AXUIElement?
-                    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
-                              Float(point.y), &hit) == .success, let hit,
-                          CFEqual(AXReader.element(hit, kAXWindowAttribute) ?? hit, current),
-                          let focused = AXReader.element(app, kAXFocusedWindowAttribute)
-                              ?? AXReader.element(app, kAXMainWindowAttribute)
-                    else { return false }
-                    return CFEqual(focused, current) && self.front?.processIdentifier == pid
-                },
-                post: { Input.scroll(direction: direction, amount: amount) })
-            guard sent else { return failure("Scroll failed or target could not be verified.") }
-        case .clickAt(let x, let y):
-            let point = CGPoint(x: x, y: y)
-            guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return failure("Outside main display.") }
-            highlight(point, "Click here")
-            try await Input.move(to: point)
-            try Task.checkCancellation()
-            guard front?.processIdentifier == pid, Input.click(point) else {
-                return failure("Invalid main display click.")
-            }
-        default: throw AgentError.invalidCall
+        default: break
         }
-        try await Task.sleep(for: .milliseconds(180))
-        return ActionResult("Action dispatched. Inspect the UI to verify.")
-    }
-
-    private func highlightID(_ action: Action) -> String {
-        guard case .highlight(let id) = action else { return "" }
-        return id
+        var before: WindowState?
+        if let approved { before = await desktop.snapshot(approved, of: pid, keep: false)?.state }
+        try Task.checkCancellation()
+        // The read above suspends, so focus may have moved meanwhile, even to another window of the same
+        // app. Check both again right before input is sent.
+        guard desktop.front?.pid == pid else { return failure("Focus changed.") }
+        guard desktop.window(of: pid) == approved else { return failure("Front window changed. Inspect the UI again.") }
+        if let problem = try await desktop.dispatch(action, pid: pid, window: approved, inspected: descriptions,
+                                                    highlight: highlight) {
+            return failure(problem)
+        }
+        try await desktop.settle()
+        try Task.checkCancellation()
+        let report: ChangeReport
+        let now = desktop.window(of: pid)
+        if desktop.front?.pid != pid {
+            report = UIDiff.plain("Frontmost app changed; windows not compared.")
+        } else if let before, let now, now == before.window {
+            let after = await desktop.snapshot(now, of: pid, keep: false)?.state
+            // A cancelled read is cut short. Comparing it would report elements that are still there as removed.
+            try Task.checkCancellation()
+            report = UIDiff.report(before, after)
+        } else if before == nil, approved != nil {
+            report = UIDiff.plain("Front window unreadable before the action; not compared.")
+        } else {
+            // Another window, or none, is in front now. Report that without reading it.
+            report = UIDiff.report(before, now.map { WindowState(app: pid, window: $0, nodes: []) })
+        }
+        return ActionResult(report.summary, change: report)
     }
 
     // Wheel events follow the pointer. Recheck after moving and after the AX hit test.
@@ -248,7 +285,7 @@ final class MacExecutor: Executor {
             let app = try await workspace.openApplication(at: url, configuration: config)
             for _ in 0..<30 {
                 try await Task.sleep(for: .milliseconds(100))
-                if front?.processIdentifier == app.processIdentifier {
+                if workspace.frontmostApplication?.processIdentifier == app.processIdentifier {
                     return ActionResult("Verified frontmost: " + (app.localizedName ?? name))
                 }
             }
@@ -256,6 +293,112 @@ final class MacExecutor: Executor {
         } catch {
             try Task.checkCancellation()
             return failure("Launch failed.")
+        }
+    }
+}
+
+/// The real desktop: NSWorkspace, Accessibility and posted input events.
+@MainActor
+private final class LiveDesktop: Desktop {
+    private var elements = [String: AXUIElement]()
+
+    var trusted: Bool { AXIsProcessTrusted() }
+
+    var front: (pid: pid_t, name: String)? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return (app.processIdentifier, app.localizedName ?? "App")
+    }
+
+    func window(of pid: pid_t) -> WindowID? { AXReader.window(of: pid).map(WindowID.init) }
+
+    func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot? {
+        guard let element = window.element else { return nil }
+        let tree = await AXReader.snapshot(WindowReference(element: element)).tree
+        if keep { elements = tree.elements }
+        return WindowSnapshot(tree, app: pid, window: window)
+    }
+
+    func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
+    func forget() { elements.removeAll() }
+
+    func settle() async throws { try await Task.sleep(for: .milliseconds(180)) }
+
+    /// Still frontmost, with the window the step was approved for.
+    private func unchanged(_ pid: pid_t, _ window: WindowID?) -> Bool {
+        front?.pid == pid && self.window(of: pid) == window
+    }
+
+    func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
+                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+        switch action {
+        case .highlight(let id):
+            guard let node = elements[id], let info = inspected?[id], info == AXReader.attributes(node),
+                  let point = AXReader.center(node), unchanged(pid, window)
+            else { return "Element changed. Inspect the UI again." }
+            let label = info.title.isEmpty ? info.role : info.title
+            highlight(point, "Here: " + String(label.prefix(48)))
+            return nil
+        case .press(let id), .setValue(let id, _):
+            guard let node = elements[id], inspected?[id] == AXReader.attributes(node)
+            else { return "Element changed. Inspect the UI again." }
+            if let point = AXReader.center(node) {
+                let label = inspected?[id]?.title ?? ""
+                if case .press = action {
+                    highlight(point, label.isEmpty ? "Press control" : "Press " + String(label.prefix(48)))
+                    try await Input.move(to: point)
+                } else {
+                    highlight(point, "Update field")
+                }
+                try Task.checkCancellation()
+                guard unchanged(pid, window), inspected?[id] == AXReader.attributes(node),
+                      AXReader.center(node) == point else { return "Target moved. Inspect again." }
+            }
+            let error: AXError
+            if case .setValue(_, let value) = action {
+                error = AXUIElementSetAttributeValue(node, kAXValueAttribute as CFString, value as CFString)
+            } else {
+                error = AXUIElementPerformAction(node, kAXPressAction as CFString)
+            }
+            return error == .success ? nil : "AX error \(error.rawValue)."
+        case .typeText(let text):
+            for scalar in text.unicodeScalars {
+                try Task.checkCancellation()
+                guard unchanged(pid, window),
+                      Input.post(0, units: Array(String(scalar).utf16)) else { return "Typing interrupted." }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        case .keyCombo(let keys):
+            return Input.shortcut(keys) ? nil : "Unsupported shortcut."
+        case .scroll(let direction, let amount):
+            guard let current = window?.element else { return "No accessible scroll target." }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.4)
+            let sent = try await MacExecutor.scrollIfTargeted(
+                frame: { AXReader.frame(current) }, pointer: { CGEvent(source: nil)?.location },
+                move: { try await Input.move(to: $0) },
+                matches: { point in
+                    // A floating window can cover the target even inside its bounds.
+                    var hit: AXUIElement?
+                    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                              Float(point.y), &hit) == .success, let hit,
+                          CFEqual(AXReader.element(hit, kAXWindowAttribute) ?? hit, current),
+                          let focused = AXReader.element(app, kAXFocusedWindowAttribute)
+                              ?? AXReader.element(app, kAXMainWindowAttribute)
+                    else { return false }
+                    return CFEqual(focused, current) && self.front?.pid == pid
+                },
+                post: { Input.scroll(direction: direction, amount: amount) })
+            return sent ? nil : "Scroll failed or target could not be verified."
+        case .clickAt(let x, let y):
+            let point = CGPoint(x: x, y: y)
+            guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return "Outside main display." }
+            highlight(point, "Click here")
+            try await Input.move(to: point)
+            try Task.checkCancellation()
+            guard unchanged(pid, window), Input.click(point) else { return "Invalid main display click." }
+            return nil
+        default: throw AgentError.invalidCall
         }
     }
 }

@@ -5,28 +5,48 @@ struct UIAttributes: Equatable {
     var role: String
     var title = ""
     var value = ""
+    var identifier = ""
+    // Local comparison only. Render and transmit only the masked title and value.
+    var originalValue: String?
+    var originalTitle: String?
+    var comparisonValue: String { originalValue ?? value }
+    var comparisonTitle: String { originalTitle ?? title }
+    var valueKnown = true
+    var enabledKnown = true
+    var selectedKnown = true
+    var focusKnown = true
+    var identityKnown = true
     var secure = false
     var focused = false
+    var enabled = true
+    var selected = false
 }
 
 // Share traversal and pruning between real AX elements and small in-memory fixtures.
 struct UITree<Node> {
     var elements = [String: Node]()
     var descriptions = [String: UIAttributes]()
+    var masked = [UIAttributes]()
     var lines = [String]()
+    var incomplete = false
     var text: String { lines.joined(separator: "\n") }
 
-    init(root: Node, depthLimit: Int = 10, countLimit: Int = 160,
-         attributes: (Node) -> UIAttributes, children: (Node) -> [Node]) {
+    /// `children` returns nil when the read failed. The tree is `incomplete` when anything was left out:
+    /// a failed read, children past `childLimit` or `depthLimit`, the node budget, or cancellation.
+    init(root: Node, depthLimit: Int = 10, countLimit: Int = 160, childLimit: Int = 80,
+         attributes: (Node) -> UIAttributes, children: (Node) -> [Node]?) {
         var budget = countLimit
         var visited = 0
         var shown = [(depth: Int, info: UIAttributes, parent: Int)]()
         func visit(_ node: Node, _ depth: Int, _ parent: Int) {
-            guard budget > 0, depth <= depthLimit, !Task.isCancelled else { return }
+            guard budget > 0, !Task.isCancelled else { incomplete = true; return }
             budget -= 1
             visited += 1
             let me = visited
             let info = attributes(node)
+            if !info.valueKnown || !info.enabledKnown || !info.selectedKnown || !info.focusKnown || !info.identityKnown {
+                incomplete = true
+            }
             guard !info.secure else { return }
             let grouping = ["AXGroup", "AXUnknown", "AXSplitGroup", "AXScrollArea"].contains(info.role)
             if !grouping || info.focused || !info.title.isEmpty || !info.value.isEmpty {
@@ -35,11 +55,13 @@ struct UITree<Node> {
                 descriptions[id] = info
                 shown.append((depth, info, parent))
             }
-            if depth < depthLimit {
-                for child in children(node) {
-                    if budget <= 0 { break }
-                    visit(child, depth + 1, me)
-                }
+            guard let nested = children(node) else { incomplete = true; return }
+            if nested.isEmpty { return }
+            if depth >= depthLimit || nested.count > childLimit { incomplete = true }
+            guard depth < depthLimit else { return }
+            for child in nested.prefix(childLimit) {
+                if Task.isCancelled || budget <= 0 { incomplete = true; break }
+                visit(child, depth + 1, me)
             }
         }
         visit(root, 0, 0)
@@ -61,6 +83,12 @@ struct UITree<Node> {
             var line = String(repeating: " ", count: entry.depth) + "[e\(index + 1)] " + entry.info.role
             if entry.info.focused { line += " focused" }
             for field in fields[index] { line += " " + String(field.prefix(240)).debugDescription }
+            var safe = entry.info
+            if !safe.title.isEmpty { safe.title = fields[index].first ?? "" }
+            if !safe.value.isEmpty { safe.value = fields[index].last ?? "" }
+            if safe.value != entry.info.value { safe.originalValue = entry.info.value }
+            if safe.title != entry.info.title { safe.originalTitle = entry.info.title }
+            masked.append(safe)
             lines.append(line)
         }
     }
@@ -78,7 +106,7 @@ struct AXSnapshot: @unchecked Sendable {
 
 enum AXReader {
     nonisolated static func snapshot(_ window: WindowReference) async -> AXSnapshot {
-        AXSnapshot(tree: UITree(root: window.element, attributes: attributes, children: { children($0) }))
+        AXSnapshot(tree: UITree(root: window.element, attributes: attributes, children: treeChildren))
     }
 
     static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
@@ -88,6 +116,13 @@ enum AXReader {
     static func element(_ root: AXUIElement, _ attribute: String) -> AXUIElement? {
         guard let object = read(root, attribute), CFGetTypeID(object) == AXUIElementGetTypeID() else { return nil }
         return (object as! AXUIElement)
+    }
+
+    /// The focused or main window of `pid`, read with the executor's AX messaging timeout.
+    static func window(of pid: pid_t) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        return element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute)
     }
 
     static func frame(_ node: AXUIElement) -> CGRect? {
@@ -136,9 +171,12 @@ enum AXReader {
         }
         let title = attribute(kAXTitleAttribute) as? String ?? ""
         let description = attribute(kAXDescriptionAttribute) as? String ?? ""
-        let raw = attribute(kAXValueAttribute)
+        let identityKnown = complete
+        let value = readStatus(node, kAXValueAttribute)
+        let raw = value.value
+        complete = complete && value.ok
         let info = UIAttributes(role: role, title: title.isEmpty ? description : title,
-                                value: raw as? String ?? (raw as? NSNumber)?.stringValue ?? "")
+                                value: raw as? String ?? (raw as? NSNumber)?.stringValue ?? "", valueKnown: value.ok, identityKnown: identityKnown)
         return (info, complete)
     }
 
@@ -205,8 +243,35 @@ enum AXReader {
 
     static func attributes(_ node: AXUIElement) -> UIAttributes {
         var info = attributesStatus(node).info
-        if !info.secure { info.focused = read(node, kAXFocusedAttribute) as? Bool ?? false }
+        if !info.secure {
+            let identifier = readStatus(node, kAXIdentifierAttribute)
+            info.identifier = identifier.value as? String ?? ""
+            info.identityKnown = info.identityKnown && identifier.ok
+            let focus = readStatus(node, kAXFocusedAttribute)
+            let enabled = readStatus(node, kAXEnabledAttribute)
+            let selected = readStatus(node, kAXSelectedAttribute)
+            info.focusKnown = focus.ok
+            info.enabledKnown = enabled.ok
+            info.selectedKnown = selected.ok
+            info.focused = focus.value as? Bool ?? false
+            info.enabled = enabled.value as? Bool ?? true
+            info.selected = selected.value as? Bool ?? false
+        }
         return info
+    }
+
+    /// Up to 81 children, one past the tree's limit so a longer list shows as cut off. Nil when the read
+    /// failed for a reason other than the element having no children.
+    static func treeChildren(_ node: AXUIElement) -> [AXUIElement]? {
+        // AppKit leaves can return illegalArgument when asked to copy children at index 0.
+        // Verify the count first so only confirmed empty lists count as complete.
+        var total = 0
+        let status = AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &total)
+        guard isComplete(status), total >= 0 else { return nil }
+        guard total > 0 else { return [] }
+        let limit = min(total, 81)
+        let nodes = children(node, limit: limit)
+        return nodes.count == limit ? nodes : nil
     }
 
     static func children(_ node: AXUIElement, limit: Int = 80) -> [AXUIElement] {

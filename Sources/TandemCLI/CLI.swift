@@ -42,8 +42,9 @@ struct CLI {
             }
             log(fields)
         case .confirmation(let action, _): log(["event": "confirmation", "tool": action.name])
-        case .result(let tool, let status):
+        case .result(let tool, let status, let change):
             var fields = ["event": "result", "tool": tool, "status": status.rawValue]
+            if let change { fields["change"] = change.counts } // counts and kinds only, never window text
             // Public demo evidence can include a small allowlist of observed application IDs.
             let allowed = ["com.apple.TextEdit", "com.apple.finder", "com.apple.calculator", "com.apple.Safari",
                            "com.apple.iCal", "com.apple.mail", "com.apple.systempreferences", "com.apple.Preview"]
@@ -60,11 +61,12 @@ struct CLI {
         }
     }
 
-    @MainActor static func approve(_ action: Action, _ reason: String) async -> Bool {
+    @MainActor static func approve(_ action: Action, _ reason: String, _ disclosure: String?) async -> Bool {
         guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1 else { return false }
         let target = action.requiresForeground ? NSWorkspace.shared.frontmostApplication : nil
         if action.requiresForeground && target == nil { return false }
-        say("\(Action.reveal(reason))\n\(action.reviewText)\nApprove? [y/N]")
+        // The notice is fixed text on its own line, next to the question, after any untrusted text.
+        say("\(Action.reveal(reason))\n\(action.reviewText)\n" + (disclosure.map { "Note: \($0)\n" } ?? "") + "Approve? [y/N]")
         // Only a response entered after this prompt can approve this specific call.
         guard tcflush(STDIN_FILENO, TCIFLUSH) == 0 else { return false }
         var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)

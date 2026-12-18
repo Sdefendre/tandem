@@ -106,6 +106,14 @@ public enum Action: Sendable, Equatable {
         }
     }
 
+    /// UI actions whose result reports what changed in the front window.
+    public var checksChanges: Bool {
+        switch self {
+        case .press, .setValue, .typeText, .keyCombo, .clickAt: true
+        default: false
+        }
+    }
+
     // Only for the local UI. Never log arguments, observations or model output.
     public var detail: String {
         switch self {
@@ -122,15 +130,29 @@ public enum Action: Sendable, Equatable {
     }
 }
 
+/// What changed in the front window after a UI action.
+public struct ChangeReport: Sendable, Equatable {
+    /// Can name elements and quote values. Shared only under the get_ui_tree approval rule.
+    public let summary: String
+    /// Change counts and kinds only, never window text, so logs may record it.
+    public let counts: String
+
+    var withheld: ChangeReport {
+        ChangeReport(summary: summary == counts ? counts : counts + "; text withheld pending approval", counts: counts)
+    }
+}
+
 public struct ActionResult: Sendable {
     public let text: String
     public let image: Data?
     public let failed: Bool
+    public let change: ChangeReport?
 
-    public init(_ text: String, image: Data? = nil, failed: Bool = false) {
+    public init(_ text: String, image: Data? = nil, failed: Bool = false, change: ChangeReport? = nil) {
         self.text = text
         self.image = image
         self.failed = failed
+        self.change = change
     }
 }
 
@@ -143,7 +165,8 @@ public enum AgentEvent: Sendable {
     case assistantText(String) // incremental, local display only
     case call(Action)
     case confirmation(Action, String)
-    case result(String, status: ToolStatus) // tool name only
+    /// Tool name, plus the change report the provider received. Log only its counts.
+    case result(String, status: ToolStatus, change: ChangeReport? = nil)
     case finished(String)
     case stopped(String)
     /// A spoken correction reached the planner in a request that succeeded.
@@ -156,7 +179,9 @@ public enum AgentEvent: Sendable {
 }
 
 public typealias Trail = @MainActor (AgentEvent) -> Void
-public typealias Approval = @MainActor (Action, String) async -> Bool
+/// Asks the user to approve an action. The second argument is the reason, which can quote untrusted window
+/// text. The third is a fixed notice that approval UIs must show on its own line, never inside the reason.
+public typealias Approval = @MainActor (Action, String, String?) async -> Bool
 
 @MainActor public protocol Planner {
     func next() async throws -> Action
@@ -184,6 +209,14 @@ public extension Planner {
 }
 
 public enum Policy {
+    public static let changeNotice = "Approving also shares the window text this step changes with the provider."
+
+    /// A change report quotes window text, so it follows the get_ui_tree rule: it is shared only for a step
+    /// the user reviews, with that tool allowed, and the review says so.
+    public static func changeDisclosure(for action: Action, settings: Settings) -> String? {
+        action.checksChanges && settings.permits("get_ui_tree") ? changeNotice : nil
+    }
+
     public static func reason(for action: Action, context: String) -> String? {
         switch action {
         case .getUITree: return "Send accessible window text from \(context) to the configured provider?"
