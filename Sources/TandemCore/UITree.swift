@@ -263,12 +263,15 @@ enum AXReader {
     /// Up to 81 children, one past the tree's limit so a longer list shows as cut off. Nil when the read
     /// failed for a reason other than the element having no children.
     static func treeChildren(_ node: AXUIElement) -> [AXUIElement]? {
-        var array: CFArray?
-        switch AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, 81, &array) {
-        case .success: return array as? [AXUIElement] ?? []
-        case .noValue, .attributeUnsupported: return []
-        default: return nil
-        }
+        // AppKit leaves can return illegalArgument when asked to copy children at index 0.
+        // Verify the count first so only confirmed empty lists count as complete.
+        var total = 0
+        let status = AXUIElementGetAttributeValueCount(node, kAXChildrenAttribute as CFString, &total)
+        guard isComplete(status), total >= 0 else { return nil }
+        guard total > 0 else { return [] }
+        let limit = min(total, 81)
+        let nodes = children(node, limit: limit)
+        return nodes.count == limit ? nodes : nil
     }
 
     static func children(_ node: AXUIElement, limit: Int = 80) -> [AXUIElement] {
