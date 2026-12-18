@@ -4,6 +4,8 @@ Live vision is an opt-in, read-only feature for macOS 14 or newer. It sends sele
 
 In the menu-bar app, open Settings and turn on **Live local window vision**. It enables the in-app screenshot option, still requires macOS Screen Recording access, only accepts a loopback provider, and exposes frame rate, maximum edge, and change-threshold controls. Tandem can guide you to an observed control in this mode. It cannot click, type, launch apps, or otherwise change your Mac.
 
+The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. The buffered stream image never goes to the provider. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
+
 ## Start a local model
 
 For the Qwen3-VL pair below, place both files in `~/Models/tandem-vlm` or set `TANDEM_VLM_DIR` to their directory. Run `scripts/local-vision.sh` in a terminal and leave it open. Set the Tandem base URL to `http://127.0.0.1:18652/v1`, the model to `local-vlm`, and leave the key blank. Check the server with `curl -fsS http://127.0.0.1:18652/health`. The script starts a local service without downloading weights or changing app settings.

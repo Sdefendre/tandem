@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Testing
 @testable import TandemCore
 
@@ -12,7 +13,7 @@ struct LiveRequestTests {
         }
     }
 
-    @Test func liveRequestMasksTextAndRejectsInvalidImagesNeedingMasking() throws {
+    @Test func liveRequestMasksText() throws {
         var settings = Settings()
         settings.vision = true
         settings.liveVision = true
@@ -21,10 +22,37 @@ struct LiveRequestTests {
         let body = try planner.requestBody(liveImage: Data([1]))
         #expect(!String(describing: body).contains(Fake.openAI))
         #expect(!String(describing: body).contains(Fake.github))
-        let size = FrameSize(source: CGSize(width: 128, height: 128), maxEdge: 128)
-        let frame = LiveFrame(jpeg: Data(), size: size, capturedAt: 0, selectionMS: 0, encodeMS: 0)
+    }
+
+    @Test func newlyCapturedPixelsUseMasksFromBothSides() async throws {
         let rect = CGRect(x: 0, y: 0, width: 128, height: 128)
-        #expect(throws: AgentError.captureFailed) { try frame.masked([rect], in: rect, quality: 0.75) }
+        let context = try #require(CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(rect)
+        var steps = [String]()
+        let result = try await LiveObservation.freshFrame(window: rect, quality: 1, selectionMS: 0, masks: {
+            steps.append("read")
+            return [CGRect(x: steps.count == 1 ? 0 : 96, y: 0, width: 32, height: 128)]
+        }, capture: {
+            steps.append("capture")
+            return try #require(context.makeImage())
+        })
+        #expect(steps == ["read", "capture", "read"])
+        let image = try #require(NSBitmapImageRep(data: result.jpeg))
+        for x in [16, 112] {
+            let pixel = try #require(image.colorAt(x: x, y: 64)?.usingColorSpace(.deviceRGB))
+            #expect(pixel.redComponent < 0.05)
+        }
+        let middle = try #require(image.colorAt(x: 64, y: 64)?.usingColorSpace(.deviceRGB))
+        #expect(middle.redComponent > 0.95)
+    }
+
+    @Test func unreadableWindowStopsFreshCapture() async throws {
+        await #expect(throws: AgentError.captureFailed) {
+            try await LiveObservation.freshFrame(window: .zero, quality: 1, selectionMS: 0,
+                masks: { throw AgentError.captureFailed }, capture: { throw AgentError.windowChanged })
+        }
     }
 
     @Test func liveBodyUsesOneImageAndHistoryStaysTextOnly() throws {
