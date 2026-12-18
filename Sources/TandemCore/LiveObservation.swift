@@ -45,6 +45,8 @@ extension LiveSource {
         if refresh {
             // An idle window may produce no complete frames until a new stream starts.
             try await validate()
+            // A pending change can trigger a fresh masked capture without restarting.
+            if let frame = try await nextFrame() { return frame }
             await stop()
             try await start()
         }

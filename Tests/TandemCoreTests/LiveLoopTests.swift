@@ -106,7 +106,7 @@ struct LiveLoopTests {
         #expect(success && fixture.stopped)
         #expect(fixture.requests == [nil, Data([1]), nil, Data([2]), Data([3])])
         #expect(fixture.approvals == [.getUITree, .screenshot, .screenshot, .screenshot])
-        #expect(fixture.starts == 2)
+        #expect(fixture.starts == 1) // The pending change triggered a fresh capture.
         #expect(fixture.executed == [.getUITree, .wait(milliseconds: 1), .listApps])
     }
 
