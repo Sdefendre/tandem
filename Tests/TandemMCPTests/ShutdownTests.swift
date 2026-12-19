@@ -91,6 +91,19 @@ struct ShutdownTests {
         _ = await call.result
     }
 
+    @Test func denyingReviewRestoresFocusWithoutApproving() async {
+        var restored = false
+        let approved = await ApprovalDialog.runModal {
+            .alertFirstButtonReturn
+        } abort: {
+            Issue.record("Unexpected cancellation")
+        } restore: {
+            restored = true
+        }
+        #expect(restored)
+        #expect(!approved)
+    }
+
     @Test func cancellationWakesTheModalLoopAndDeniesALateApprove() async {
         // Exercise the same nested run-loop mode without showing or clicking a real dialog.
         let entered = DispatchSemaphore(value: 0)

@@ -32,30 +32,28 @@ enum ApprovalDialog {
         alert.addButton(withTitle: "Deny").keyEquivalent = "\r"
         alert.addButton(withTitle: "Approve").keyEquivalent = ""
 
-        let approved = await runModal {
+        return await runModal {
             app.activate()
             return alert.runModal()
         } abort: { [weak alert] in
             // A delayed cancellation must never dismiss a subsequent review.
             if let alert, NSApp.modalWindow === alert.window { NSApp.abortModal() }
-        }
-        guard approved, !Task.isCancelled else { return false }
-
-        // Restore only the reviewed app. ToolHost rechecks the window before dispatch.
-        if let target, !target.isTerminated, !target.isActive {
+        } restore: {
+            // Denial also leaves the review process frontmost. Restore only the reviewed app.
+            guard let target, !target.isTerminated, !target.isActive else { return }
             _ = target.activate(options: [])
             for _ in 0..<20 {
                 if target.isActive || target.isTerminated || Task.isCancelled { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
-        return !Task.isCancelled
     }
 
     /// runModal pumps a nested event loop. A regular main-queue task can stay
     /// queued until the dialog closes, so wake that loop in its modal mode.
     static func runModal(_ show: () -> NSApplication.ModalResponse,
-                         abort: @escaping @MainActor @Sendable () -> Void) async -> Bool {
+                         abort: @escaping @MainActor @Sendable () -> Void,
+                         restore: @MainActor () async -> Void = {}) async -> Bool {
         let response = await withTaskCancellationHandler {
             guard !Task.isCancelled else { return NSApplication.ModalResponse.abort }
             return show()
@@ -65,6 +63,7 @@ enum ApprovalDialog {
             }
             CFRunLoopWakeUp(CFRunLoopGetMain())
         }
+        if !Task.isCancelled { await restore() }
         return !Task.isCancelled && response == .alertSecondButtonReturn
     }
 }
