@@ -20,7 +20,10 @@ private struct StderrLog: LogHandler {
     }
 }
 
-package enum TandemMCPServer {
+package struct TandemMCPServer: Sendable {
+    private let server: Server
+    private let calls: DispatchGroup
+
     static func tools(for settings: Settings) throws -> [MCP.Tool] {
         try ToolHost.specs(for: settings).map { spec in
             let schema = try JSONDecoder().decode(Value.self, from: spec.inputSchema)
@@ -28,7 +31,8 @@ package enum TandemMCPServer {
         }
     }
 
-    /// Bad requests are JSON-RPC errors. Declined reviews and execution failures are tool errors.
+    /// Unknown, disabled or malformed requests are JSON-RPC errors. Value constraints,
+    /// declined reviews and execution failures are tool results with isError set.
     static func call(_ params: CallTool.Parameters, host: ToolHost) async throws -> CallTool.Result {
         let arguments: String
         do {
@@ -50,7 +54,7 @@ package enum TandemMCPServer {
         }
     }
 
-    static func makeServer(host: ToolHost) async throws -> Server {
+    static func start(host: ToolHost, transport: any Transport) async throws -> Self {
         let tools = try tools(for: host.settings)
         let server = Server(
             info: Implementation(name: "tandem", version: "0.1.0", title: "Tandem"),
@@ -58,8 +62,16 @@ package enum TandemMCPServer {
                 + "The person at the Mac reviews changes, window text and screenshots.",
             capabilities: [.tools], configuration: .strict)
         await server.setHandler(for: ListTools.self) { _, _ in ListTools.Result(tools: tools) }
-        await server.setHandler(for: CallTool.self) { params, _ in try await call(params, host: host) }
-        return server
+        let calls = DispatchGroup()
+        await server.setHandler(for: CallTool.self) { params, _ in
+            calls.enter()
+            defer { calls.leave() }
+            // A handler scheduled just before stop may only start after the drain.
+            try Task.checkCancellation()
+            return try await call(params, host: host)
+        }
+        try await server.start(transport: transport)
+        return Self(server: server, calls: calls)
     }
 
     /// Standard input belongs exclusively to the SDK. Only the native dialog can approve actions.
@@ -68,16 +80,33 @@ package enum TandemMCPServer {
         defer { try? frames.close() }
         LoggingSystem.bootstrap { _ in StderrLog() }
         let host = ToolHost(settings: settings, highlight: DesktopFeedback.highlight, approve: ApprovalDialog.approve)
-        let server = try await makeServer(host: host)
         let transport = StdioTransport(output: frames, logger: Logger(label: "tandem.mcp"))
-        try await server.start(transport: transport)
+        try Task.checkCancellation()
+        let session = try await start(host: host, transport: transport)
+        try await session.waitUntilFinished()
+    }
+
+    /// The SDK cancels handlers on EOF or stop but does not join them. Stop admitting
+    /// work first, then wait off the main actor and the Swift cooperative executor.
+    func waitUntilFinished() async throws {
+        var failure: (any Error)?
         do {
-            try await server.waitUntilFinished()
+            try await withTaskCancellationHandler {
+                try await server.waitUntilFinished()
+            } onCancel: {
+                Task.detached { await server.stop() }
+            }
         } catch {
-            await server.stop()
-            throw error
+            failure = error
         }
         await server.stop()
+        let drained = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: calls.wait(timeout: .now() + 2) == .success)
+            }
+        }
+        if !drained { throw MCPError.internalError("Timed out waiting for tool cleanup.") }
+        if let failure { throw failure }
     }
 
     /// Hand the SDK a private, close-on-exec duplicate. Even a stray library write to fd 1

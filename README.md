@@ -166,9 +166,10 @@ args = ["mcp", "--tools", "list_apps,get_ui_tree,highlight,wait"]
 ```
 
 - `--tools NAME,NAME` restricts both `tools/list` and `tools/call`. Omitting it enables all 15 default tools, including `run_applescript`. The agent-only `done` tool is always excluded. Call one tool at a time.
-- Add `--vision` to enable `screenshot`. When filtering, include both `get_ui_tree` and `screenshot`. Inspect the current window first. The [macOS permissions](#permissions) apply to the process running the server.
+- Include `get_ui_tree` in `--tools` if you request `press`, `set_value`, `highlight` or `screenshot`. The server rejects a list missing this dependency at startup. For screenshots, use `--vision --tools get_ui_tree,screenshot` and inspect the current window first. The [macOS permissions](#permissions) apply to the process running the server.
 - Only `list_apps`, `highlight` and `wait` run without review. Each change, UI tree and screenshot needs approval in a native dialog on the Mac. Deny is the default. stdin and stdout carry only JSON-RPC. Logs go to stderr.
 - `SecretRedactor` masks recognized secrets in results and errors and blacks out matching Accessibility regions before JPEG encoding. The client receives approved content and may forward it to a model. [Review the limits](#safety) before sharing a screen. There is no OCR.
+- Closing stdin, SIGINT or SIGTERM cancels pending review and active work. Tandem waits up to two seconds for tool cleanup, including stopping its AppleScript helper. Cancellation cannot undo actions or stop other processes already launched by a script.
 
 ## Architecture
 

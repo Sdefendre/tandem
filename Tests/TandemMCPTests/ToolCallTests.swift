@@ -92,19 +92,18 @@ private struct TestError: LocalizedError {
 @MainActor
 private func withClient(_ host: ToolHost, _ test: (Client) async throws -> Void) async throws {
     let pair = InMemoryTransport.makePair()
-    let server = try await TandemMCPServer.makeServer(host: host)
+    let server = try await TandemMCPServer.start(host: host, transport: pair.server)
     let client = Client(name: "TandemTests", version: "1")
-    try await server.start(transport: pair.server)
     do {
         _ = try await client.connect(transport: pair.client)
         try await test(client)
     } catch {
         await client.disconnect()
-        await server.stop()
+        try await server.waitUntilFinished()
         throw error
     }
     await client.disconnect()
-    await server.stop()
+    try await server.waitUntilFinished()
 }
 
 extension ToolCallTests {
@@ -200,24 +199,56 @@ extension ToolCallTests {
         #expect(executor.executed.isEmpty)
     }
 
+    @Test func shutdownBoundsAnUnresponsiveReview() async throws {
+        let executor = Recorder()
+        let entered = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let host = ToolHost(settings: Settings(), executor: executor) { _, _, _ in
+            await withCheckedContinuation { reply in
+                // Deliberately ignore cancellation, with a backstop if the drain regresses.
+                DispatchQueue.global().async {
+                    _ = release.wait(timeout: .now() + 4)
+                    reply.resume(returning: false)
+                }
+                entered.continuation.yield()
+            }
+        }
+        do {
+            try await withClient(host) { client in
+                let call = Task {
+                    defer { entered.continuation.finish() }
+                    return try await client.callTool(name: "get_ui_tree")
+                }
+                var events = entered.stream.makeAsyncIterator()
+                try #require(await events.next() != nil)
+                await client.disconnect()
+                _ = await call.result
+            }
+            Issue.record("Expected the cleanup deadline to expire")
+        } catch MCPError.internalError(let message) {
+            #expect(message == "Timed out waiting for tool cleanup.")
+        }
+        #expect(executor.executed.isEmpty)
+    }
+
     @Test func rejectedCallsAreInvalidParamsWithoutReviewOrExecution() async throws {
         let executor = Recorder()
         var settings = Settings()
-        settings.allowedTools = ["wait", "type_text", "done", "screenshot"]
+        settings.allowedTools = ["wait", "type_text", "done", "get_ui_tree", "screenshot"]
         let host = ToolHost(settings: settings, executor: executor) { _, _, _ in
             Issue.record("Invalid call reached review")
             return false
         }
         let cases: [(String, [String: Value])] = [
             (fakeKey, [:]), ("done", ["message": "ok"]), ("list_apps", [:]), ("screenshot", [:]),
-            ("wait", [:]), ("wait", ["milliseconds": 0]), ("wait", ["milliseconds": true]),
+            ("wait", [:]), ("wait", ["milliseconds": true]),
             ("wait", ["milliseconds": 1.5]), ("wait", ["milliseconds": 1, "extra": .string(fakeKey)]),
-            ("type_text", ["text": .null]), ("type_text", ["text": "a\u{0}b"]),
-            ("type_text", ["text": .string(String(repeating: "a", count: 16_385))])
+            ("type_text", ["text": .null])
         ]
         try await withClient(host) { client in
             let tools = try await client.listTools().tools
-            #expect(Set(tools.map(\.name)) == ["type_text", "wait"])
+            #expect(Set(tools.map(\.name)) == ["type_text", "wait", "get_ui_tree"])
             for (name, arguments) in cases {
                 do {
                     _ = try await client.callTool(name: name, arguments: arguments)
@@ -226,6 +257,33 @@ extension ToolCallTests {
                     #expect(message?.isEmpty == false)
                     #expect(message?.contains(fakeKey) == false)
                 }
+            }
+        }
+        #expect(executor.executed.isEmpty)
+    }
+
+    @Test func invalidValuesReturnActionableToolErrorsBeforeReview() async throws {
+        let executor = Recorder()
+        let host = ToolHost(settings: Settings(), executor: executor) { _, _, _ in
+            Issue.record("Invalid value reached review")
+            return false
+        }
+        let cases: [(String, [String: Value], String)] = [
+            ("wait", ["milliseconds": 0], "5000"), ("wait", ["milliseconds": 5001], "5000"),
+            ("scroll", ["amount": 51, "direction": "left"], "50"),
+            ("scroll", ["amount": 0, "direction": "up"], "50"),
+            ("scroll", ["amount": 1, "direction": .string(fakeKey)], "direction"),
+            ("click_at", ["x": -100_001, "y": 0], "100000"),
+            ("type_text", ["text": "a\u{0}b"], "NUL"),
+            ("type_text", ["text": .string(String(repeating: "a", count: 16_385))], "16384")
+        ]
+        try await withClient(host) { client in
+            for (name, arguments, hint) in cases {
+                let result = try await client.callTool(name: name, arguments: arguments)
+                #expect(result.isError)
+                let message = try #require(result.content.first?.textValue)
+                #expect(message.contains(hint))
+                #expect(!message.contains(fakeKey))
             }
         }
         #expect(executor.executed.isEmpty)

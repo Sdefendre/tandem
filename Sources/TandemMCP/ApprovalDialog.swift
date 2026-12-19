@@ -32,20 +32,12 @@ enum ApprovalDialog {
         alert.addButton(withTitle: "Deny").keyEquivalent = "\r"
         alert.addButton(withTitle: "Approve").keyEquivalent = ""
 
-        // The modal event loop can outlive the client. On cancellation or EOF dismiss only
-        // this alert, even if a later call has already opened another one.
-        let abort: @MainActor @Sendable () -> Void = { [weak alert] in
-            if let alert, NSApp.modalWindow === alert.window { NSApp.abortModal() }
-        }
-        let approved = await withTaskCancellationHandler {
-            guard !Task.isCancelled else { return false }
+        let approved = await runModal {
             app.activate()
-            return alert.runModal() == .alertSecondButtonReturn
-        } onCancel: {
-            CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.modalPanel.rawValue as CFString) {
-                MainActor.assumeIsolated { abort() }
-            }
-            CFRunLoopWakeUp(CFRunLoopGetMain())
+            return alert.runModal()
+        } abort: { [weak alert] in
+            // A delayed cancellation must never dismiss a subsequent review.
+            if let alert, NSApp.modalWindow === alert.window { NSApp.abortModal() }
         }
         guard approved, !Task.isCancelled else { return false }
 
@@ -58,6 +50,22 @@ enum ApprovalDialog {
             }
         }
         return !Task.isCancelled
+    }
+
+    /// runModal pumps a nested event loop. A regular main-queue task can stay
+    /// queued until the dialog closes, so wake that loop in its modal mode.
+    static func runModal(_ show: () -> NSApplication.ModalResponse,
+                         abort: @escaping @MainActor @Sendable () -> Void) async -> Bool {
+        let response = await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return NSApplication.ModalResponse.abort }
+            return show()
+        } onCancel: {
+            CFRunLoopPerformBlock(CFRunLoopGetMain(), RunLoop.Mode.modalPanel.rawValue as CFString) {
+                MainActor.assumeIsolated { abort() }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+        return !Task.isCancelled && response == .alertSecondButtonReturn
     }
 }
 

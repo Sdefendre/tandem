@@ -15,6 +15,7 @@ struct CLI {
     Live vision is read-only and loopback-only. Inspect one window and review each image.
     Agent runs write JSONL to stdout. Use a terminal for interactive review. No blanket approval.
     mcp (macOS 15+) uses JSON-RPC on stdio and logs to stderr. --tools limits calls and never enables done.
+    Include get_ui_tree in --tools for press, set_value, highlight or screenshot.
     Changes, UI trees and screenshots need approval in a Mac dialog. screenshot also needs --vision.
     Tandem masks recognized secrets in text and accessible screenshot regions.
     """
@@ -37,11 +38,29 @@ struct CLI {
         }
         do {
             guard try !ToolHost.specs(for: settings).isEmpty else { say("No tools enabled."); return 2 }
-            try await TandemMCPServer.run(settings: settings)
+            let work = Task { try await TandemMCPServer.run(settings: settings) }
+            let signals = shutdownSignals(for: work)
+            defer { for source in signals { source.cancel() } }
+            try await work.value
             return 0
+        } catch let error as ToolHost.MissingInspection {
+            say("tandem mcp: \(error.localizedDescription)")
+            return 2
         } catch {
             say("tandem mcp: \(ToolHost.redact(error.localizedDescription))")
             return 1
+        }
+    }
+
+    /// A modal review can occupy the main queue. Handle signals off it, and use a
+    /// caught disposition so exec restores the helper's default SIGTERM behavior.
+    private static func shutdownSignals(for work: Task<Void, Error>) -> [any DispatchSourceSignal] {
+        [SIGINT, SIGTERM].map { number in
+            signal(number, { _ in })
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
+            source.setEventHandler { work.cancel() }
+            source.activate()
+            return source
         }
     }
 

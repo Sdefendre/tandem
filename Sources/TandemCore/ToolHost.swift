@@ -39,10 +39,21 @@ package final class ToolHost {
     private let approve: Approval
     private var busy = false
 
+    package struct MissingInspection: LocalizedError {
+        let tools: [String]
+        package var errorDescription: String? {
+            "Include get_ui_tree in --tools to use \(tools.joined(separator: ", "))."
+        }
+    }
+
     /// Use the same schemas the planner advertises. A broken schema must never silently
     /// become a tool accepting arbitrary arguments.
     package nonisolated static func specs(for settings: Settings) throws -> [Spec] {
-        try Tool.all.filter { $0.name != "done" && settings.permits($0.name) }.map { tool in
+        if let requested = settings.allowedTools, !requested.contains("get_ui_tree") {
+            let dependent = ["press", "set_value", "highlight", "screenshot"].filter(requested.contains)
+            guard dependent.isEmpty else { throw MissingInspection(tools: dependent) }
+        }
+        return try Tool.all.filter { $0.name != "done" && settings.permits($0.name) }.map { tool in
             guard let function = tool.schema["function"] as? [String: Any],
                   let parameters = function["parameters"] else { throw AgentError.invalidCall }
             let data = try JSONSerialization.data(withJSONObject: parameters)
@@ -70,7 +81,11 @@ package final class ToolHost {
         guard name != "done", Tool.all.contains(where: { $0.name == name }) else { throw RequestError.unknownTool }
         guard settings.permits(name) else { throw RequestError.notAllowed }
         let action: Action
-        do { action = try Tool.decode(name: name, arguments: arguments) } catch {
+        do {
+            action = try Tool.validatedAction(name: name, arguments: arguments)
+        } catch let error as Tool.InvalidValue {
+            return Output(error.message, failed: true)
+        } catch {
             throw RequestError.invalidArguments
         }
 
