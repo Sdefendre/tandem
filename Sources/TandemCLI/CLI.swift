@@ -1,18 +1,74 @@
 import AppKit
 import Darwin
 import TandemCore
+import TandemMCP
 
 @main
 struct CLI {
     static let usage = """
     tandem --permissions
+    tandem mcp [--tools NAME,NAME] [--vision]
     tandem vision-bench [--base-url URL] [--model NAME] [--max-edges 448,768,1280] [--frames 5]
     tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision | --live-vision] [--no-stream] [--timings]
            [--live-fps 2] [--live-max-edge 768] [--live-threshold 8] [--live-quality 0.75]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
     Live vision is read-only and loopback-only. Inspect one window and review each image.
-    JSONL on stdout. Use a terminal for interactive review. No blanket approval.
+    Agent runs write JSONL to stdout. Use a terminal for interactive review. No blanket approval.
+    mcp (macOS 15+) uses JSON-RPC on stdio and logs to stderr. --tools limits calls and never enables done.
+    Include get_ui_tree in --tools for press, set_value, highlight or screenshot.
+    Changes, UI trees and screenshots need approval in a Mac dialog. screenshot also needs --vision.
+    Tandem masks recognized secrets in text and accessible screenshot regions.
     """
+
+    /// `tandem mcp`: stdout carries JSON-RPC frames only, and approval never reads stdin.
+    @MainActor static func serveMCP(_ arguments: ArraySlice<String>) async -> Int32 {
+        var args = arguments
+        var settings = Settings()
+        while let option = args.popFirst() {
+            switch option {
+            case "--vision": settings.vision = true
+            case "--tools":
+                guard settings.allowedTools == nil, let value = args.popFirst() else { say(usage); return 2 }
+                let names = value.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                guard !names.contains("") else { say(usage); return 2 }
+                settings.allowedTools = Set(names)
+            case "--help": say(usage); return 0
+            default: say(usage); return 2
+            }
+        }
+        let fallback = ShutdownFallback()
+        // Keep the fallback armed until the CLI itself is back on MainActor.
+        defer { fallback.cancel() }
+        do {
+            guard try !ToolHost.specs(for: settings).isEmpty else { say("No tools enabled."); return 2 }
+            let work = Task { try await TandemMCPServer.run(settings: settings, fallback: fallback) }
+            let signals = shutdownSignals {
+                fallback.arm()
+                work.cancel()
+            }
+            defer { for source in signals { source.cancel() } }
+            try await work.value
+            return 0
+        } catch let error as ToolHost.MissingInspection {
+            say("tandem mcp: \(error.localizedDescription)")
+            return 2
+        } catch {
+            say("tandem mcp: \(ToolHost.redact(error.localizedDescription))")
+            return 1
+        }
+    }
+
+    /// A modal review can occupy the main queue. Handle signals off it, and use a
+    /// caught disposition so exec restores the helper's default SIGTERM behavior.
+    private static func shutdownSignals(_ shutdown: @escaping @Sendable () -> Void) -> [any DispatchSourceSignal] {
+        [SIGINT, SIGTERM].map { number in
+            signal(number, { _ in })
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
+            source.setEventHandler(handler: shutdown)
+            source.activate()
+            return source
+        }
+    }
 
     static func say(_ string: String) {
         FileHandle.standardError.write(Data((string + "\n").utf8))
@@ -102,6 +158,7 @@ struct CLI {
     @MainActor static func main() async {
         var args = CommandLine.arguments.dropFirst()
         if args.first == "--permissions" { Permissions.report(); return }
+        if args.first == "mcp" { exit(await serveMCP(args.dropFirst())) }
         let benchmark = args.first == "vision-bench"
         if benchmark { args = args.dropFirst() }
         if args.first == "--help" { print(usage); return }

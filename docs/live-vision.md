@@ -1,6 +1,6 @@
 # Run live vision on a Mac
 
-Live vision is an opt-in, read-only feature for macOS 14 or newer. It sends selected JPEGs of one inspected window to a local OpenAI-compatible vision model. You approve each image separately. The option is off by default.
+Live vision is an opt-in, read-only feature for macOS 15 or newer. It sends selected JPEGs of one inspected window to a local OpenAI-compatible vision model. You approve each image separately. The option is off by default.
 
 In the menu-bar app, open Settings and turn on **Live local window vision**. It enables the in-app screenshot option, still requires macOS Screen Recording access, only accepts a loopback provider, and exposes frame rate, maximum edge, and change-threshold controls. Tandem can guide you to an observed control in this mode. It cannot click, type, launch apps, or otherwise change your Mac.
 
