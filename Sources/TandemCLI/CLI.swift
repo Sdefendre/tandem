@@ -1,18 +1,49 @@
 import AppKit
 import Darwin
 import TandemCore
+import TandemMCP
 
 @main
 struct CLI {
     static let usage = """
     tandem --permissions
+    tandem mcp [--tools NAME,NAME] [--vision]
     tandem vision-bench [--base-url URL] [--model NAME] [--max-edges 448,768,1280] [--frames 5]
     tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision | --live-vision] [--no-stream] [--timings]
            [--live-fps 2] [--live-max-edge 768] [--live-threshold 8] [--live-quality 0.75]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
     Live vision is read-only and loopback-only. Inspect one window and review each image.
-    JSONL on stdout. Use a terminal for interactive review. No blanket approval.
+    Agent runs write JSONL to stdout. Use a terminal for interactive review. No blanket approval.
+    mcp (macOS 15+) uses JSON-RPC on stdio and logs to stderr. --tools limits calls and never enables done.
+    Changes, UI trees and screenshots need approval in a Mac dialog. screenshot also needs --vision.
+    Tandem masks recognized secrets in text and accessible screenshot regions.
     """
+
+    /// `tandem mcp`: stdout carries JSON-RPC frames only, and approval never reads stdin.
+    @MainActor static func serveMCP(_ arguments: ArraySlice<String>) async -> Int32 {
+        var args = arguments
+        var settings = Settings()
+        while let option = args.popFirst() {
+            switch option {
+            case "--vision": settings.vision = true
+            case "--tools":
+                guard settings.allowedTools == nil, let value = args.popFirst() else { say(usage); return 2 }
+                let names = value.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                guard !names.contains("") else { say(usage); return 2 }
+                settings.allowedTools = Set(names)
+            case "--help": say(usage); return 0
+            default: say(usage); return 2
+            }
+        }
+        do {
+            guard try !ToolHost.specs(for: settings).isEmpty else { say("No tools enabled."); return 2 }
+            try await TandemMCPServer.run(settings: settings)
+            return 0
+        } catch {
+            say("tandem mcp: \(ToolHost.redact(error.localizedDescription))")
+            return 1
+        }
+    }
 
     static func say(_ string: String) {
         FileHandle.standardError.write(Data((string + "\n").utf8))
@@ -102,6 +133,7 @@ struct CLI {
     @MainActor static func main() async {
         var args = CommandLine.arguments.dropFirst()
         if args.first == "--permissions" { Permissions.report(); return }
+        if args.first == "mcp" { exit(await serveMCP(args.dropFirst())) }
         let benchmark = args.first == "vision-bench"
         if benchmark { args = args.dropFirst() }
         if args.first == "--help" { print(usage); return }

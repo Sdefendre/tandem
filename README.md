@@ -13,7 +13,7 @@ A second run, in the app on a MacBook Pro with the screen unlocked, has a [24 se
 
 ## Run locally
 
-Use macOS 14 or newer with Swift 6 and Swift Testing. From the repository root, build the Swift package and the ad-hoc signed menu bar app.
+Use macOS 15 or newer with Swift 6.2.3 or newer and Swift Testing. From the repository root, build the Swift package and the ad-hoc signed menu bar app.
 
 ```sh
 swift build
@@ -140,6 +140,36 @@ Tandem appends `/chat/completions` to the base URL. Select a model that can requ
 | [Ollama](https://docs.ollama.com/api/openai-compatibility) | `http://localhost:11434/v1` | Usually omitted locally |
 | [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) | `http://localhost:1234/v1` | Omit if authentication is disabled |
 
+## MCP stdio server
+
+On macOS 15 or newer, run `swift build` and point your MCP client at the absolute path to `.build/debug/tandem`. The client starts `tandem mcp` directly. No local model or API key is required. Keep `TandemScript` beside the binary if you enable AppleScript.
+
+For [Claude Code](https://code.claude.com/docs/en/mcp) (`.mcp.json`) or [Cursor](https://cursor.com/docs/context/mcp) (`.cursor/mcp.json`), start with a small tool list.
+
+```json
+{
+  "mcpServers": {
+    "tandem": {
+      "command": "/absolute/path/to/tandem/.build/debug/tandem",
+      "args": ["mcp", "--tools", "list_apps,get_ui_tree,highlight,wait"]
+    }
+  }
+}
+```
+
+For [Codex](https://developers.openai.com/codex/mcp/), add the same command to `~/.codex/config.toml`.
+
+```toml
+[mcp_servers.tandem]
+command = "/absolute/path/to/tandem/.build/debug/tandem"
+args = ["mcp", "--tools", "list_apps,get_ui_tree,highlight,wait"]
+```
+
+- `--tools NAME,NAME` restricts both `tools/list` and `tools/call`. Omitting it enables all 15 default tools, including `run_applescript`. The agent-only `done` tool is always excluded. Call one tool at a time.
+- Add `--vision` to enable `screenshot`. When filtering, include both `get_ui_tree` and `screenshot`. Inspect the current window first. The [macOS permissions](#permissions) apply to the process running the server.
+- Only `list_apps`, `highlight` and `wait` run without review. Each change, UI tree and screenshot needs approval in a native dialog on the Mac. Deny is the default. stdin and stdout carry only JSON-RPC. Logs go to stderr.
+- `SecretRedactor` masks recognized secrets in results and errors and blacks out matching Accessibility regions before JPEG encoding. The client receives approved content and may forward it to a model. [Review the limits](#safety) before sharing a screen. There is no OCR.
+
 ## Architecture
 
 ```text
@@ -163,10 +193,10 @@ The planner requests one typed action at a time with parallel calls disabled. Bo
 - Tandem checks Accessibility titles and values separately and looks for secrets split across sibling fields. Private-key blocks can span lines in the same window. A split inside a card group, a split across unrelated controls or a continuation after an already valid token can go undetected. Joining fields can also mask ordinary text.
 - Screenshots are limited to the inspected app on the main display. Tandem excludes listed windows on other layers, checks the focused window as well as the app's window list, and blacks out fields with recognized secrets. A failed Accessibility read or traversal limit (1,000 elements or depth 20 per window) blacks out the affected subtree. Tandem refuses capture if the window list is unavailable or a required frame is unknown. A change of foreground app discards the capture.
 - **Check the screen before you approve.** There is no OCR. Images, custom drawing, normal-layer windows missing from Accessibility and content that changes during capture can expose secrets. Passwords, unprefixed tokens, names and addresses can also reach the provider. See the [fake-data examples and test results](docs/evidence/pr-secret-redaction/README.md).
-- Tandem asks before sending an Accessibility tree or screenshot to the provider, typing text, replacing a value, pressing a control, clicking a position, running a script or visiting a URL. Most shortcuts need approval too. A UI action's change summary quotes window text only when you approved that step and `get_ui_tree` is allowed. The approval card and the CLI prompt say so on a line of their own. Otherwise the provider gets only change counts and kinds. Change summaries are not yet redacted. Whichever of this change and secret redaction (#12) merges second must pass `SecretRedactor.redact` as `UIDiff.report`'s `redact`, which runs on each full value before it is cut to an excerpt and before the 400-character cap.
-- Without asking, the model can list or open apps, open a standard Finder folder, create a temporary note, wait, finish or use a limited set of shortcuts (`cmd+n`, `cmd+shift+g`, `cmd+option+l`, `cmd+l`, Tab and arrow keys). Shortcut effects vary by app. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
+- Tandem asks before sending an Accessibility tree or screenshot to the provider, typing text, replacing a value, pressing a control, clicking a position, running a script or visiting a URL. Most shortcuts need approval too. A UI action's change summary quotes window text only when you approved that step and `get_ui_tree` is allowed. The approval card and the CLI prompt say so on a line of their own. Otherwise the provider gets only change counts and kinds. Tandem redacts each full value before shortening it for the change summary.
+- In agent runs, the model can perform several actions without asking. It can list or open apps, open a standard Finder folder, create a temporary note, wait, finish or use a limited set of shortcuts (`cmd+n`, `cmd+shift+g`, `cmd+option+l`, `cmd+l`, Tab and arrow keys). Shortcut effects vary by app. Untrusted screen content can mislead a model. Keep watching and reject unexpected actions.
 - AppleScript is powerful and runs with your user privileges. Review the whole script. The Stop button cancels the agent task and requests termination of an active helper. It cannot recall events, stop external processes already started or interrupt a synchronous macOS call mid-flight.
-- Runs default to 16 steps and 120 seconds. Both interfaces allow up to 100 steps. Settings allows 10–600 seconds for the whole run. The CLI accepts 1–1,800 seconds. The UI tree can miss custom controls. Shortcuts use US virtual key positions. Coordinate clicks and standalone screenshots are limited to the main display. Live vision samples one inspected window. Focus can change between checking a target and posting an event.
+- Agent runs default to 16 steps and 120 seconds. Both interfaces allow up to 100 steps. Settings allows 10–600 seconds for the whole run. The CLI accepts 1–1,800 seconds. The UI tree can miss custom controls. Shortcuts use US virtual key positions. Coordinate clicks and standalone screenshots are limited to the main display. Live vision samples one inspected window. Focus can change between checking a target and posting an event.
 
 ## Current limits
 

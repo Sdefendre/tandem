@@ -1,6 +1,21 @@
 import AppKit
 import ScreenCaptureKit
 
+extension SecretRedactor {
+    /// Only the blackout and encoding path can produce a screenshot for an external client.
+    struct Screenshot: Sendable {
+        let jpeg: Data
+
+        init?(_ image: CGImage, display: CGRect, covering frames: [CGRect]) {
+            guard let rects = SecretRedactor.pixels(frames, display: display, width: image.width, height: image.height),
+                  let redacted = SecretRedactor.blackout(image, rects),
+                  let data = NSBitmapImageRep(cgImage: redacted)
+                    .representation(using: .jpeg, properties: [.compressionFactor: 0.75]) else { return nil }
+            jpeg = data
+        }
+    }
+}
+
 enum Input {
     // macOS virtual key codes, independent of the current input method.
     static let codes: [String: CGKeyCode] = [
@@ -121,13 +136,10 @@ enum Input {
             guard await front() else { return ActionResult("Focus changed. Screenshot discarded.", failed: true) }
             let cg = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
             guard await front() else { return ActionResult("Focus changed. Screenshot discarded.", failed: true) }
-            if let rects = SecretRedactor.pixels(frames, display: display.frame, width: cg.width, height: cg.height),
-               let redacted = SecretRedactor.blackout(cg, rects),
-               let data = NSBitmapImageRep(cgImage: redacted)
-                .representation(using: .jpeg, properties: [.compressionFactor: 0.75]) {
+            if let screenshot = SecretRedactor.Screenshot(cg, display: display.frame, covering: frames) {
                 let name = target.applicationName.isEmpty ? "the inspected app" : target.applicationName
                 return ActionResult("Main display in points: \(display.width) x \(display.height). Shows only \(name)'s windows.",
-                                    image: data)
+                                    screenshot: screenshot)
             }
         } catch {
             try Task.checkCancellation()

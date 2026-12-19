@@ -1,6 +1,16 @@
 import Foundation
 
 public extension Action {
+    /// Direct calls from external clients need review for every mutation, even shortcuts
+    /// the agent loop permits, and for sharing accessible text or pixels.
+    var requiresApproval: Bool {
+        switch self {
+        case .listApps, .wait, .highlight, .done: false
+        case .openFolder, .createNote, .openURL, .openApp, .getUITree, .press, .setValue,
+             .typeText, .keyCombo, .clickAt, .scroll, .screenshot, .runAppleScript: true
+        }
+    }
+
     /// Every argument in full, with line breaks and invisible characters made visible.
     var reviewText: String {
         let arguments: [(String, String)] = switch self {
