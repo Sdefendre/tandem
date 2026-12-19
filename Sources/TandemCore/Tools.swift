@@ -71,20 +71,39 @@ struct Tool {
 
     static let maxArgumentBytes = 16_384
 
+    /// Well-typed arguments that violate a tool's constraints. Messages contain
+    /// only fixed guidance, never values supplied by a caller.
+    struct InvalidValue: Error {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
+
     static func decode(name: String, arguments: String) throws -> Action {
-        guard arguments.utf8.count <= maxArgumentBytes else { throw AgentError.invalidCall }
+        // Keep the planner's single invalid-call error while MCP can report value errors.
+        do { return try validatedAction(name: name, arguments: arguments) }
+        catch is InvalidValue { throw AgentError.invalidCall }
+    }
+
+    static func validatedAction(name: String, arguments: String) throws -> Action {
+        guard arguments.utf8.count <= maxArgumentBytes else {
+            throw InvalidValue("Tool arguments must fit in \(maxArgumentBytes) bytes.")
+        }
         let data = Data(arguments.utf8)
         guard !data.hasTrailingJSONComma, let tool = all.first(where: { $0.name == name }),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys) == Set(tool.fields.keys) else { throw AgentError.invalidCall }
 
         func string(_ key: String) throws -> String {
-            guard let value = object[key] as? String, !value.utf8.contains(0) else { throw AgentError.invalidCall }
+            guard let value = object[key] as? String else { throw AgentError.invalidCall }
+            guard !value.utf8.contains(0) else { throw InvalidValue("\(key) cannot contain NUL characters.") }
             return value
         }
-        func integer(_ key: String) throws -> Int {
+        func integer(_ key: String, in range: ClosedRange<Int> = -100_000...100_000) throws -> Int {
             guard let number = object[key] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                  let value = number as? Int, (-100_000...100_000).contains(value) else { throw AgentError.invalidCall }
+                  number.doubleValue.rounded() == number.doubleValue else { throw AgentError.invalidCall }
+            guard let value = number as? Int, range.contains(value) else {
+                throw InvalidValue("\(key) must be between \(range.lowerBound) and \(range.upperBound).")
+            }
             return value
         }
         switch name {
@@ -101,16 +120,13 @@ struct Tool {
         case "click_at": return try .clickAt(x: integer("x"), y: integer("y"))
         case "highlight": return .highlight(try string("id"))
         case "scroll":
-            guard let direction = ScrollDirection(rawValue: try string("direction")) else { throw AgentError.invalidCall }
-            let amount = try integer("amount")
-            guard (1...50).contains(amount) else { throw AgentError.invalidCall }
-            return .scroll(direction: direction, amount: amount)
+            guard let direction = ScrollDirection(rawValue: try string("direction")) else {
+                throw InvalidValue("Use up, down, left or right for direction.")
+            }
+            return try .scroll(direction: direction, amount: integer("amount", in: 1...50))
         case "screenshot": return .screenshot
         case "run_applescript": return .runAppleScript(try string("script"))
-        case "wait":
-            let ms = try integer("milliseconds")
-            guard (1...5000).contains(ms) else { throw AgentError.invalidCall }
-            return .wait(milliseconds: ms)
+        case "wait": return .wait(milliseconds: try integer("milliseconds", in: 1...5000))
         case "done": return .done(try string("message"))
         default: throw AgentError.invalidCall
         }

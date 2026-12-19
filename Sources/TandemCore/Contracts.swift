@@ -144,15 +144,22 @@ public struct ChangeReport: Sendable, Equatable {
 
 public struct ActionResult: Sendable {
     public let text: String
-    public let image: Data?
+    public var image: Data? { screenshot?.jpeg ?? otherImage }
+    private let otherImage: Data?
+    private(set) var screenshot: SecretRedactor.Screenshot?
     public let failed: Bool
     public let change: ChangeReport?
 
     public init(_ text: String, image: Data? = nil, failed: Bool = false, change: ChangeReport? = nil) {
         self.text = text
-        self.image = image
+        self.otherImage = image
         self.failed = failed
         self.change = change
+    }
+
+    init(_ text: String, screenshot: SecretRedactor.Screenshot) {
+        self.init(text)
+        self.screenshot = screenshot
     }
 }
 
