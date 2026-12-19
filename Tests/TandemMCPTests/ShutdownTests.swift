@@ -25,6 +25,31 @@ private final class HelperExecutor: Executor {
 
 @MainActor
 struct ShutdownTests {
+    @Test func eofForcesExitWhenMainActorIsBlocked() async {
+        await #expect(processExitsWith: .exitCode(EXIT_FAILURE)) {
+            let pair = InMemoryTransport.makePair()
+            let host = await ToolHost(settings: Settings(), executor: HelperExecutor()) { _, _, _ in false }
+            guard let session = try? await TandemMCPServer.start(host: host, transport: pair.server) else { return }
+            await MainActor.run {
+                Task.detached {
+                    await pair.client.disconnect()
+                    try? await session.waitUntilFinished(fallback: ShutdownFallback())
+                }
+                // Only block the child. Without the fallback it returns normally after four seconds.
+                Thread.sleep(forTimeInterval: 4)
+            }
+        }
+    }
+
+    @Test func gracefulShutdownCancelsForcedExit() async {
+        await #expect(processExitsWith: .success) {
+            let fallback = ShutdownFallback()
+            fallback.arm()
+            fallback.cancel()
+            try await Task.sleep(for: .seconds(3))
+        }
+    }
+
     @Test(arguments: [false, true])
     func waitsForHelperExitOnEOFOrCancellation(cancelServer: Bool) async throws {
         let executor = HelperExecutor()

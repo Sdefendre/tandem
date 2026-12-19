@@ -2,8 +2,31 @@ import AppKit
 import Darwin
 import Logging
 import MCP
+import Synchronization
 import System
 import TandemCore
+
+private let cleanupTimeout: TimeInterval = 2
+
+/// A synchronous Accessibility call can strand the CLI on MainActor even after the drain times out.
+package final class ShutdownFallback: Sendable {
+    private let state = Mutex((armed: false, exit: DispatchWorkItem { Darwin._exit(EXIT_FAILURE) }))
+
+    package init() {}
+
+    package func arm() {
+        state.withLock { state in
+            guard !state.armed else { return }
+            state.armed = true
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(
+                deadline: .now() + cleanupTimeout + 0.5, execute: state.exit)
+        }
+    }
+
+    package func cancel() {
+        state.withLock { $0.exit.cancel() }
+    }
+}
 
 /// SDK metadata may contain arbitrary client data, including request IDs and cancellation reasons.
 private struct StderrLog: LogHandler {
@@ -75,20 +98,20 @@ package struct TandemMCPServer: Sendable {
     }
 
     /// Standard input belongs exclusively to the SDK. Only the native dialog can approve actions.
-    @MainActor package static func run(settings: Settings) async throws {
+    package static func run(settings: Settings, fallback: ShutdownFallback) async throws {
         let frames = try claimStandardOutput()
         defer { try? frames.close() }
         LoggingSystem.bootstrap { _ in StderrLog() }
-        let host = ToolHost(settings: settings, highlight: DesktopFeedback.highlight, approve: ApprovalDialog.approve)
+        let host = await ToolHost(settings: settings, highlight: DesktopFeedback.highlight, approve: ApprovalDialog.approve)
         let transport = StdioTransport(output: frames, logger: Logger(label: "tandem.mcp"))
         try Task.checkCancellation()
         let session = try await start(host: host, transport: transport)
-        try await session.waitUntilFinished()
+        try await session.waitUntilFinished(fallback: fallback)
     }
 
     /// The SDK cancels handlers on EOF or stop but does not join them. Stop admitting
     /// work first, then wait off the main actor and the Swift cooperative executor.
-    func waitUntilFinished() async throws {
+    func waitUntilFinished(fallback: ShutdownFallback? = nil) async throws {
         var failure: (any Error)?
         do {
             try await withTaskCancellationHandler {
@@ -99,10 +122,11 @@ package struct TandemMCPServer: Sendable {
         } catch {
             failure = error
         }
+        fallback?.arm()
         await server.stop()
         let drained = await withCheckedContinuation { continuation in
             DispatchQueue.global().async {
-                continuation.resume(returning: calls.wait(timeout: .now() + 2) == .success)
+                continuation.resume(returning: calls.wait(timeout: .now() + cleanupTimeout) == .success)
             }
         }
         if !drained { throw MCPError.internalError("Timed out waiting for tool cleanup.") }

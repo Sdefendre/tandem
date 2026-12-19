@@ -36,10 +36,16 @@ struct CLI {
             default: say(usage); return 2
             }
         }
+        let fallback = ShutdownFallback()
+        // Keep the fallback armed until the CLI itself is back on MainActor.
+        defer { fallback.cancel() }
         do {
             guard try !ToolHost.specs(for: settings).isEmpty else { say("No tools enabled."); return 2 }
-            let work = Task { try await TandemMCPServer.run(settings: settings) }
-            let signals = shutdownSignals(for: work)
+            let work = Task { try await TandemMCPServer.run(settings: settings, fallback: fallback) }
+            let signals = shutdownSignals {
+                fallback.arm()
+                work.cancel()
+            }
             defer { for source in signals { source.cancel() } }
             try await work.value
             return 0
@@ -54,11 +60,11 @@ struct CLI {
 
     /// A modal review can occupy the main queue. Handle signals off it, and use a
     /// caught disposition so exec restores the helper's default SIGTERM behavior.
-    private static func shutdownSignals(for work: Task<Void, Error>) -> [any DispatchSourceSignal] {
+    private static func shutdownSignals(_ shutdown: @escaping @Sendable () -> Void) -> [any DispatchSourceSignal] {
         [SIGINT, SIGTERM].map { number in
             signal(number, { _ in })
             let source = DispatchSource.makeSignalSource(signal: number, queue: .global(qos: .userInitiated))
-            source.setEventHandler { work.cancel() }
+            source.setEventHandler(handler: shutdown)
             source.activate()
             return source
         }
