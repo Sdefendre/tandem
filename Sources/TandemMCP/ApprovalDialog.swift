@@ -12,7 +12,7 @@ enum ApprovalDialog {
         guard !Task.isCancelled, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
               session[kCGSessionOnConsoleKey as String] as? Bool == true,
               session[kCGSessionLoginDoneKey as String] as? Bool == true else { return false }
-        let target = action.requiresForeground ? NSWorkspace.shared.frontmostApplication : nil
+        let target = NSWorkspace.shared.frontmostApplication
         if action.requiresForeground && target == nil { return false }
         let app = NSApplication.shared
         if app.activationPolicy() == .prohibited, !app.setActivationPolicy(.accessory) { return false }
