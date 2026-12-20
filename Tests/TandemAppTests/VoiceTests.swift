@@ -70,6 +70,27 @@ struct VoiceTests {
         #expect(!app.isListening && !app.isRunning && app.goal == "Open Calendar")
     }
 
+    @Test func cancelledOrEmptyFinalRestoresTheVerbatimDraftAfterAPartial() async throws {
+        let app = try model()
+        let existingDraft = "  Plan the trip  \n"
+
+        for automatic in [false, true] {
+            app.runAfterSpeaking = automatic
+            for final in ["Cancel.", "..."] {
+                app.goal = existingDraft
+                let source = TestSpeech()
+                app.beginListening(with: source)
+                for _ in 0..<100 where source.text == nil { await Task.yield() }
+                let partial = try #require(source.text)
+                partial("replace this text")
+                #expect(app.goal == "Plan the trip replace this text")
+                source.onFinish?(final)
+                #expect(!app.isListening && !app.isRunning)
+                #expect(app.goal == existingDraft)
+            }
+        }
+    }
+
     @Test func recognitionErrorKeepsPartialUnsubmitted() async throws {
         let app = try model()
         let source = TestSpeech()

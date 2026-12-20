@@ -526,6 +526,9 @@ final class AppModel {
     func beginListening(with source: any SpeechTranscriber) {
         guard !isListening, !isStopping else { return }
         let correcting = isRunning
+        // Keep the editable draft verbatim so a cancelled or empty final result
+        // can undo transient partial text without changing its whitespace.
+        let originalDraft = goal
         let prefix = correcting ? "" : goal.trimmingCharacters(in: .whitespacesAndNewlines)
         let automatic = runAfterSpeaking
         transcriber = source
@@ -536,10 +539,15 @@ final class AppModel {
             guard let self, let source, self.transcriber === source else { return }
             self.stopListening()
             let spoken = final.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard spoken.contains(where: { $0.isLetter || $0.isNumber }) else { return }
+            guard spoken.contains(where: { $0.isLetter || $0.isNumber }) else {
+                if !correcting { self.goal = originalDraft }
+                return
+            }
             let command = spoken.lowercased().trimmingCharacters(in: .punctuationCharacters)
-            if (automatic || correcting) && ["cancel", "stop", "never mind", "nevermind"].contains(command) {
-                if !correcting { self.goal = prefix }
+            // A standalone voice cancellation always discards the utterance. In
+            // manual-draft mode it must not insert "cancel" into an existing draft.
+            if ["cancel", "stop", "never mind", "nevermind"].contains(command) {
+                if !correcting { self.goal = originalDraft }
                 return
             }
             if correcting { return self.acceptCorrection(spoken) }
