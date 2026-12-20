@@ -56,7 +56,9 @@ struct Tool {
         Tool("key_combo", "One US shortcut, e.g. cmd+n, cmd+shift+g, return.", ["keys": "string"]),
         Tool("click_at", "Fallback click in global screen points.", ["x": "integer", "y": "integer"]),
         Tool("highlight", "Point to a recently inspected accessibility element without clicking or changing anything.", ["id": "string"]),
-        Tool("annotate", "Add marks until cleared or the run ends. Use a recent element id or global x,y in points (primary top left, y down). Circles need width,height with coordinates. Arrows point to the target from from_x,from_y (optional for IDs). Labels require text. Set replace to discard prior marks.", ["marks": "array"]),
+        Tool("annotate", "Add marks until cleared or the run ends. Use a recent element id or global x,y in points "
+             + "(primary top left, y down). Coordinate circles need width,height. Arrows start at from_x,from_y "
+             + "(optional for IDs). Labels require text. Set replace to discard prior marks.", ["marks": "array"]),
         Tool("clear_annotations", "Remove all teaching marks without changing the desktop."),
         Tool("scroll", "Scroll the front window up, down, left or right by 1 to 50 lines.",
              ["direction": "string", "amount": "integer"]),

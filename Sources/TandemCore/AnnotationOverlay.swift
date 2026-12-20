@@ -19,8 +19,7 @@ package final class AnnotationOverlay: NSObject {
 
     func render(_ batch: [Annotation]) -> Bool {
         guard !batch.isEmpty else { clear(); return true }
-        _ = NSApplication.shared
-        let screens = displays()
+        let screens = Self.displays()
         guard batch.allSatisfy({ mark in screens.contains { $0.shows(mark) } }) else { return false }
         if marks.isEmpty {
             NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
@@ -31,13 +30,14 @@ package final class AnnotationOverlay: NSObject {
         return true
     }
 
-    private func displays() -> [AnnotationDisplay] {
+    static func displays() -> [AnnotationDisplay] {
+        _ = NSApplication.shared
         let screens = NSScreen.screens
         guard let primary = screens.first else { return [] }
         return screens.map { AnnotationDisplay(frame: $0.frame, primaryMaxY: primary.frame.maxY) }
     }
 
-    @objc private func screensChanged() { redraw(displays()) }
+    @objc private func screensChanged() { redraw(Self.displays()) }
 
     private func redraw(_ screens: [AnnotationDisplay]) {
         while panels.count > screens.count { panels.removeLast().orderOut(nil) }

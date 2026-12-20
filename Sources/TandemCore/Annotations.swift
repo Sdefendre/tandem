@@ -54,17 +54,29 @@ public enum AnnotationRequest: Equatable, Sendable {
     case arrow(id: String, from: CGPoint? = nil, text: String? = nil)
     case label(id: String, text: String)
 
-    func resolve(frame: (String) throws -> CGRect) throws -> Annotation {
+    func resolve(in displays: [AnnotationDisplay] = [], frame: (String) throws -> CGRect) throws -> Annotation {
         switch self {
         case .positioned(let mark): return mark
         case .circle(let id, let text): return .circle(try frame(id), text: text)
         case .arrow(let id, let from, let text):
             let rect = try frame(id)
             let end = CGPoint(x: rect.midX, y: rect.midY)
-            return .arrow(from: from ?? CGPoint(x: rect.minX - 64, y: rect.minY - 48), to: end, text: text)
+            if let from { return .arrow(from: from, to: end, text: text) }
+            var start = CGPoint(x: rect.minX - 64, y: rect.minY - 48)
+            if let screen = displays.first(where: { $0.axFrame.contains(end) })?.axFrame {
+                if start.x < screen.minX { start.x = min(screen.maxX - 8, rect.maxX + 64) }
+                if start.y < screen.minY { start.y = min(screen.maxY - 8, rect.maxY + 48) }
+            }
+            return .arrow(from: start, to: end, text: text)
         case .label(let id, let text):
             let rect = try frame(id)
-            return .label(at: CGPoint(x: rect.midX, y: rect.maxY + 32), text: text)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            var anchor = CGPoint(x: center.x, y: rect.maxY + 32)
+            if let screen = displays.first(where: { $0.axFrame.contains(center) })?.axFrame,
+               anchor.y + 24 > screen.maxY {
+                anchor.y = max(screen.minY + 24, rect.minY - 32)
+            }
+            return .label(at: anchor, text: text)
         }
     }
 }
@@ -90,6 +102,10 @@ struct AnnotationDisplay {
     let frame: CGRect
     let primaryMaxY: CGFloat
 
+    var axFrame: CGRect {
+        CGRect(x: frame.minX, y: primaryMaxY - frame.maxY, width: frame.width, height: frame.height)
+    }
+
     func local(_ point: CGPoint) -> CGPoint {
         let globalY = primaryMaxY - point.y
         return CGPoint(x: point.x - frame.minX, y: frame.maxY - globalY)
@@ -100,10 +116,9 @@ struct AnnotationDisplay {
     }
 
     func shows(_ mark: Annotation) -> Bool {
-        let bounds = CGRect(origin: .zero, size: frame.size)
         switch mark {
-        case .circle(let rect, _): return bounds.intersects(local(rect))
-        case .arrow(_, let point, _), .label(let point, _): return bounds.contains(local(point))
+        case .circle(let rect, _): axFrame.intersects(rect)
+        case .arrow(_, let point, _), .label(let point, _): axFrame.contains(point)
         }
     }
 }

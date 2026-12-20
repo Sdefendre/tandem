@@ -142,13 +142,15 @@ final class MacExecutor: Executor {
             return ActionResult("Annotations cleared.")
         case .annotate(let requests, let replace):
             do {
-                let batch = try requests.map { try $0.resolve(frame: annotationFrame) }
+                let displays = action.requiresForeground ? AnnotationOverlay.displays() : []
+                let batch = try requests.map { try $0.resolve(in: displays, frame: annotationFrame) }
                 var next = annotations
                 try next.add(batch, replace: replace)
                 try Task.checkCancellation()
                 guard renderAnnotations(next.marks) else { return failure("Check the annotation targets and displays.") }
                 annotations = next
-                return ActionResult("Showing \(annotations.marks.count) marks until cleared or the session ends.")
+                let count = annotations.marks.count
+                return ActionResult("Showing \(count) \(count == 1 ? "mark" : "marks") until cleared or the session ends.")
             } catch let error as Tool.InvalidValue {
                 return failure(error.message)
             }

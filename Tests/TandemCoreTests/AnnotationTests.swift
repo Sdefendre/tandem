@@ -79,10 +79,25 @@ struct AnnotationTests {
         let rect = CGRect(x: -20, y: 30, width: 80, height: 40)
         #expect(main.local(rect) == rect)
         #expect(left.local(rect) == CGRect(x: 1900, y: 150, width: 80, height: 40))
+        #expect(left.shows(ring) && main.shows(ring))
+        #expect(!left.shows(label) && main.shows(label))
         #expect(left.local(CGPoint(x: -1920, y: -120)) == .zero)
         #expect(main.local(CGPoint(x: 720, y: 450)) == CGPoint(x: 720, y: 450))
         let above = AnnotationDisplay(frame: CGRect(x: 300, y: 900, width: 1280, height: 720), primaryMaxY: 900)
         #expect(above.local(CGPoint(x: 320, y: -700)) == CGPoint(x: 20, y: 20))
+    }
+
+    @Test func automaticPlacementUsesTheTargetDisplayAtItsEdges() throws {
+        let left = AnnotationDisplay(frame: CGRect(x: -1920, y: -60, width: 1920, height: 1080), primaryMaxY: 900)
+        let arrow = try AnnotationRequest.arrow(id: "e2").resolve(in: [left]) { _ in
+            CGRect(x: -1910, y: -110, width: 60, height: 20)
+        }
+        #expect(arrow == .arrow(from: CGPoint(x: -1786, y: -42), to: CGPoint(x: -1880, y: -100)))
+        let badge = try AnnotationRequest.label(id: "e2", text: "Next").resolve(in: [left]) { _ in
+            CGRect(x: -130, y: 930, width: 60, height: 20)
+        }
+        #expect(badge == .label(at: CGPoint(x: -100, y: 898), text: "Next"))
+        #expect(left.shows(badge))
     }
 
     @Test @MainActor func readOnlyMarksNeverCountAsADesktopChange() async {
