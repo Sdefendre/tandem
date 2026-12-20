@@ -73,7 +73,11 @@ package struct PointerContext {
     var phrase: String
     let point: CGPoint
     let element: PointerElement
-    let isCurrent: () -> Bool
+    package let isCurrent: () -> Bool
+
+    package func matches(_ draft: String) -> Bool {
+        DeicticPointerResolver.phrase(in: draft) == phrase
+    }
 
     var annotation: String {
         let role = [element.role, element.subrole].compactMap { $0 }.joined(separator: "/")
@@ -128,6 +132,7 @@ package final class DictationPreload {
     private let pointer: () -> CGPoint?
     private let hitTest: (CGPoint, WindowID) -> PointerElement?
     private var sampling: Task<Void, Never>?
+    private var finished = false
     private var trail = CursorTrajectoryLog()
     private var phrase: String?
     private var context: PointerContext?
@@ -144,15 +149,19 @@ package final class DictationPreload {
         self.now = now
         self.pointer = pointer
         self.hitTest = hitTest
+    }
+
+    package func start() {
+        guard !finished, warmup == nil else { return }
         warmup = cache.warmFrontmost()
         guard warmup != nil else { return }
-        guard let first = pointer() else { finish(submitted: false); return }
+        guard let first = pointer() else { finish(.cancelled); return }
         trail.record(first, at: now())
         sampling = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 guard let self, !Task.isCancelled else { return }
-                guard let point = self.pointer() else { self.finish(submitted: false); return }
+                guard let point = self.pointer() else { self.finish(.cancelled); return }
                 self.trail.record(point, at: self.now())
             }
         }
@@ -178,10 +187,12 @@ package final class DictationPreload {
         }
     }
 
-    /// A hit is independent of the tree's TTL. Re-read that exact point, including
-    /// after review, even if the window hasn't generated a change notification.
+    package enum Outcome { case cancelled, draft, submitted }
+
+    /// A draft can keep the hit, never its speculative tree or cursor trail.
     @discardableResult
-    package func finish(submitted: Bool) -> PointerContext? {
+    package func finish(_ outcome: Outcome) -> PointerContext? {
+        finished = true
         guard let warmup else { return nil }
         self.warmup = nil
         sampling?.cancel()
@@ -189,8 +200,8 @@ package final class DictationPreload {
         trail = CursorTrajectoryLog()
         phrase = nil
         defer { context = nil }
-        cache.finish(warmup, submitted: submitted)
-        guard submitted, let context, context.isCurrent() else { return nil }
+        cache.finish(warmup, submitted: outcome == .submitted)
+        guard outcome != .cancelled, let context, context.isCurrent() else { return nil }
         return context
     }
 }

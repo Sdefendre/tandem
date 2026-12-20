@@ -277,8 +277,8 @@ struct CorrectionFlowTests {
         try await finishStopped()
     }
 
-    @Test func dictationAndCorrectionsAreOnDeviceOnly() async throws {
-        #expect(app.makeTranscriber().requiresOnDevice)
+    @Test func correctionCaptureIsOnDeviceOnly() async throws {
+        #expect(!app.makeTranscriber().requiresOnDevice)
         try await startRun()
         #expect(app.makeTranscriber().requiresOnDevice)
         let source = SpokenCorrection()

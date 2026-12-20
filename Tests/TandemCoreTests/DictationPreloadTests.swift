@@ -62,7 +62,7 @@ private final class PointerFixture {
                                 focused: { [unowned self] in (pid, window) }, read: { [unowned self] _ in tree })
 
     func start() -> DictationPreload {
-        DictationPreload(cache: cache, now: { self.time }, pointer: {
+        let session = DictationPreload(cache: cache, now: { self.time }, pointer: {
             self.samples += 1
             return self.cursor
         }, hitTest: { point, _ in
@@ -70,6 +70,8 @@ private final class PointerFixture {
             return PointerElement(role: "AXButton", subrole: "AXExample", label: self.label,
                                   frame: CGRect(x: 10, y: 20, width: 80, height: 30))
         })
+        session.start()
+        return session
     }
 }
 
@@ -90,7 +92,7 @@ struct DictationPreloadTests {
         }
         session.heard("click this one")
         session.heard("Click this one, please.")
-        let context = try #require(session.finish(submitted: true))
+        let context = try #require(session.finish(.submitted))
         #expect(context.phrase == "this one" && context.point == first)
         #expect(context.element.role == "AXButton" && context.element.subrole == "AXExample")
         #expect(context.element.label == "Save")
@@ -105,11 +107,11 @@ struct DictationPreloadTests {
         #expect(fixture.hits.isEmpty)
         session.heard("Click this one")
         session.heard("Click Save")
-        #expect(session.finish(submitted: true) == nil)
+        #expect(session.finish(.submitted) == nil)
         let stale = fixture.start()
         fixture.time += .seconds(1)
         stale.heard("here")
-        #expect(stale.finish(submitted: true) == nil)
+        #expect(stale.finish(.submitted) == nil)
     }
 
     @Test func onlyFreshWarmupsSurviveSubmission() async throws {
@@ -141,7 +143,7 @@ struct DictationPreloadTests {
             case "generation": f.cache.invalidate(f.pid)
             default: f.label = "Delete"
             }
-            #expect(session.finish(submitted: true) == nil)
+            #expect(session.finish(.submitted) == nil)
         }
     }
 
@@ -149,15 +151,31 @@ struct DictationPreloadTests {
         let f = PointerFixture()
         let session = f.start()
         session.heard("this one")
-        session.finish(submitted: false)
+        session.finish(.cancelled)
         let samples = f.samples, hits = f.hits
         try await Task.sleep(for: .milliseconds(125))
         session.heard("right here")
-        #expect(session.finish(submitted: true) == nil)
+        #expect(session.finish(.submitted) == nil)
         #expect(f.cache.cached(42) == nil && f.samples == samples && f.hits == hits)
         let next = f.start()
         next.heard("Open Mail")
-        #expect(next.finish(submitted: true) == nil)
+        #expect(next.finish(.submitted) == nil)
+    }
+
+    @Test func draftReleasesTheTreeAndStopsSamplingButKeepsARecheckableHit() async throws {
+        let f = PointerFixture()
+        let session = f.start()
+        _ = await f.cache.snapshot(for: f.pid)
+        #expect(f.cache.cached(f.pid) != nil)
+        session.heard("that link")
+        let pointer = try #require(session.finish(.draft))
+        let samples = f.samples
+        session.start() // A late on-device start callback cannot restart a finished session.
+        try await Task.sleep(for: .milliseconds(125))
+        #expect(f.samples == samples && f.cache.cached(f.pid) == nil)
+        #expect(pointer.isCurrent() && pointer.matches("Open that link"))
+        f.label = "Another link"
+        #expect(!pointer.isCurrent())
     }
 
     @Test func abortCancelsAnInFlightTraversalEvenIfItReturnsASnapshot() async throws {
@@ -171,9 +189,10 @@ struct DictationPreloadTests {
             return tree
         })
         let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _ in nil })
+        session.start()
         var reading = started.stream.makeAsyncIterator()
         _ = await reading.next()
-        session.finish(submitted: false)
+        session.finish(.cancelled)
         var result = completed.stream.makeAsyncIterator()
         #expect(await result.next() == true)
         #expect(cache.cached(42) == nil)
@@ -183,7 +202,7 @@ struct DictationPreloadTests {
         let f = PointerFixture()
         let session = f.start()
         session.heard("that one")
-        let pointer = try #require(session.finish(submitted: true))
+        let pointer = try #require(session.finish(.submitted))
         let queue = Corrections()
         let planner = try ChatPlanner(goal: "Read the form", settings: Settings(), apiKey: "")
         queue.add("that one", pointer: pointer)
@@ -202,7 +221,7 @@ struct DictationPreloadTests {
         f.label += " " + Fake.openAI
         let session = f.start()
         session.heard("that button")
-        let context = try #require(session.finish(submitted: true))
+        let context = try #require(session.finish(.submitted))
         #expect(!context.element.label.contains(Fake.openAI))
         #expect(PointerElement(role: "AXTextField", subrole: "AXSecureTextField", label: "private", frame: .zero) == nil)
         let planner = try ChatPlanner(goal: "that button", settings: Settings(), apiKey: "")
@@ -223,7 +242,7 @@ struct DictationPreloadTests {
         let f = PointerFixture()
         let session = f.start()
         session.heard("that link")
-        let context = try #require(session.finish(submitted: true))
+        let context = try #require(session.finish(.submitted))
         let executor = Fixture([])
         var settings = Settings()
         settings.allowedTools = ["wait"]

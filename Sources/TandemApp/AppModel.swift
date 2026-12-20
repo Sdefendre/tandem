@@ -28,7 +28,7 @@ final class AppModel {
     private(set) var settings: AgentSettings
     private(set) var hotKey: HotKeySpec
     var guideOnly = false {
-        didSet { if oldValue != guideOnly { Agent.resetLocalHistory() } }
+        didSet { if oldValue != guideOnly { draftPointer = nil; Agent.resetLocalHistory() } }
     }
     var runAfterSpeaking: Bool {
         didSet { defaults.set(runAfterSpeaking, forKey: Keys.runAfterSpeaking) }
@@ -45,7 +45,12 @@ final class AppModel {
         return profile
     }
 
-    var goal = ""
+    var goal = "" {
+        didSet {
+            // Re-typing a removed reference must not resurrect an abandoned target.
+            if draftPointer?.matches(goal) == false { draftPointer = nil }
+        }
+    }
     var notice: String?
     var hotKeyError: String?
     private(set) var trail: [TrailEntry] = []
@@ -73,6 +78,7 @@ final class AppModel {
     @ObservationIgnored private var target: NSRunningApplication?
     @ObservationIgnored private var transcriber: (any SpeechTranscriber)?
     @ObservationIgnored private var preload: DictationPreload?
+    @ObservationIgnored private var draftPointer: PointerContext?
     @ObservationIgnored private var lastEscape: TimeInterval = 0
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
@@ -210,7 +216,11 @@ final class AppModel {
         guard !text.isEmpty, !isRunning else { return }
         notice = nil
         revisionContext = nil
-        let pointer = finishListening(submitted: true)
+        var pointer = finishListening(.submitted)
+        if let draftPointer, draftPointer.matches(text), draftPointer.isCurrent() {
+            pointer = draftPointer
+        }
+        draftPointer = nil
         let settings = runSettings
         let draft = goal
         captureTarget()
@@ -248,7 +258,8 @@ final class AppModel {
     }
 
     func stop() {
-        guard isRunning, !isStopping else { return }
+        guard isRunning else { return stopListening() }
+        guard !isStopping else { return }
         Callout.shared.hide()
         isStopping = true
         discardCorrections()
@@ -276,8 +287,8 @@ final class AppModel {
     func submitDictation() {
         guard isListening else { return }
         if isCorrecting {
-            guard let text = Self.dictatedWords(correctionDraft) else { return stopListening() }
-            let pointer = finishListening(submitted: isRunning)
+            let text = correctionDraft
+            let pointer = finishListening(isRunning ? .submitted : .cancelled)
             return acceptCorrection(text, pointer: pointer)
         }
         submit()
@@ -301,7 +312,7 @@ final class AppModel {
     private func runEnded(succeeded: Bool) {
         resolveApproval(false)
         // An unfinished correction can become a follow-up draft, never a pointer to this run.
-        if isCorrecting { preload?.finish(submitted: false) }
+        if isCorrecting { preload?.finish(.cancelled) }
         // Failures and declined reviews can end a run without going through stop().
         // Release the mic and keep only the words already heard, in spoken order.
         if !succeeded && isCorrecting {
@@ -504,7 +515,7 @@ final class AppModel {
 
     func escapePressed(at time: TimeInterval) {
         // A spoken correction is cancelled by the first press, which still counts toward stopping the run.
-        if isListening { stopListening() }
+        if isListening || draftPointer != nil { stopListening() }
         guard isRunning else { return }
         if time - lastEscape <= 1 {
             lastEscape = 0
@@ -528,9 +539,10 @@ final class AppModel {
         beginListening(with: makeTranscriber())
     }
 
-    /// No audio leaves the Mac during speculative local reads.
+    /// A correction always ends on a pause and stays on this Mac. The run is already
+    /// authorized, and its approvals still apply.
     func makeTranscriber() -> AppleSpeechTranscriber {
-        AppleSpeechTranscriber(endOnSilence: runAfterSpeaking || isRunning, requiresOnDevice: true)
+        AppleSpeechTranscriber(endOnSilence: runAfterSpeaking || isRunning, requiresOnDevice: isRunning)
     }
 
     private static func dictatedWords(_ transcript: String) -> String? {
@@ -540,7 +552,7 @@ final class AppModel {
         return ["cancel", "stop", "never mind", "nevermind"].contains(command) ? nil : words
     }
 
-    func beginListening(with source: any SpeechTranscriber) {
+    func beginListening(with source: any SpeechTranscriber, session: DictationPreload = DictationPreload()) {
         guard !isListening, !isStopping else { return }
         let correcting = isRunning
         // Keep the editable draft verbatim so a cancelled or empty final result
@@ -548,8 +560,13 @@ final class AppModel {
         let originalDraft = goal
         let prefix = correcting ? "" : goal.trimmingCharacters(in: .whitespacesAndNewlines)
         let automatic = runAfterSpeaking
-        let session = DictationPreload()
+        draftPointer = nil
         preload = session
+        if let apple = source as? AppleSpeechTranscriber {
+            apple.onDeviceStart = { [weak session] in session?.start() }
+        } else {
+            session.start()
+        }
         transcriber = source
         isListening = true
         isCorrecting = correcting
@@ -567,7 +584,8 @@ final class AppModel {
                 return self.submitDictation()
             }
             self.goal = prefix.isEmpty ? spoken : prefix + " " + spoken
-            if automatic { self.submit() } else { self.stopListening() }
+            if automatic { self.submit() }
+            else { self.draftPointer = self.finishListening(.draft) }
         }
         Task { [weak self, weak source] in
             guard let self, let source, self.transcriber === source, self.preload === session else { return }
@@ -599,13 +617,14 @@ final class AppModel {
     }
 
     func stopListening() {
-        _ = finishListening(submitted: false)
+        draftPointer = nil
+        _ = finishListening(.cancelled)
     }
 
-    private func finishListening(submitted: Bool) -> PointerContext? {
+    private func finishListening(_ outcome: DictationPreload.Outcome) -> PointerContext? {
         let source = transcriber
         transcriber = nil
-        let pointer = preload?.finish(submitted: submitted)
+        let pointer = preload?.finish(outcome)
         preload = nil
         isListening = false
         isCorrecting = false
@@ -618,7 +637,7 @@ final class AppModel {
     // MARK: Settings
 
     func updateSettings(_ new: AgentSettings) {
-        if settings != new { Agent.resetLocalHistory() }
+        if settings != new { draftPointer = nil; Agent.resetLocalHistory() }
         settings = new
         if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }
     }

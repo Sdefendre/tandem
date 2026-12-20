@@ -20,7 +20,7 @@ public enum SpeechError: LocalizedError, Sendable, Equatable {
         case .audioInputUnavailable:
             "No usable microphone audio input is available."
         case .onDeviceUnavailable:
-            "Dictation needs on-device speech recognition, which isn't available. Nothing was recorded."
+            "Spoken corrections need on-device speech recognition, which isn't available. Nothing was recorded."
         }
     }
 }
@@ -38,6 +38,8 @@ public protocol SpeechTranscriber: AnyObject {
 @MainActor
 public final class AppleSpeechTranscriber: SpeechTranscriber {
     public var onFinish: (@MainActor (String) -> Void)?
+    /// Screen preloading is only eligible for a request actually configured for local speech.
+    package var onDeviceStart: (@MainActor () -> Void)?
     private let endOnSilence: Bool
     /// Never fall back to Apple's speech servers. Corrections during a run require this.
     public let requiresOnDevice: Bool
@@ -142,6 +144,7 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
         }
 
         session.store(engine: engine, bridge: bridge, recognizer: recognizer, task: task)
+        if onDevice { onDeviceStart?() }
     }
 
     public func stop() {
