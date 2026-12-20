@@ -40,6 +40,9 @@ private final class FormDesktop: Desktop {
     var unreadable = Set<Int>()
     var reads = [Read]()
     var dispatched = [Action]()
+    var now = ContinuousClock.now
+    var sleeps = [Duration]()
+    var onWake: (@MainActor (FormDesktop) -> Void)?
     /// Runs inside the n-th read (1-based), while the executor is suspended on it.
     var duringRead = [Int: @MainActor (FormDesktop) -> Void]()
     /// Replaces the default reaction to a dispatched action.
@@ -63,7 +66,14 @@ private final class FormDesktop: Desktop {
     }
 
     func forget() {}
-    func settle() async throws {}
+    var scrollFrame: CGRect? = CGRect(x: 0, y: 0, width: 100, height: 20)
+
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        try Task.checkCancellation()
+        sleeps.append(deadline - now)
+        now = deadline
+        onWake?(self)
+    }
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
@@ -340,6 +350,82 @@ struct ChangeCheckTests {
         #expect(tabbed.change?.counts == "2 changes (1 value, 1 focus)")
         #expect(desktop.dispatched == [.typeText("hello"), .keyCombo("tab")])
         #expect(desktop.reads == Array(repeating: FormDesktop.Read(window: 1, pid: 42), count: 4))
+        #expect(desktop.sleeps.isEmpty)
+    }
+
+    @Test func settlingStopsOnFirstChangedRead() async throws {
+        let desktop = FormDesktop()
+        let start = desktop.now
+        desktop.onWake = { if $0.sleeps.count == 2 { $0.windows[1]?[0].value = "ready" } }
+        let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("left"))
+        #expect(desktop.now - start == .milliseconds(50))
+        #expect(desktop.sleeps == [.milliseconds(25), .milliseconds(25)])
+        #expect(desktop.reads.count == 4) // before, immediate, 25 ms, 50 ms
+        #expect(result.change?.counts == "1 change (1 value)")
+    }
+
+    @Test func settlingIncludesReadTimeAndClipsLastSleep() async throws {
+        let desktop = FormDesktop()
+        let start = desktop.now
+        desktop.duringRead[2] = { $0.now += .milliseconds(12) }
+        let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("left"))
+        #expect(desktop.now - start == .milliseconds(180))
+        #expect(desktop.sleeps.last == .milliseconds(18))
+        #expect(result.change?.summary == UIDiff.unchanged)
+    }
+
+    @Test func noNewTraversalStartsWhenTheBudgetIsSpent() async throws {
+        let desktop = FormDesktop()
+        let start = desktop.now
+        desktop.duringRead[2] = { $0.now += .milliseconds(160) }
+        desktop.duringRead[3] = { $0.now += .milliseconds(160) }
+        let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("left"))
+        #expect(desktop.now - start == .milliseconds(180))
+        #expect(desktop.reads.count == 2)
+        #expect(result.change?.summary == UIDiff.unchanged)
+    }
+
+    @Test func focusChangeDuringPollStopsBeforeSleepingAgain() async throws {
+        let desktop = FormDesktop()
+        desktop.duringRead[2] = { $0.frontPID = 99 }
+        let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("left"))
+        #expect(desktop.sleeps.isEmpty)
+        #expect(result.text == "Frontmost app changed; windows not compared.")
+    }
+
+    @Test func settlingStopsWithoutReadingTheNewTarget() async throws {
+        for switchesApps in [true, false] {
+            let desktop = FormDesktop()
+            desktop.onWake = {
+                if switchesApps { $0.frontPID = 99 } else { $0.frontWindow = 2 }
+            }
+            let result = try await MacExecutor(desktop: desktop).execute(.keyCombo("left"))
+            #expect(desktop.sleeps == [.milliseconds(25)])
+            #expect(desktop.reads == Array(repeating: FormDesktop.Read(window: 1, pid: 42), count: 2))
+            #expect(result.text == (switchesApps ? "Frontmost app changed; windows not compared."
+                                                 : "Front window changed; not compared."))
+        }
+    }
+
+    @Test func scrollSettlesWithoutAChangeReport() async throws {
+        let desktop = FormDesktop()
+        desktop.onWake = { $0.scrollFrame?.origin.y -= 20 }
+        let result = try await MacExecutor(desktop: desktop).execute(.scroll(direction: .down, amount: 5))
+        #expect(desktop.sleeps == [.milliseconds(25)])
+        #expect(result.text == "Scroll dispatched.")
+        #expect(result.change == nil)
+    }
+
+    @Test func cancellationWhileSettlingStopsPolling() async {
+        let desktop = FormDesktop()
+        desktop.onWake = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        let run = Task { try await MacExecutor(desktop: desktop).execute(.keyCombo("left")) }
+        switch await run.result {
+        case .success: Issue.record("Settling ignored cancellation")
+        case .failure(let error): #expect(error is CancellationError)
+        }
+        #expect(desktop.sleeps.count == 1)
+        #expect(desktop.reads.count == 2)
     }
 
     /// Another window of the same app comes forward while the before snapshot is read.
@@ -420,6 +506,102 @@ struct ChangeCheckTests {
         #expect(result.change?.counts.contains("partial") == true)
     }
 
+    // MARK: Repeated actions
+
+    @Test func repeatedActionIsReviewedButNotDispatchedAgain() async {
+        let action = Action.typeText("hello")
+        let loop = Loop([action, action, action])
+        loop.desktop.react = { _, _ in }
+        _ = await loop.run()
+        #expect(loop.reasons.count == 3)
+        #expect(loop.disclosures == Array(repeating: Policy.changeNotice, count: 3))
+        #expect(loop.desktop.dispatched == [action, action])
+        #expect(loop.observed == [UIDiff.unchanged, UIDiff.unchanged,
+                                  "This action left the screen unchanged twice in a row. Try a different approach."])
+    }
+
+    @Test func mcpReviewsEveryAttemptAndRefusesFurtherRepeats() async throws {
+        let desktop = FormDesktop()
+        var reviews = [Action]()
+        let host = ToolHost(settings: Settings(), executor: MacExecutor(desktop: desktop)) { action, _, _ in
+            reviews.append(action)
+            return true
+        }
+        for index in 1...4 {
+            let result = try await host.call("key_combo", arguments: #"{"keys":"left"}"#)
+            #expect(result.failed == (index > 2))
+        }
+        #expect(reviews == Array(repeating: .keyCombo("left"), count: 4))
+        #expect(desktop.dispatched == Array(repeating: .keyCombo("left"), count: 2))
+    }
+
+    @Test func changedResultBreaksTheStreak() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let action = Action.keyCombo("left")
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        desktop.react = { _, nodes in nodes[0].value = "changed" }
+        #expect(try await executor.execute(action).change?.counts == "1 change (1 value)")
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        #expect(try await executor.execute(action).failed)
+        #expect(desktop.dispatched.count == 4)
+    }
+
+    @Test func differentArgumentsOrInspectionBreakTheStreak() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let left = Action.keyCombo("left")
+        for action in [left, left, .keyCombo("right"), left, left, .getUITree, left, left] {
+            #expect(try await !executor.execute(action).failed)
+        }
+        #expect(try await executor.execute(left).failed)
+        #expect(desktop.dispatched.count == 7)
+    }
+
+    @Test func partialComparisonsDoNotCountAsUnchanged() async throws {
+        let desktop = FormDesktop()
+        desktop.countLimit = 2
+        let executor = MacExecutor(desktop: desktop)
+        for _ in 1...3 {
+            #expect(try await executor.execute(.keyCombo("left")).text == UIDiff.partialUnchanged)
+        }
+        #expect(desktop.dispatched.count == 3)
+    }
+
+    @Test func externalChangeAllowsTheSameActionAgain() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let action = Action.keyCombo("left")
+        for _ in 1...2 { _ = try await executor.execute(action) }
+        desktop.windows[1]?[0].value = "updated"
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        #expect(desktop.dispatched.count == 3)
+    }
+
+    @Test func interruptedDispatchBreaksTheStreak() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let action = Action.keyCombo("left")
+        _ = try await executor.execute(action)
+        desktop.onWake = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        let run = Task { try await executor.execute(action) }
+        await #expect(throws: CancellationError.self) { try await run.value }
+        desktop.onWake = nil
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        #expect(desktop.dispatched.count == 4)
+    }
+
+    @Test func newRunStartsWithNoRepeats() async {
+        let action = Action.keyCombo("left")
+        let loop = Loop([action, action])
+        _ = await loop.run()
+        loop.script = [action, .done("ok")]
+        _ = await loop.run()
+        #expect(loop.desktop.dispatched == [action, action, action])
+    }
+
     // MARK: Approval, through AgentLoop and MacExecutor
 
     @Test func unreviewedStepSendsOnlyCounts() async {
@@ -492,6 +674,7 @@ private final class Loop: Planner {
     var script: [Action]
     var settings = Settings()
     let desktop = FormDesktop()
+    lazy var executor = MacExecutor(desktop: desktop)
     var observed = [String]()
     var reasons = [String]()
     var disclosures = [String?]()
@@ -505,7 +688,7 @@ private final class Loop: Planner {
     func observe(_ result: ActionResult) { observed.append(result.text) }
 
     func run() async -> Bool {
-        await AgentLoop.run(planner: self, executor: MacExecutor(desktop: desktop), settings: settings, onEvent: { event in
+        await AgentLoop.run(planner: self, executor: executor, settings: settings, onEvent: { event in
             if case .result(_, _, let change?) = event { self.trail.append(change.summary) }
             if case .stopped(let message) = event { self.stopped = message }
         }, confirm: { _, reason, disclosure in

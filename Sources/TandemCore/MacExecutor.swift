@@ -29,8 +29,34 @@ struct WindowSnapshot {
     /// Sends the action to `pid`. Returns a failure message, or nil once the action is dispatched.
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
-    /// Gives the app time to react before the second read.
-    func settle() async throws
+    /// Position of the element verified under the pointer for the last scroll.
+    var scrollFrame: CGRect? { get }
+    var now: ContinuousClock.Instant { get }
+    func sleep(until deadline: ContinuousClock.Instant) async throws
+}
+
+/// Keep only a fingerprint of the window contents between calls. The tree can contain unmasked values.
+private struct ActionLoopGuard {
+    private struct Attempt: Equatable {
+        let action: Action
+        let pid: pid_t
+        let window: WindowID
+        let nodes: Int
+    }
+
+    private let attempt: Attempt
+    private let priorUnchanged: Int
+    var refuses: Bool { priorUnchanged >= 2 }
+
+    init?(_ action: Action, before: WindowState?, previous: Self?) {
+        guard let before, !before.incomplete else { return nil }
+        attempt = Attempt(action: action, pid: before.app, window: before.window, nodes: before.nodes.hashValue)
+        if let previous, previous.attempt == attempt {
+            priorUnchanged = previous.priorUnchanged + 1
+        } else {
+            priorUnchanged = 0
+        }
+    }
 }
 
 @MainActor
@@ -64,6 +90,7 @@ final class MacExecutor: Executor {
     private let workspace = NSWorkspace.shared
     private let desktop: Desktop
     private let ownPID: pid_t
+    private var loopGuard: ActionLoopGuard?
     private var descriptions: [String: UIAttributes]?
     private var window: WindowID?
     private var owner: pid_t?
@@ -79,6 +106,8 @@ final class MacExecutor: Executor {
     }
 
     private func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
+
+    func resetLoopGuard() { loopGuard = nil }
 
     private func forget() {
         descriptions = nil
@@ -113,6 +142,9 @@ final class MacExecutor: Executor {
 
     func execute(_ action: Action) async throws -> ActionResult {
         try Task.checkCancellation()
+        // A different action, failure or interruption breaks the streak by default.
+        let previous = loopGuard
+        loopGuard = nil
         let mutates = switch action {
         case .getUITree, .listApps, .wait, .screenshot, .done: false
         default: true
@@ -220,7 +252,8 @@ final class MacExecutor: Executor {
                                                          inspected: nil, highlight: highlight) {
                 return failure(problem)
             }
-            try await desktop.settle()
+            let frame = desktop.scrollFrame
+            try await settle(pid: pid, window: approved) { desktop.scrollFrame != frame }
             return ActionResult("Scroll dispatched.")
         }
         guard action.checksChanges else { throw AgentError.invalidCall }
@@ -234,24 +267,32 @@ final class MacExecutor: Executor {
         var before: WindowState?
         if let approved { before = await desktop.snapshot(approved, of: pid, keep: false)?.state }
         try Task.checkCancellation()
+        let attempt = ActionLoopGuard(action, before: before, previous: previous)
         // The read above suspends, so focus may have moved meanwhile, even to another window of the same
         // app. Check both again right before input is sent.
         guard desktop.front?.pid == pid else { return failure("Focus changed.") }
         guard desktop.window(of: pid) == approved else { return failure("Front window changed. Inspect the UI again.") }
+        // AgentLoop and ToolHost have already reviewed the action and bound its target.
+        if attempt?.refuses == true {
+            loopGuard = previous
+            return failure("This action left the screen unchanged twice in a row. Try a different approach.")
+        }
         if let problem = try await desktop.dispatch(action, pid: pid, window: approved, inspected: descriptions,
                                                     highlight: highlight) {
             return failure(problem)
         }
-        try await desktop.settle()
-        try Task.checkCancellation()
+        // Reuse the first changed read or the last read within budget for the report.
+        var after: WindowState?
+        try await settle(pid: pid, window: approved) {
+            guard let before else { return false }
+            after = await desktop.snapshot(before.window, of: pid, keep: false)?.state
+            return after != before
+        }
         let report: ChangeReport
         let now = desktop.window(of: pid)
         if desktop.front?.pid != pid {
             report = UIDiff.plain("Frontmost app changed; windows not compared.")
         } else if let before, let now, now == before.window {
-            let after = await desktop.snapshot(now, of: pid, keep: false)?.state
-            // A cancelled read is cut short. Comparing it would report elements that are still there as removed.
-            try Task.checkCancellation()
             report = UIDiff.report(before, after)
         } else if before == nil, approved != nil {
             report = UIDiff.plain("Front window unreadable before the action; not compared.")
@@ -259,7 +300,24 @@ final class MacExecutor: Executor {
             // Another window, or none, is in front now. Report that without reading it.
             report = UIDiff.report(before, now.map { WindowState(app: pid, window: $0, nodes: []) })
         }
+        if report.summary == UIDiff.unchanged { loopGuard = attempt }
         return ActionResult(report.summary, change: report)
+    }
+
+    private func settle(pid: pid_t, window: WindowID?, changed: () async -> Bool) async throws {
+        let deadline = desktop.now + .milliseconds(180)
+        func stillFront() -> Bool { desktop.front?.pid == pid && desktop.window(of: pid) == window }
+        try Task.checkCancellation()
+        while desktop.now < deadline, stillFront() {
+            let detected = await changed()
+            // A cancelled traversal is truncated and must never reach UIDiff.
+            try Task.checkCancellation()
+            guard !detected, stillFront() else { return }
+            let now = desktop.now
+            if now >= deadline { return }
+            try await desktop.sleep(until: min(deadline, now + .milliseconds(25)))
+            try Task.checkCancellation()
+        }
     }
 
     // Wheel events follow the pointer. Recheck after moving and after the AX hit test.
@@ -314,6 +372,7 @@ final class MacExecutor: Executor {
 @MainActor
 private final class LiveDesktop: Desktop {
     private var elements = [String: AXUIElement]()
+    private var scrollTarget: AXUIElement?
 
     var trusted: Bool { AXIsProcessTrusted() }
 
@@ -332,9 +391,16 @@ private final class LiveDesktop: Desktop {
     }
 
     func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
-    func forget() { elements.removeAll() }
+    func forget() {
+        elements.removeAll()
+        scrollTarget = nil
+    }
 
-    func settle() async throws { try await Task.sleep(for: .milliseconds(180)) }
+    var scrollFrame: CGRect? { scrollTarget.flatMap(AXReader.frame) }
+    var now: ContinuousClock.Instant { .now }
+    func sleep(until deadline: ContinuousClock.Instant) async throws {
+        try await Task.sleep(until: deadline, clock: .continuous)
+    }
 
     /// Still frontmost, with the window the step was approved for.
     private func unchanged(_ pid: pid_t, _ window: WindowID?) -> Bool {
@@ -399,7 +465,9 @@ private final class LiveDesktop: Desktop {
                           let focused = AXReader.element(app, kAXFocusedWindowAttribute)
                               ?? AXReader.element(app, kAXMainWindowAttribute)
                     else { return false }
-                    return CFEqual(focused, current) && self.front?.pid == pid
+                    guard CFEqual(focused, current), self.front?.pid == pid else { return false }
+                    self.scrollTarget = hit
+                    return true
                 },
                 post: { Input.scroll(direction: direction, amount: amount) })
             return sent ? nil : "Scroll failed or target could not be verified."

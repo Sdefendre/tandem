@@ -1,7 +1,7 @@
 import ApplicationServices
 import Foundation
 
-struct UIAttributes: Equatable {
+struct UIAttributes: Hashable {
     var role: String
     var title = ""
     var value = ""

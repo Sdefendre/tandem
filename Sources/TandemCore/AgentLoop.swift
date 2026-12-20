@@ -23,6 +23,7 @@ enum AgentLoop {
             do {
                 try check()
                 let (planner, executor) = try await prepare()
+                (executor as? MacExecutor)?.resetLoopGuard()
                 if settings.liveVision {
                     _ = try settings.provider()
                     guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
