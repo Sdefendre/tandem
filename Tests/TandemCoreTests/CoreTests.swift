@@ -12,6 +12,7 @@ struct CoreTests {
             #expect(LocalLaunchRouter.action(for: request) == .openApp("Calendar"))
         }
         #expect(LocalLaunchRouter.action(for: "open up Calendar") == .openApp("Calendar"))
+        #expect(LocalLaunchRouter.action(for: "open Voice Memos") == .openApp("Voice Memos"))
         #expect(Agent.handlesLocally("Open Calendar", settings: Settings()))
         var restricted = Settings()
         restricted.allowedTools = ["get_ui_tree"]
@@ -21,6 +22,12 @@ struct CoreTests {
             #expect(LocalLaunchRouter.action(for: request) == nil)
         }
     }
+
+    @Test @MainActor func voiceMemosResolvesItsInstalledBundleWithoutLaunching() throws {
+        let url = try #require(MacExecutor.applicationURL(named: "Voice Memos"))
+        #expect(Bundle(url: url)?.bundleIdentifier == "com.apple.VoiceMemos")
+    }
+
     @Test func conversationContextIsBoundedAndProviderScoped() throws {
         let settings = Settings()
         let scope = try #require(ConversationScope(settings: settings))
