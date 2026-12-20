@@ -51,10 +51,23 @@ struct PointerElement: Equatable {
         self.identity = identity
     }
 
-    static func hit(at point: CGPoint, in window: WindowID) -> PointerElement? {
+    enum Scope {
+        case systemWide
+        case application(pid_t)
+    }
+
+    typealias HitTest = (CGPoint, WindowID, Scope) -> PointerElement?
+
+    static func hit(at point: CGPoint, in window: WindowID, scope: Scope) -> PointerElement? {
         var result: AXUIElement?
-        let system = AXUIElementCreateSystemWide()
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &result) == .success,
+        let root: AXUIElement
+        switch scope {
+        case .systemWide: root = AXUIElementCreateSystemWide()
+        case .application(let pid):
+            root = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(root, 0.1)
+        }
+        guard AXUIElementCopyElementAtPosition(root, Float(point.x), Float(point.y), &result) == .success,
               let hit = result else { return nil }
         AXUIElementSetMessagingTimeout(hit, 0.1)
         guard WindowID(AXReader.element(hit, kAXWindowAttribute) ?? hit) == window,
@@ -130,7 +143,7 @@ package final class DictationPreload {
     private var warmup: AXLiveCache.Warmup?
     private let now: () -> ContinuousClock.Instant
     private let pointer: () -> CGPoint?
-    private let hitTest: (CGPoint, WindowID) -> PointerElement?
+    private let hitTest: PointerElement.HitTest
     private var sampling: Task<Void, Never>?
     private var finished = false
     private var trail = CursorTrajectoryLog()
@@ -144,7 +157,7 @@ package final class DictationPreload {
     }
 
     init(cache: AXLiveCache, now: @escaping () -> ContinuousClock.Instant, pointer: @escaping () -> CGPoint?,
-         hitTest: @escaping (CGPoint, WindowID) -> PointerElement?) {
+         hitTest: @escaping PointerElement.HitTest) {
         self.cache = cache
         self.now = now
         self.pointer = pointer
@@ -181,9 +194,11 @@ package final class DictationPreload {
         }
         context = nil
         guard let match, let point = trail.position(at: time), cache.current(warmup),
-              let hit = hitTest(point, warmup.window) else { return }
+              let hit = hitTest(point, warmup.window, .systemWide) else { return }
         context = PointerContext(phrase: match, point: point, element: hit) { [cache, hitTest] in
-            cache.current(warmup) && hitTest(point, warmup.window) == hit
+            // Tandem's panel can grow over the point after capture. Ask the original
+            // app which control is there, still requiring the same window and element.
+            cache.current(warmup) && hitTest(point, warmup.window, .application(warmup.pid)) == hit
         }
     }
 

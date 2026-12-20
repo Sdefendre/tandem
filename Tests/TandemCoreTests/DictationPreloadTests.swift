@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import Testing
 @testable import TandemCore
@@ -57,7 +58,12 @@ private final class PointerFixture {
     var cursor = CGPoint(x: 12, y: 28)
     var samples = 0
     var hits = [CGPoint]()
+    var overlay: WindowID?
     var label = "Save"
+    var role = "AXButton"
+    var subrole = "AXExample"
+    var frame = CGRect(x: 10, y: 20, width: 80, height: 30)
+    var control: AXUIElement? = AXUIElementCreateApplication(60_001)
     lazy var cache = AXLiveCache(cachesUnobserved: true, now: { [unowned self] in time },
                                 focused: { [unowned self] in (pid, window) }, read: { [unowned self] _ in tree })
 
@@ -65,10 +71,18 @@ private final class PointerFixture {
         let session = DictationPreload(cache: cache, now: { self.time }, pointer: {
             self.samples += 1
             return self.cursor
-        }, hitTest: { point, _ in
+        }, hitTest: { point, expectedWindow, scope in
             self.hits.append(point)
-            return PointerElement(role: "AXButton", subrole: "AXExample", label: self.label,
-                                  frame: CGRect(x: 10, y: 20, width: 80, height: 30))
+            let topWindow: WindowID
+            switch scope {
+            case .systemWide: topWindow = self.overlay ?? self.window
+            case .application(let pid):
+                guard pid == self.pid else { return nil }
+                topWindow = self.window
+            }
+            guard topWindow == expectedWindow, let control = self.control else { return nil }
+            return PointerElement(role: self.role, subrole: self.subrole, label: self.label,
+                                  frame: self.frame, identity: control)
         })
         session.start()
         return session
@@ -132,6 +146,53 @@ struct DictationPreloadTests {
         }
     }
 
+    @Test func initialCaptureDoesNotReachThroughAnOverlay() {
+        let f = PointerFixture()
+        f.overlay = WindowID(tag: 2)
+        let session = f.start()
+        session.heard("this one")
+        f.overlay = nil
+        #expect(session.finish(.submitted) == nil)
+    }
+
+    @Test func expandedPanelDoesNotObscureTheCapturedControlDuringReview() async throws {
+        let f = PointerFixture()
+        let session = f.start()
+        session.heard("Explain this one")
+        let pointer = try #require(session.finish(.submitted))
+        f.overlay = WindowID(tag: 2) // Tandem now covers the point without taking focus.
+        let planner = try ChatPlanner(goal: "Explain this one", settings: Settings(), apiKey: "")
+        try await planner.include(pointer, executor: Fixture([])) { _, _, _ in true }
+        let body = String(decoding: try planner.body(), as: UTF8.self)
+        #expect(body.contains("Pointer context") && body.contains("Save"))
+    }
+
+    @Test func overlayCannotHideChangesToTheOriginalControl() throws {
+        let f = PointerFixture()
+        let session = f.start()
+        session.heard("that button")
+        let pointer = try #require(session.finish(.submitted))
+        f.overlay = WindowID(tag: 2)
+        #expect(pointer.isCurrent())
+        f.label = "Delete"
+        #expect(!pointer.isCurrent())
+        f.label = "Save"
+        f.frame.origin.x += 1 // Even a move that still contains the point invalidates it.
+        #expect(!pointer.isCurrent())
+        f.frame.origin.x -= 1
+        f.role = "AXLink"
+        #expect(!pointer.isCurrent())
+        f.role = "AXButton"
+        f.subrole = "AXSecureTextField"
+        #expect(!pointer.isCurrent())
+        f.subrole = "AXExample"
+        #expect(pointer.isCurrent())
+        f.control = AXUIElementCreateApplication(60_002)
+        #expect(!pointer.isCurrent())
+        f.control = nil
+        #expect(!pointer.isCurrent())
+    }
+
     @Test func targetChangesDropTheHitBeforeSubmit() {
         for change in ["app", "window", "generation", "label"] {
             let f = PointerFixture()
@@ -188,7 +249,7 @@ struct DictationPreloadTests {
             completed.continuation.yield(Task.isCancelled)
             return tree
         })
-        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _ in nil })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
         session.start()
         var reading = started.stream.makeAsyncIterator()
         _ = await reading.next()

@@ -48,7 +48,7 @@ struct VoiceTests {
         let app = try await reviewModel(provider)
         defer { app.stop(); app.hidePanel(); provider.stop() }
         let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(tag: 1)) }, read: { _ in nil })
-        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _ in
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in
             PointerElement(role: "AXButton", subrole: nil, label: "Save", frame: CGRect(x: 0, y: 0, width: 20, height: 20))
         })
         let source = TestSpeech()
