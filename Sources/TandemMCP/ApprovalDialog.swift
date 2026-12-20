@@ -70,9 +70,15 @@ enum ApprovalDialog {
 
 /// The menu-bar app supplies its own callout. The CLI needs a non-activating marker for highlight.
 @MainActor
-enum DesktopFeedback {
+package enum DesktopFeedback {
     static func highlight(_ point: CGPoint, _: String) {
-        guard let screen = NSScreen.screens.first else { return }
+        _ = showMarker(at: point)
+    }
+
+    /// A short-lived CLI process must keep the marker visible even when the model finishes immediately.
+    package static func showMarker(at point: CGPoint) -> Task<Void, Never>? {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.screens.first else { return nil }
         let rect = NSRect(x: point.x - 16, y: screen.frame.maxY - point.y - 16, width: 32, height: 32)
         let panel = NSPanel(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
@@ -87,7 +93,7 @@ enum DesktopFeedback {
         panel.contentView?.layer?.borderWidth = 4
         panel.contentView?.layer?.borderColor = NSColor.systemOrange.cgColor
         panel.orderFrontRegardless()
-        Task {
+        return Task {
             try? await Task.sleep(for: .seconds(1))
             panel.orderOut(nil)
         }

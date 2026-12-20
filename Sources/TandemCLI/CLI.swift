@@ -214,6 +214,8 @@ struct CLI {
         else { say(usage); exit(2) }
         let start = ContinuousClock.now
         let dispatch = DispatchTiming()
+        var marker: Task<Void, Never>?
+        var highlighting = false
         // The CLI needs a WindowServer connection before ScreenCaptureKit constructs a window filter.
         if config.liveVision { _ = NSApplication.shared }
         let work = Task {
@@ -225,7 +227,10 @@ struct CLI {
                 return await VisionBenchmark.run(settings: config, apiKey: key, maxEdges: maxEdges, frames: frames,
                                                   confirm: approve, report: log)
             }
-            return await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: { event in
+            return await Agent.run(goal: goal, settings: config, apiKey: key, highlight: { point, _ in
+                if highlighting { marker = DesktopFeedback.showMarker(at: point) }
+            }, onEvent: { event in
+                if case .call(let action) = event { highlighting = action.name == "highlight" }
                 if case .firstToolDispatch(let elapsed, let streaming) = event {
                     dispatch.milliseconds = milliseconds(elapsed)
                     dispatch.streamed = streaming
@@ -243,6 +248,8 @@ struct CLI {
             log(["event": "timings", "first_tool_dispatch_ms": dispatch.milliseconds as Any,
                  "streamed": dispatch.streamed as Any, "total_wall_ms": milliseconds(start.duration(to: .now))])
         }
+        // Let a final highlight finish displaying without including it in agent timings.
+        if success { await marker?.value }
         exit(success ? 0 : 1)
     }
 }
