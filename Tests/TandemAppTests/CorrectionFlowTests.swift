@@ -20,7 +20,7 @@ private final class SpokenCorrection: SpeechTranscriber {
 }
 
 /// Drives the real panel model, run loop and chat planner against a loopback provider.
-/// The provider is offered only `wait`. The opt-in local shortcut test declines its review.
+/// Defaults to offering only `wait`. The opt-in local shortcut test declines its review.
 @MainActor @Suite(.serialized)
 struct CorrectionFlowTests {
     private let provider: LoopbackProvider
@@ -66,6 +66,51 @@ struct CorrectionFlowTests {
         try await until { !app.isRunning }
         provider.stop()
         #expect(app.trail.last?.kind == .stopped)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_HIGHLIGHT_E2E"] == "1"),
+          arguments: [false, true])
+    func teachingPanelsPersistUntilClearOrRunEnd(stop: Bool) async throws {
+        defer { app.stop(); app.hidePanel(); provider.stop() }
+        var settings = app.settings
+        settings.allowedTools = ["annotate", "clear_annotations"]
+        app.updateSettings(settings)
+        app.guideOnly = true
+        try await startRun("Show me the control.")
+        app.showPanel()
+        let key = NSApp.keyWindow
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let batch = #"{"marks":[{"kind":"circle","x":100,"y":200,"width":80,"height":30}]}"#
+        provider.reply(LoopbackProvider.call("annotate", batch, id: "a1"))
+        try await until { provider.requests.count == 2 }
+        let panels = app.annotations.panels
+        try #require(!panels.isEmpty && panels.count == NSScreen.screens.count)
+        try await Task.sleep(for: .milliseconds(1800)) // beyond the original callout's fade
+        for (panel, screen) in zip(panels, NSScreen.screens) {
+            #expect(panel.isVisible && panel.frame == screen.frame && panel.alphaValue == 1)
+            #expect(panel.ignoresMouseEvents && !panel.isOpaque && panel.backgroundColor == .clear)
+            #expect(panel.styleMask.contains(.nonactivatingPanel) && !panel.styleMask.contains(.titled))
+            #expect(panel.level == .floating && !panel.isKeyWindow && !panel.isMainWindow)
+            #expect(panel.collectionBehavior.isSuperset(of: [.canJoinAllSpaces, .fullScreenAuxiliary]))
+        }
+        #expect(NSApp.keyWindow === key)
+        #expect(NSWorkspace.shared.frontmostApplication?.processIdentifier == front)
+        provider.reply(LoopbackProvider.call("clear_annotations", "{}", id: "a2"))
+        try await until { provider.requests.count == 3 }
+        #expect(app.annotations.panels.isEmpty && panels.allSatisfy { !$0.isVisible })
+        provider.reply(LoopbackProvider.call("annotate", batch, id: "a3"))
+        try await until { provider.requests.count == 4 }
+        let final = try #require(app.annotations.panels.first)
+        #expect(final.isVisible && app.pending == nil)
+        if stop {
+            app.stop()
+            #expect(!final.isVisible)
+        } else {
+            provider.reply(LoopbackProvider.call("done", #"{"message":"Shown."}"#, id: "a4"))
+        }
+        try await until { !app.isRunning }
+        #expect(!final.isVisible && app.annotations.panels.isEmpty)
+        #expect(app.trail.last?.kind == (stop ? .stopped : .finished))
     }
 
     @Test func correctionJoinsTheRunningTaskWithoutCancellingIt() async throws {

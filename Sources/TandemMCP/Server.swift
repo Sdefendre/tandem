@@ -98,11 +98,14 @@ package struct TandemMCPServer: Sendable {
     }
 
     /// Standard input belongs exclusively to the SDK. Only the native dialog can approve actions.
-    package static func run(settings: Settings, fallback: ShutdownFallback) async throws {
+    @MainActor package static func run(settings: Settings, fallback: ShutdownFallback) async throws {
         let frames = try claimStandardOutput()
         defer { try? frames.close() }
         LoggingSystem.bootstrap { _ in StderrLog() }
-        let host = await ToolHost(settings: settings, highlight: DesktopFeedback.highlight, approve: ApprovalDialog.approve)
+        let overlay = AnnotationOverlay()
+        defer { overlay.clear() }
+        let host = ToolHost(settings: settings, highlight: DesktopFeedback.highlight, overlay: overlay,
+                            approve: ApprovalDialog.approve)
         let transport = StdioTransport(output: frames, logger: Logger(label: "tandem.mcp"))
         try Task.checkCancellation()
         let session = try await start(host: host, transport: transport)

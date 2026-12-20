@@ -5,7 +5,7 @@ public extension Action {
     /// the agent loop permits, and for sharing accessible text or pixels.
     var requiresApproval: Bool {
         switch self {
-        case .listApps, .wait, .highlight, .done: false
+        case .listApps, .wait, .highlight, .annotate, .clearAnnotations, .done: false
         case .openFolder, .createNote, .openURL, .openApp, .getUITree, .press, .setValue,
              .typeText, .keyCombo, .clickAt, .scroll, .screenshot, .runAppleScript: true
         }
@@ -14,7 +14,8 @@ public extension Action {
     /// Every argument in full, with line breaks and invisible characters made visible.
     var reviewText: String {
         let arguments: [(String, String)] = switch self {
-        case .listApps, .getUITree, .screenshot: []
+        case .listApps, .getUITree, .screenshot, .clearAnnotations: []
+        case .annotate(let marks, let replace): [("marks", String(describing: marks)), ("replace", String(replace))]
         case .openFolder(let path): [("folder", path)]
         case .createNote(let text): [("note", text)]
         case .openURL(let url): [("url", url)]

@@ -28,6 +28,8 @@ struct WindowSnapshot {
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot?
     /// Drops kept element references.
     func forget()
+    /// Only read geometry if the retained control still matches the approved inspection.
+    func frame(of id: String, matching info: UIAttributes) -> CGRect?
     /// Sends the action to `pid`. Returns a failure message, or nil once the action is dispatched.
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
@@ -92,6 +94,8 @@ final class MacExecutor: Executor {
     }
 
     var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
+    var renderAnnotations: @MainActor ([Annotation]) -> Bool = { $0.isEmpty }
+    private var annotations = AnnotationStore()
     private let workspace = NSWorkspace.shared
     private let desktop: Desktop
     private let ownPID: pid_t
@@ -145,17 +149,48 @@ final class MacExecutor: Executor {
         }
     }
 
+    private func annotationFrame(_ id: String) throws -> CGRect {
+        try Task.checkCancellation()
+        guard desktop.trusted, let pid = inspected, pid != ownPID, owner == pid,
+              let window, let info = descriptions?[id],
+              desktop.front?.pid == pid, desktop.window(of: pid) == window,
+              let frame = desktop.frame(of: id, matching: info),
+              desktop.front?.pid == pid, desktop.window(of: pid) == window else {
+            throw Tool.InvalidValue("Element changed. Inspect the UI again with get_ui_tree.")
+        }
+        try Annotation.circle(frame).validate()
+        return frame
+    }
+
     func execute(_ action: Action) async throws -> ActionResult {
         try Task.checkCancellation()
         // A different action, failure or interruption breaks the streak by default.
         let previous = loopGuard
         loopGuard = nil
         let mutates = switch action {
-        case .getUITree, .listApps, .wait, .screenshot, .done: false
+        case .getUITree, .listApps, .wait, .screenshot, .annotate, .clearAnnotations, .done: false
         default: true
         }
         defer { if mutates { AXLiveCache.shared.invalidate() } } // after the side effect and settling delay
         switch action {
+        case .clearAnnotations:
+            annotations.clear()
+            _ = renderAnnotations([])
+            return ActionResult("Annotations cleared.")
+        case .annotate(let requests, let replace):
+            do {
+                let displays = action.requiresForeground ? AnnotationOverlay.displays() : []
+                let batch = try requests.map { try $0.resolve(in: displays, frame: annotationFrame) }
+                var next = annotations
+                try next.add(batch, replace: replace)
+                try Task.checkCancellation()
+                guard renderAnnotations(next.marks) else { return failure("Check the annotation targets and displays.") }
+                annotations = next
+                let count = annotations.marks.count
+                return ActionResult("Showing \(count) \(count == 1 ? "mark" : "marks") until cleared or the session ends.")
+            } catch let error as Tool.InvalidValue {
+                return failure(error.message)
+            }
         case .openFolder, .openURL, .createNote:
             forget()
             return try await WorkspaceActions.run(action)
@@ -405,6 +440,11 @@ private final class LiveDesktop: Desktop {
         scrollTarget = nil
     }
 
+    func frame(of id: String, matching info: UIAttributes) -> CGRect? {
+        guard let node = elements[id], info == AXReader.attributes(node) else { return nil }
+        return AXReader.frame(node)
+    }
+
     var scrollFrame: CGRect? { scrollTarget.flatMap(AXReader.frame) }
     var now: ContinuousClock.Instant { .now }
     func sleep(until deadline: ContinuousClock.Instant) async throws {
@@ -515,12 +555,15 @@ public enum Agent {
     package static func run(goal: String, settings: Settings, providerKey: @escaping @MainActor () -> String?,
                             context: [ConversationTurn] = [], corrections: Corrections? = nil, pointer: PointerContext? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
+                            overlay: AnnotationOverlay = AnnotationOverlay(),
                             onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
+        let executor = MacExecutor()
+        executor.renderAnnotations = overlay.render
+        defer { overlay.clear() }
         if settings.liveVision {
             do {
                 guard let apiKey = providerKey() else { throw AgentError.providerSetup }
                 let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
-                let executor = MacExecutor()
                 executor.highlight = highlight
                 let live = LiveObservation(executor: executor, options: settings.liveOptions)
                 return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
@@ -532,18 +575,19 @@ public enum Agent {
         }
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, providerKey: providerKey,
-                              context: context, highlight: highlight, onEvent: onEvent)
+                              context: context, executor: executor, highlight: highlight, onEvent: onEvent)
         }, settings: settings, corrections: corrections, pointer: pointer,
            onEvent: onEvent, confirm: confirm)
     }
 
     static func prepare(goal: String, settings: Settings, providerKey: @MainActor () -> String?,
-                        context: [ConversationTurn],
+                        context: [ConversationTurn], executor: MacExecutor = MacExecutor(),
                         highlight: @escaping @MainActor (CGPoint, String) -> Void,
                         onEvent: @escaping Trail, local: LocalCommandRouter = .shared,
                         decision: DecisionRouter? = nil) async throws -> (any Planner, any Executor) {
+        executor.highlight = highlight
         if let action = local.routeLaunch(goal, settings: settings) {
-            return (LocalFastPathPlanner(action), MacExecutor())
+            return (LocalFastPathPlanner(action), executor)
         }
         var route = await local.route(goal, settings: settings)
         let matchedLocally = route != nil
@@ -552,8 +596,6 @@ public enum Agent {
             route = await local.route(phrase, settings: settings)
         }
         if let route {
-            let executor = MacExecutor()
-            executor.highlight = highlight
             if let window = route.window { executor.adopt(window) }
             return (LocalFastPathPlanner(route.action, routedByGemini: !matchedLocally), executor)
         }
@@ -561,8 +603,6 @@ public enum Agent {
         guard let apiKey = providerKey() else { throw AgentError.providerSetup }
         do {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
-            let executor = MacExecutor()
-            executor.highlight = highlight
             return (planner, executor)
         } catch {
             throw AgentError.invalidEndpoint

@@ -18,6 +18,7 @@ enum ApprovalDialog {
         if app.activationPolicy() == .prohibited, !app.setActivationPolicy(.accessory) { return false }
 
         let alert = NSAlert()
+        alert.window.level = .modalPanel // Keep approval above the floating annotation panels.
         alert.alertStyle = .warning
         alert.messageText = "Allow an MCP client to run \(action.name) on this Mac?"
         alert.informativeText = ["The MCP client will receive the result.", disclosure].compactMap { $0 }.joined(separator: "\n")

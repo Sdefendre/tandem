@@ -70,9 +70,10 @@ package final class ToolHost {
     }
 
     package convenience init(settings: Settings, highlight: @escaping @MainActor (CGPoint, String) -> Void,
-                             approve: @escaping Approval) {
+                             overlay: AnnotationOverlay, approve: @escaping Approval) {
         let executor = MacExecutor()
         executor.highlight = highlight
+        executor.renderAnnotations = overlay.render
         self.init(settings: settings, executor: executor, approve: approve)
     }
 

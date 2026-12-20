@@ -5,9 +5,11 @@ enum AgentError: Error, Equatable, LocalizedError {
     case remoteVision, invalidVision, providerSetup
     case recordingDenied, windowChanged, captureFailed, frameTimeout
     case declined, invalidBenchmarkResponse, takeover, pointerUnavailable
+    case invalidAnnotation(String)
     var errorDescription: String? {
         switch self {
         case .invalidCall: "Invalid tool or arguments."
+        case .invalidAnnotation(let message): message
         case .remoteVision: "Live vision requires a loopback provider."
         case .invalidVision: "Live vision requires vision, get_ui_tree, screenshot and valid capture settings."
         case .recordingDenied: "Screen Recording permission required."
@@ -54,6 +56,10 @@ struct Tool {
         Tool("key_combo", "One US shortcut, e.g. cmd+n, cmd+shift+g, return.", ["keys": "string"]),
         Tool("click_at", "Fallback click in global screen points.", ["x": "integer", "y": "integer"]),
         Tool("highlight", "Point to a recently inspected accessibility element without clicking or changing anything.", ["id": "string"]),
+        Tool("annotate", "Add marks until cleared or the run ends. Use a recent element id or global x,y in points "
+             + "(primary top left, y down). Coordinate circles need width,height. Arrows start at from_x,from_y "
+             + "(optional for IDs). Labels require text. Set replace to discard prior marks.", ["marks": "array"]),
+        Tool("clear_annotations", "Remove all teaching marks without changing the desktop."),
         Tool("scroll", "Scroll the front window up, down, left or right by 1 to 50 lines.",
              ["direction": "string", "amount": "integer"]),
         Tool("screenshot", "Inspect main display only when the UI tree is insufficient."),
@@ -63,10 +69,11 @@ struct Tool {
     ]
 
     var schema: [String: Any] {
-        let parameters: [String: Any] = [
+        var parameters: [String: Any] = [
             "type": "object", "properties": fields.mapValues { ["type": $0] },
             "required": fields.keys.sorted(), "additionalProperties": false
         ]
+        if name == "annotate" { parameters["properties"] = Self.annotationProperties }
         return ["type": "function", "function": ["name": name, "description": description, "parameters": parameters]]
     }
 
@@ -80,8 +87,8 @@ struct Tool {
     }
 
     static func decode(name: String, arguments: String) throws -> Action {
-        // Keep the planner's single invalid-call error while MCP can report value errors.
         do { return try validatedAction(name: name, arguments: arguments) }
+        catch let error as InvalidValue where name == "annotate" { throw AgentError.invalidAnnotation(error.message) }
         catch is InvalidValue { throw AgentError.invalidCall }
     }
 
@@ -91,8 +98,9 @@ struct Tool {
         }
         let data = Data(arguments.utf8)
         guard !data.hasTrailingJSONComma, let tool = all.first(where: { $0.name == name }),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys) == Set(tool.fields.keys) else { throw AgentError.invalidCall }
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AgentError.invalidCall }
+        if name == "annotate" { return try annotations(object) }
+        guard Set(object.keys) == Set(tool.fields.keys) else { throw AgentError.invalidCall }
 
         func string(_ key: String) throws -> String {
             guard let value = object[key] as? String else { throw AgentError.invalidCall }
@@ -120,6 +128,7 @@ struct Tool {
         case "key_combo": return .keyCombo(try string("keys"))
         case "click_at": return try .clickAt(x: integer("x"), y: integer("y"))
         case "highlight": return .highlight(try string("id"))
+        case "clear_annotations": return .clearAnnotations
         case "scroll":
             guard let direction = ScrollDirection(rawValue: try string("direction")) else {
                 throw InvalidValue("Use up, down, left or right for direction.")

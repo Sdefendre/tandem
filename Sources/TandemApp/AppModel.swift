@@ -38,7 +38,7 @@ final class AppModel {
     var runSettings: AgentSettings {
         var profile = settings
         if guideOnly || profile.liveVision {
-            let readOnly: Set<String> = ["get_ui_tree", "highlight", "list_apps", "wait", "screenshot"]
+            let readOnly = AgentSettings.readOnlyTools
             profile.allowedTools = profile.allowedTools?.intersection(readOnly) ?? readOnly
             profile.instructions += "\nGuide mode. Explain and point to controls in the current app. Never perform a change."
         }
@@ -83,6 +83,7 @@ final class AppModel {
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
     @ObservationIgnored private var panelStorage: FloatingPanel?
+    @ObservationIgnored let annotations = AnnotationOverlay()
     @ObservationIgnored private var conversations: [ConversationScope: [ConversationTurn]] = [:]
     @ObservationIgnored private var activeRequest = ""
     /// Corrections the running task applied. Follow-ups see them; Revise restores only `activeRequest`.
@@ -114,6 +115,7 @@ final class AppModel {
     var panel: FloatingPanel {
         if let panelStorage { return panelStorage }
         let created = FloatingPanel(rootView: PanelView(model: self))
+        annotations.taskPanel = created
         panelStorage = created
         return created
     }
@@ -214,6 +216,7 @@ final class AppModel {
     func submit() {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
+        annotations.clear()
         notice = nil
         revisionContext = nil
         var pointer = finishListening(.submitted)
@@ -250,6 +253,7 @@ final class AppModel {
                     context: activeScope.flatMap { conversations[$0] } ?? [],
                     corrections: corrections, pointer: pointer,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
+                    overlay: annotations,
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
             }
@@ -261,6 +265,7 @@ final class AppModel {
         guard isRunning else { return stopListening() }
         guard !isStopping else { return }
         Callout.shared.hide()
+        annotations.clear()
         isStopping = true
         discardCorrections()
         append(.info, "Stop requested")
@@ -381,6 +386,7 @@ final class AppModel {
     /// can change the desktop, so reset is intentionally unavailable until it ends.
     func resetSession() {
         guard !isRunning else { return }
+        annotations.clear()
         stopListening()
         conversations.removeAll()
         Agent.resetLocalHistory()
@@ -427,6 +433,7 @@ final class AppModel {
         case .tookOver:
             // Moving the pointer during agent motion is a takeover, the same as stopping.
             Callout.shared.hide()
+            annotations.clear()
             isStopping = true
             notice = AgentEvent.takeoverReason
             discardCorrections()

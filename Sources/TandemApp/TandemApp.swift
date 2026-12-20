@@ -35,6 +35,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.showPanel()
         return false
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.annotations.clear()
+    }
 }
 
 private struct MenuContent: View {

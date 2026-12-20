@@ -69,6 +69,12 @@ private final class FormDesktop: Desktop {
     }
 
     func forget() {}
+    var controlFrame = CGRect(x: 140, y: 60, width: 80, height: 30)
+    func frame(of id: String, matching info: UIAttributes) -> CGRect? {
+        guard id == "e3", windows[frontWindow]?.last == info else { return nil }
+        return controlFrame
+    }
+
     var scrollFrame: CGRect? = CGRect(x: 0, y: 0, width: 100, height: 20)
 
     func sleep(until deadline: ContinuousClock.Instant) async throws {
@@ -98,6 +104,36 @@ private final class FormDesktop: Desktop {
 
 @MainActor
 struct ChangeCheckTests {
+    @Test func annotationsUseOnlyCurrentInspectedBoundsAndNeverDispatchInput() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop, ownPID: 999)
+        var renders = [[Annotation]]()
+        executor.renderAnnotations = { renders.append($0); return true }
+        let mark = Action.annotate([.circle(id: "e3"), .arrow(id: "e3"), .label(id: "e3", text: "OK")])
+        #expect(try await executor.execute(mark).failed)
+        #expect(try await !executor.execute(.getUITree).failed)
+        #expect(try await !executor.execute(mark).failed)
+        #expect(renders == [[.circle(desktop.controlFrame),
+                             .arrow(from: CGPoint(x: 76, y: 12), to: CGPoint(x: 180, y: 75)),
+                             .label(at: CGPoint(x: 180, y: 122), text: "OK")]])
+        let bad = Action.annotate([.circle(id: "e3"), .circle(id: "e99")], replace: true)
+        #expect(try await executor.execute(bad).failed)
+        desktop.frontWindow = 2
+        #expect(try await executor.execute(mark).failed)
+        desktop.frontWindow = 1
+        desktop.windows[1]?[1] = button("Cancel")
+        #expect(try await executor.execute(mark).failed)
+        #expect(renders.count == 1)
+        desktop.noApp = true
+        let label = Annotation.label(at: CGPoint(x: 12, y: 23), text: "Next")
+        #expect(try await !executor.execute(.annotate([.positioned(label)])).failed)
+        #expect(renders.last?.count == 4)
+        #expect(try await !executor.execute(.clearAnnotations).failed)
+        #expect(renders.last == [])
+        #expect(desktop.dispatched.isEmpty)
+        #expect(desktop.reads.count == 1)
+    }
+
     // MARK: Comparison
 
     @Test func valueChangeOnTextField() {
