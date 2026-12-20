@@ -98,4 +98,12 @@ struct AnnotationDisplay {
     func local(_ rect: CGRect) -> CGRect {
         CGRect(origin: local(rect.origin), size: rect.size)
     }
+
+    func shows(_ mark: Annotation) -> Bool {
+        let bounds = CGRect(origin: .zero, size: frame.size)
+        switch mark {
+        case .circle(let rect, _): return bounds.intersects(local(rect))
+        case .arrow(_, let point, _), .label(let point, _): return bounds.contains(local(point))
+        }
+    }
 }

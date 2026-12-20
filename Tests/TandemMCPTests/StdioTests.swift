@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import MCP
@@ -31,6 +32,18 @@ private final class StdioProcess {
 
     deinit {
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+
+    /// An async command-line process doesn't run the normal NSApplication event loop.
+    /// Check the actual server windows, independently of NSPanel.isVisible in the app.
+    func floatingWindows() throws -> [CGRect] {
+        let windows = try #require(CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]])
+        return windows.compactMap { info in
+            guard info[kCGWindowOwnerPID as String] as? Int32 == process.processIdentifier,
+                  info[kCGWindowLayer as String] as? Int == NSWindow.Level.floating.rawValue,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary else { return nil }
+            return CGRect(dictionaryRepresentation: bounds)
+        }
     }
 
     func send(_ method: String, _ params: Value = [:], id: Int? = nil) throws {
@@ -89,6 +102,33 @@ private final class StdioProcess {
 }
 
 struct StdioTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_HIGHLIGHT_E2E"] == "1"))
+    @MainActor func clearRemovesTheActualMCPWindows() async throws {
+        let server = try StdioProcess(["--tools", "annotate,clear_annotations"])
+        // WindowServer commits ordering asynchronously, including after the reply arrives.
+        func waitForWindows(_ count: Int) async throws -> [CGRect] {
+            let deadline = ContinuousClock.now + .seconds(2)
+            var windows = try server.floatingWindows()
+            while windows.count != count && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+                windows = try server.floatingWindows()
+            }
+            return windows
+        }
+        try server.initialize()
+        let mark: Value = ["kind": "label", "x": 150, "y": 150, "text": "Tandem test"]
+        try server.send("tools/call", ["name": "annotate", "arguments": ["marks": [mark]]], id: 2)
+        #expect(try server.receive(2)["isError"] != true)
+        let windows = try await waitForWindows(NSScreen.screens.count)
+        #expect(windows.count == NSScreen.screens.count)
+        #expect(windows.contains(CGDisplayBounds(CGMainDisplayID())))
+        try server.send("tools/call", ["name": "clear_annotations"], id: 3)
+        #expect(try server.receive(3)["isError"] != true)
+        let cleared = try await waitForWindows(0)
+        #expect(cleared.isEmpty)
+        _ = try server.finish()
+    }
+
     @Test(arguments: [false, true])
     func handshakeFilteringCallsAndLogging(vision: Bool) throws {
         let server = try StdioProcess(["--tools", "wait,done,get_ui_tree,screenshot"] + (vision ? ["--vision"] : []))

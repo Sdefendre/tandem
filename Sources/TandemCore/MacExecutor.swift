@@ -476,13 +476,16 @@ public enum Agent {
     package static func run(goal: String, settings: Settings, providerKey: @escaping @MainActor () -> String?,
                             context: [ConversationTurn] = [], corrections: Corrections? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
+                            overlay: AnnotationOverlay = AnnotationOverlay(),
                             onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
+        let executor = MacExecutor()
+        executor.highlight = highlight
+        executor.renderAnnotations = overlay.render
+        defer { overlay.clear() }
         if settings.liveVision {
             do {
                 guard let apiKey = providerKey() else { throw AgentError.providerSetup }
                 let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
-                let executor = MacExecutor()
-                executor.highlight = highlight
                 let live = LiveObservation(executor: executor, options: settings.liveOptions)
                 return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live, corrections: corrections,
                                            onEvent: onEvent, confirm: confirm)
@@ -493,20 +496,17 @@ public enum Agent {
         }
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, providerKey: providerKey,
-                              context: context, highlight: highlight, onEvent: onEvent)
+                              context: context, executor: executor, onEvent: onEvent)
         }, settings: settings, corrections: corrections, onEvent: onEvent, confirm: confirm)
     }
 
     private static func prepare(goal: String, settings: Settings, providerKey: @MainActor () -> String?,
-                                context: [ConversationTurn],
-                                highlight: @escaping @MainActor (CGPoint, String) -> Void,
+                                context: [ConversationTurn], executor: MacExecutor,
                                 onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
         if let action = LocalCommandRouter.shared.routeLaunch(goal, settings: settings) {
-            return (LocalFastPathPlanner(action), MacExecutor())
+            return (LocalFastPathPlanner(action), executor)
         }
         if let route = await LocalCommandRouter.shared.route(goal, settings: settings) {
-            let executor = MacExecutor()
-            executor.highlight = highlight
             if let window = route.window { executor.adopt(window) }
             return (LocalFastPathPlanner(route.action), executor)
         }
@@ -514,8 +514,6 @@ public enum Agent {
         guard let apiKey = providerKey() else { throw AgentError.providerSetup }
         do {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
-            let executor = MacExecutor()
-            executor.highlight = highlight
             return (planner, executor)
         } catch {
             throw AgentError.invalidEndpoint
