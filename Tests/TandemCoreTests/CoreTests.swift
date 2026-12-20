@@ -23,10 +23,11 @@ struct CoreTests {
         }
     }
 
-    @Test @MainActor func knownLaunchBundleIdentifiersCoverOnlyFilenameMismatches() {
-        #expect(MacExecutor.applicationBundleIdentifiers["Voice Memos"] == "com.apple.VoiceMemos")
-        #expect(MacExecutor.applicationBundleIdentifiers["Calendar"] == nil)
+    @Test @MainActor func voiceMemosResolvesItsInstalledBundleWithoutLaunching() throws {
+        let url = try #require(MacExecutor.applicationURL(named: "Voice Memos"))
+        #expect(Bundle(url: url)?.bundleIdentifier == "com.apple.VoiceMemos")
     }
+
     @Test func conversationContextIsBoundedAndProviderScoped() throws {
         let settings = Settings()
         let scope = try #require(ConversationScope(settings: settings))
