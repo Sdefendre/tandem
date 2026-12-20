@@ -38,7 +38,7 @@ final class AppModel {
     var runSettings: AgentSettings {
         var profile = settings
         if guideOnly || profile.liveVision {
-            let readOnly: Set<String> = ["get_ui_tree", "highlight", "list_apps", "wait", "screenshot"]
+            let readOnly = AgentSettings.readOnlyTools
             profile.allowedTools = profile.allowedTools?.intersection(readOnly) ?? readOnly
             profile.instructions += "\nGuide mode. Explain and point to controls in the current app. Never perform a change."
         }

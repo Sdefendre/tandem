@@ -62,12 +62,15 @@ struct ToolCallTests {
         }
         for request: CallTool.Parameters in [
             .init(name: "list_apps"), .init(name: "wait", arguments: ["milliseconds": 1]),
-            .init(name: "highlight", arguments: ["id": "e2"])
+            .init(name: "highlight", arguments: ["id": "e2"]),
+            .init(name: "annotate", arguments: ["marks": [["kind": "circle", "id": "e2"]]]),
+            .init(name: "clear_annotations")
         ] {
             let result = try await TandemMCPServer.call(request, host: host)
             #expect(result == .text("OK"))
         }
-        #expect(executor.executed == [.listApps, .wait(milliseconds: 1), .highlight("e2")])
+        #expect(executor.executed == [.listApps, .wait(milliseconds: 1), .highlight("e2"),
+                                      .annotate([.circle(id: "e2")]), .clearAnnotations])
     }
 
     @Test func unverifiedJPEGIsRefused() async throws {
@@ -111,7 +114,7 @@ extension ToolCallTests {
         let expected: Set<String> = [
             "open_folder", "create_note", "open_url", "list_apps", "open_app", "get_ui_tree",
             "press", "set_value", "type_text", "key_combo", "click_at", "highlight", "scroll",
-            "run_applescript", "wait"
+            "run_applescript", "wait", "annotate", "clear_annotations"
         ]
         let host = ToolHost(settings: Settings(), executor: Recorder()) { _, _, _ in false }
         try await withClient(host) { client in
@@ -125,7 +128,15 @@ extension ToolCallTests {
                 #expect(schema["type"] == "object")
                 #expect(schema["additionalProperties"] == false)
                 #expect(schema["required"] == .array(original.fields.keys.sorted().map(Value.string)))
-                #expect(schema["properties"] == .object(original.fields.mapValues { ["type": .string($0)] }))
+                if tool.name == "annotate" {
+                    let fields = try #require(schema["properties"]?.objectValue)
+                    #expect(fields["replace"]?.objectValue?["type"] == "boolean")
+                    let marks = try #require(fields["marks"]?.objectValue)
+                    #expect(marks["maxItems"] == .int(AnnotationStore.limit))
+                    #expect(marks["items"]?.objectValue?["additionalProperties"] == false)
+                } else {
+                    #expect(schema["properties"] == .object(original.fields.mapValues { ["type": .string($0)] }))
+                }
             }
         }
     }
@@ -269,6 +280,8 @@ extension ToolCallTests {
             return false
         }
         let cases: [(String, [String: Value], String)] = [
+            ("annotate", ["marks": [["kind": "label", "id": "e2"]]], "text"),
+            ("annotate", ["marks": [["kind": "circle", "id": "e2"]], "replace": 1], "replace"),
             ("wait", ["milliseconds": 0], "5000"), ("wait", ["milliseconds": 5001], "5000"),
             ("scroll", ["amount": 51, "direction": "left"], "50"),
             ("scroll", ["amount": 0, "direction": "up"], "50"),

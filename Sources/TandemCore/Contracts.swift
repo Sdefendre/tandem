@@ -27,9 +27,13 @@ public struct Settings: Codable, Sendable, Equatable {
     public var streaming = true
     public var allowedTools: Set<String>?
 
+    package static let readOnlyTools: Set<String> = [
+        "list_apps", "get_ui_tree", "wait", "screenshot", "highlight", "annotate", "clear_annotations"
+    ]
+
     func permits(_ name: String) -> Bool {
         if name == "done" { return true }
-        if liveVision && !["list_apps", "get_ui_tree", "wait", "screenshot", "highlight"].contains(name) { return false }
+        if liveVision && !Self.readOnlyTools.contains(name) { return false }
         if name == "screenshot" && !vision { return false }
         return allowedTools?.contains(name) ?? true
     }
@@ -75,6 +79,7 @@ public enum Action: Sendable, Equatable {
     case listApps, openApp(String), getUITree, press(String), setValue(id: String, value: String)
     case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), scroll(direction: ScrollDirection, amount: Int)
     case highlight(String), screenshot
+    case annotate([AnnotationRequest], replace: Bool = false), clearAnnotations
     case runAppleScript(String), wait(milliseconds: Int), done(String)
 
     public var name: String {
@@ -91,6 +96,8 @@ public enum Action: Sendable, Equatable {
         case .keyCombo: "key_combo"
         case .clickAt: "click_at"
         case .highlight: "highlight"
+        case .annotate: "annotate"
+        case .clearAnnotations: "clear_annotations"
         case .scroll: "scroll"
         case .screenshot: "screenshot"
         case .runAppleScript: "run_applescript"
@@ -102,7 +109,9 @@ public enum Action: Sendable, Equatable {
     public var requiresForeground: Bool {
         switch self {
         case .getUITree, .press, .setValue, .typeText, .keyCombo, .clickAt, .scroll, .highlight, .screenshot: true
-        case .listApps, .openApp, .openURL, .openFolder, .createNote, .runAppleScript, .wait, .done: false
+        case .annotate(let requests, _):
+            requests.contains { if case .positioned = $0 { false } else { true } }
+        case .listApps, .openApp, .openURL, .openFolder, .createNote, .runAppleScript, .wait, .done, .clearAnnotations: false
         }
     }
 
@@ -117,7 +126,8 @@ public enum Action: Sendable, Equatable {
     // Only for the local UI. Never log arguments, observations or model output.
     public var detail: String {
         switch self {
-        case .listApps, .getUITree, .screenshot: ""
+        case .listApps, .getUITree, .screenshot, .clearAnnotations: ""
+        case .annotate(let marks, let replace): "\(replace ? "Replace with" : "Add") \(marks.count) \(marks.count == 1 ? "mark" : "marks")"
         case .openFolder(let s), .createNote(let s), .openURL(let s): s
         case .openApp(let s), .press(let s), .typeText(let s), .keyCombo(let s),
              .runAppleScript(let s), .done(let s): s

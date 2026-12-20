@@ -98,6 +98,8 @@ struct CoreTests {
             ("key_combo", #"{"keys":"cmd+n"}"#, .keyCombo("cmd+n")),
             ("click_at", #"{"x":16,"y":42}"#, .clickAt(x: 16, y: 42)),
             ("highlight", #"{"id":"e2"}"#, .highlight("e2")),
+            ("annotate", #"{"marks":[{"kind":"circle","id":"e2"}]}"#, .annotate([.circle(id: "e2")])),
+            ("clear_annotations", "{}", .clearAnnotations),
             ("scroll", #"{"direction":"down","amount":5}"#, .scroll(direction: .down, amount: 5)),
             ("screenshot", "{}", .screenshot),
             ("run_applescript", #"{"script":"return 2"}"#, .runAppleScript("return 2")),

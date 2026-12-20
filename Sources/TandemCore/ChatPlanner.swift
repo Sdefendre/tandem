@@ -142,7 +142,7 @@ final class ChatPlanner: LivePlanner {
         Never seek credentials, use shell commands, bypass consent, or change privacy settings.
         Only use tools that are available. Direct tools like open_folder, create_note or open_url need no setup.
         Otherwise open the intended app first. Prefer get_ui_tree and press/set_value. After UI changes get fresh IDs.
-        To guide the user without changing anything, use highlight only with an element ID returned by get_ui_tree.
+        Use highlight for a brief pointer. For teaching, use annotate with fresh get_ui_tree IDs, then wait while the user looks. Marks clear on done or clear_annotations.
         Use shortcuts or type_text for keyboard input. Only request a screenshot if AX is insufficient.
         Never guess coordinates. Verify the outcome from observations before reporting success.
         Stop and report a blocker if unable to proceed. Do not repeat successful side effects.

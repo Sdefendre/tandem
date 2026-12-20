@@ -26,6 +26,8 @@ struct WindowSnapshot {
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot?
     /// Drops kept element references.
     func forget()
+    /// Only read geometry if the retained control still matches the approved inspection.
+    func frame(of id: String, matching info: UIAttributes) -> CGRect?
     /// Sends the action to `pid`. Returns a failure message, or nil once the action is dispatched.
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
@@ -61,6 +63,8 @@ final class MacExecutor: Executor {
     }
 
     var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
+    var renderAnnotations: @MainActor ([Annotation]) -> Bool = { $0.isEmpty }
+    private var annotations = AnnotationStore()
     private let workspace = NSWorkspace.shared
     private let desktop: Desktop
     private let ownPID: pid_t
@@ -111,14 +115,43 @@ final class MacExecutor: Executor {
         }
     }
 
+    private func annotationFrame(_ id: String) throws -> CGRect {
+        try Task.checkCancellation()
+        guard desktop.trusted, let pid = inspected, pid != ownPID, owner == pid,
+              let window, let info = descriptions?[id],
+              desktop.front?.pid == pid, desktop.window(of: pid) == window,
+              let frame = desktop.frame(of: id, matching: info),
+              desktop.front?.pid == pid, desktop.window(of: pid) == window else {
+            throw Tool.InvalidValue("Element changed. Inspect the UI again with get_ui_tree.")
+        }
+        try Annotation.circle(frame).validate()
+        return frame
+    }
+
     func execute(_ action: Action) async throws -> ActionResult {
         try Task.checkCancellation()
         let mutates = switch action {
-        case .getUITree, .listApps, .wait, .screenshot, .done: false
+        case .getUITree, .listApps, .wait, .screenshot, .annotate, .clearAnnotations, .done: false
         default: true
         }
         defer { if mutates { AXLiveCache.shared.invalidate() } } // after the side effect and settling delay
         switch action {
+        case .clearAnnotations:
+            annotations.clear()
+            _ = renderAnnotations([])
+            return ActionResult("Annotations cleared.")
+        case .annotate(let requests, let replace):
+            do {
+                let batch = try requests.map { try $0.resolve(frame: annotationFrame) }
+                var next = annotations
+                try next.add(batch, replace: replace)
+                try Task.checkCancellation()
+                guard renderAnnotations(next.marks) else { return failure("Check the annotation targets and displays.") }
+                annotations = next
+                return ActionResult("Showing \(annotations.marks.count) marks until cleared or the session ends.")
+            } catch let error as Tool.InvalidValue {
+                return failure(error.message)
+            }
         case .openFolder, .openURL, .createNote:
             forget()
             return try await WorkspaceActions.run(action)
@@ -333,6 +366,11 @@ private final class LiveDesktop: Desktop {
 
     func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
     func forget() { elements.removeAll() }
+
+    func frame(of id: String, matching info: UIAttributes) -> CGRect? {
+        guard let node = elements[id], info == AXReader.attributes(node) else { return nil }
+        return AXReader.frame(node)
+    }
 
     func settle() async throws { try await Task.sleep(for: .milliseconds(180)) }
 

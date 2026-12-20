@@ -170,7 +170,7 @@ enum AgentLoop {
         case .openFolder, .createNote, .openURL, .openApp, .press, .setValue, .typeText,
              .keyCombo, .clickAt, .scroll, .runAppleScript:
             true
-        case .listApps, .getUITree, .highlight, .screenshot, .wait, .done:
+        case .listApps, .getUITree, .highlight, .annotate, .clearAnnotations, .screenshot, .wait, .done:
             false
         }
     }

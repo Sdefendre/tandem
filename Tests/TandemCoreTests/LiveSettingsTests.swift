@@ -39,7 +39,8 @@ struct LiveSettingsTests {
         #expect(throws: AgentError.invalidVision) { try settings.provider() }
         settings.vision = true
         let permitted = Tool.all.map(\.name).filter(settings.permits)
-        #expect(Set(permitted) == ["list_apps", "get_ui_tree", "wait", "screenshot", "highlight", "done"])
+        #expect(Set(permitted) == ["list_apps", "get_ui_tree", "wait", "screenshot", "highlight",
+                                   "annotate", "clear_annotations", "done"])
         for tool in ["get_ui_tree", "screenshot"] {
             settings.allowedTools = [tool]
             #expect(throws: AgentError.invalidVision) { try settings.provider() }

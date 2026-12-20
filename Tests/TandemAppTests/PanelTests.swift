@@ -16,6 +16,8 @@ struct PanelTests {
         let app = AppModel(defaults: defaults)
         app.guideOnly = true
         #expect(app.runSettings.permits("highlight"))
+        #expect(app.runSettings.permits("annotate"))
+        #expect(app.runSettings.permits("clear_annotations"))
         #expect(app.runSettings.permits("get_ui_tree"))
         for tool in ["press", "type_text", "open_app", "create_note", "click_at", "run_applescript", "set_value", "key_combo"] {
             #expect(!app.runSettings.permits(tool))
