@@ -120,15 +120,16 @@ struct SettingsView: View {
                     }
                 }
                 Section("Shortcut") {
-                    LabeledContent("Show or hide panel") {
-                        HStack {
-                            Text(model.isRecordingHotKey ? "Type a shortcut…" : model.hotKey.label).monospaced()
-                            Button(model.isRecordingHotKey ? "Cancel" : "Record") {
-                                if model.isRecordingHotKey { model.cancelHotKeyRecording() } else { model.recordHotKey() }
-                            }
-                            Button("Reset") { model.resetHotKey() }.disabled(model.hotKey == HotKeySpec())
+                    HStack {
+                        Text("Show or hide panel")
+                        Spacer()
+                        Text(model.isRecordingHotKey ? "Type a shortcut…" : model.hotKey.label).monospaced()
+                        Button(model.isRecordingHotKey ? "Cancel" : "Record") {
+                            if model.isRecordingHotKey { model.cancelHotKeyRecording() } else { model.recordHotKey() }
                         }
+                        Button("Reset") { model.resetHotKey() }.disabled(model.hotKey == HotKeySpec())
                     }
+                    .accessibilityElement(children: .contain)
                     if let error = model.hotKeyError {
                         Text(error).font(.caption).foregroundStyle(.red)
                     }
