@@ -459,18 +459,25 @@ public enum Agent {
         }, settings: settings, corrections: corrections, onEvent: onEvent, confirm: confirm)
     }
 
-    private static func prepare(goal: String, settings: Settings, providerKey: @MainActor () -> String?,
-                                context: [ConversationTurn],
-                                highlight: @escaping @MainActor (CGPoint, String) -> Void,
-                                onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
-        if let action = LocalCommandRouter.shared.routeLaunch(goal, settings: settings) {
+    static func prepare(goal: String, settings: Settings, providerKey: @MainActor () -> String?,
+                        context: [ConversationTurn],
+                        highlight: @escaping @MainActor (CGPoint, String) -> Void,
+                        onEvent: @escaping Trail, local: LocalCommandRouter = .shared,
+                        decision: DecisionRouter? = nil) async throws -> (any Planner, any Executor) {
+        if let action = local.routeLaunch(goal, settings: settings) {
             return (LocalFastPathPlanner(action), MacExecutor())
         }
-        if let route = await LocalCommandRouter.shared.route(goal, settings: settings) {
+        var route = await local.route(goal, settings: settings)
+        let matchedLocally = route != nil
+        if !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
+           let phrase = await (decision ?? DecisionRouter()).phrase(for: goal) {
+            route = await local.route(phrase, settings: settings)
+        }
+        if let route {
             let executor = MacExecutor()
             executor.highlight = highlight
             if let window = route.window { executor.adopt(window) }
-            return (LocalFastPathPlanner(route.action), executor)
+            return (LocalFastPathPlanner(route.action, routedByGemini: !matchedLocally), executor)
         }
         try Task.checkCancellation()
         guard let apiKey = providerKey() else { throw AgentError.providerSetup }

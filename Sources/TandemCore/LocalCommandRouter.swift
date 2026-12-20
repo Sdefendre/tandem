@@ -80,7 +80,8 @@ final class LocalCommandRouter {
 
     // MARK: Parsing
 
-    static func parse(_ goal: String) -> Command? {
+    /// Apply the same single-command guard before interpreting a paraphrase.
+    static func singleRequest(_ goal: String) -> String? {
         var text = goal.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let edges = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".!?"))
@@ -99,14 +100,19 @@ final class LocalCommandRouter {
         guard let first = words.first, !text.contains(","), !text.contains(";"),
               !["don't", "dont", "never", "stop", "no", "not"].contains(first), !text.hasPrefix("do not "),
               !words.contains("and"), !words.contains("then") else { return nil }
+        return text
+    }
 
+    static func parse(_ goal: String) -> Command? {
+        guard let text = singleRequest(goal) else { return nil }
         switch text {
         case "again", "repeat": return .again
         case "a little more": return .littleMore
         default: break
         }
         if let keys = chords[text] { return .keys(keys) }
-        if first == "scroll", words.count >= 2, let direction = ScrollDirection(rawValue: words[1]) {
+        let words = text.split(separator: " ").map(String.init)
+        if words.first == "scroll", words.count >= 2, let direction = ScrollDirection(rawValue: words[1]) {
             switch words.dropFirst(2).joined(separator: " ") {
             case "": return .scroll(direction, scrollStep)
             case "a lot", "far": return .scroll(direction, scrollFar)
@@ -158,8 +164,14 @@ final class LocalCommandRouter {
 @MainActor
 final class LocalFastPathPlanner: Planner {
     private let action: Action
+    let completion: String
 
-    init(_ action: Action) { self.action = action }
+    init(_ action: Action, routedByGemini: Bool = false) {
+        self.action = action
+        if case .openApp(let name) = action { completion = "Opened \(name)." }
+        else if routedByGemini { completion = "Routed by Gemini Decision 2 and executed locally." }
+        else { completion = "Handled locally without a model call." }
+    }
     func next() async throws -> Action { action }
     func observe(_ result: ActionResult) {}
 }
