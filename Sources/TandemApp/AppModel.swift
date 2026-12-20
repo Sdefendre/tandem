@@ -538,7 +538,9 @@ final class AppModel {
             let spoken = final.trimmingCharacters(in: .whitespacesAndNewlines)
             guard spoken.contains(where: { $0.isLetter || $0.isNumber }) else { return }
             let command = spoken.lowercased().trimmingCharacters(in: .punctuationCharacters)
-            if (automatic || correcting) && ["cancel", "stop", "never mind", "nevermind"].contains(command) {
+            // A standalone voice cancellation always discards the utterance. In
+            // manual-draft mode it must not insert "cancel" into an existing draft.
+            if ["cancel", "stop", "never mind", "nevermind"].contains(command) {
                 if !correcting { self.goal = prefix }
                 return
             }

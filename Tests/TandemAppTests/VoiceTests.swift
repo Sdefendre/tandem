@@ -70,6 +70,20 @@ struct VoiceTests {
         #expect(!app.isListening && !app.isRunning && app.goal == "Open Calendar")
     }
 
+    @Test func manualDictationCancellationPreservesTheExistingDraft() throws {
+        let app = try model()
+        app.runAfterSpeaking = false
+        app.goal = "Plan the trip"
+
+        for cancellation in ["cancel", "Never mind!", "Stop."] {
+            let source = TestSpeech()
+            app.beginListening(with: source)
+            source.onFinish?(cancellation)
+            #expect(!app.isListening && !app.isRunning)
+            #expect(app.goal == "Plan the trip")
+        }
+    }
+
     @Test func recognitionErrorKeepsPartialUnsubmitted() async throws {
         let app = try model()
         let source = TestSpeech()
