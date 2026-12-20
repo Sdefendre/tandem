@@ -68,7 +68,16 @@ struct PanelTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_LOCAL_E2E"] == "1"))
-    func createDisposableNote() async throws {
+    func createDisposableNote() async {
+        // Revealing the note in Finder can end SwiftPM's AppKit test host with status zero.
+        // Isolate that handoff and accept only an explicit exit after verification and cleanup.
+        await #expect(processExitsWith: .exitCode(42)) {
+            try await PanelTests.verifyDisposableNote()
+            exit(42)
+        }
+    }
+
+    private static func verifyDisposableNote() async throws {
         _ = NSApplication.shared
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         var settings = TandemCore.Settings()
@@ -91,9 +100,9 @@ struct PanelTests {
         while app.isRunning { try await Task.sleep(for: .milliseconds(100)) }
         if app.trail.last?.kind == .stopped { print("Note run stopped", app.trail.map(\.title), app.trail.last?.detail ?? "") }
         let matches = try files().subtracting(before).filter { (try? String(contentsOf: $0, encoding: .utf8)) == marker }
-        #expect(matches.count == 1)
-        #expect(app.trail.filter { $0.kind == .success && $0.title == "create_note succeeded" }.count == 1)
-        #expect(app.trail.last?.kind == .finished)
         for file in matches { try FileManager.default.removeItem(at: file) }
+        try #require(matches.count == 1)
+        try #require(app.trail.filter { $0.kind == .success && $0.title == "create_note succeeded" }.count == 1)
+        try #require(app.trail.last?.kind == .finished)
     }
 }
