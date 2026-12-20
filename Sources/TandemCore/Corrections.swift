@@ -7,37 +7,46 @@ import Observation
 /// ends is returned by `drain()` so the caller can offer it as a follow-up.
 @MainActor @Observable
 public final class Corrections {
-    public private(set) var pending: [String] = []
+    private var queued: [(text: String, pointer: PointerContext?)] = []
+    public var pending: [String] { queued.map(\.text) }
     /// Handed to the planner, but its request has not succeeded yet. Too late to discard.
     public private(set) var sending: [String] = []
 
     public init() {}
 
-    public func add(_ text: String) {
+    public func add(_ text: String) { add(text, pointer: nil) }
+
+    package func add(_ text: String, pointer: PointerContext?) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-        pending.append(String(text.prefix(1_000)))
+        let clipped = String(text.prefix(1_000))
+        queued.append((clipped, clipped == text ? pointer : nil))
     }
 
     /// Pulls back a queued correction before the run reaches it. The text guards
     /// against the queue having moved on since the user saw it.
     public func discard(at index: Int, _ text: String) {
-        guard pending.indices.contains(index), pending[index] == text else { return }
-        pending.remove(at: index)
+        guard queued.indices.contains(index), queued[index].text == text else { return }
+        queued.remove(at: index)
     }
 
     /// Empties the queue and returns the corrections that were never applied.
     @discardableResult
     public func drain() -> [String] {
-        defer { sending.removeAll(); pending.removeAll() }
+        defer { sending.removeAll(); queued.removeAll() }
         return sending + pending
     }
 
     /// A planner that cannot revise its plan leaves the remaining corrections queued.
-    func fold(into planner: Planner) {
-        while let text = pending.first, planner.correct(text) {
-            sending.append(pending.removeFirst())
+    @discardableResult
+    func fold(into planner: Planner) -> PointerContext? {
+        var pointer: PointerContext?
+        while let item = queued.first, planner.correct(item.text) {
+            // Only the latest correction can supply a target for this step.
+            pointer = item.pointer
+            sending.append(queued.removeFirst().text)
         }
+        return pointer
     }
 
     /// Called once the planner request carrying the folded corrections succeeded.

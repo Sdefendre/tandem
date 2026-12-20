@@ -26,7 +26,7 @@ public final class AXLiveCache {
     private struct Entry {
         var snapshot: Snapshot?
         var stamp = ContinuousClock.Instant.now
-        var generation = 0
+        var generation = UUID() // eviction and re-insertion must also invalidate outstanding reads
     }
 
     private let ttl: Duration
@@ -34,6 +34,7 @@ public final class AXLiveCache {
     private let capacity: Int
     private let cachesUnobserved: Bool
     private let now: @MainActor () -> ContinuousClock.Instant
+    private let focused: @MainActor () -> (pid_t, WindowID)?
     private let read: @MainActor (pid_t) async -> Snapshot?
     private var entries = [pid_t: Entry]()
     private var order = [pid_t]() // least recently used first
@@ -45,12 +46,18 @@ public final class AXLiveCache {
     init(ttl: Duration = .milliseconds(1500), debounce: Duration = .milliseconds(100), capacity: Int = 24,
          cachesUnobserved: Bool = false,
          now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+         focused: @escaping @MainActor () -> (pid_t, WindowID)? = {
+             guard AXIsProcessTrusted(), let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                   pid != getpid(), let window = AXReader.window(of: pid) else { return nil }
+             return (pid, WindowID(window))
+         },
          read: @escaping @MainActor (pid_t) async -> Snapshot? = { await AXLiveCache.live($0) }) {
         self.ttl = ttl
         self.debounce = debounce
         self.capacity = capacity
         self.cachesUnobserved = cachesUnobserved
         self.now = now
+        self.focused = focused
         self.read = read
     }
 
@@ -93,15 +100,45 @@ public final class AXLiveCache {
         return await snapshot(for: pid)
     }
 
-    /// Speculatively traverses the front window, e.g. while the user is still dictating.
-    public func warmFrontmost() {
-        Task { _ = await frontmost() }
+    public struct Warmup {
+        let pid: pid_t
+        let window: WindowID
+        let generation: UUID
+        let task: Task<Void, Never>
+    }
+
+    /// Bind the read before scheduling it. A delayed task must never warm a different app.
+    @discardableResult
+    public func warmFrontmost() -> Warmup? {
+        guard let (pid, window) = focused() else { return nil }
+        touch(pid)
+        guard let generation = entries[pid]?.generation else { return nil }
+        let task = Task {
+            guard !Task.isCancelled, entries[pid]?.generation == generation else { return }
+            _ = await snapshot(for: pid)
+        }
+        return Warmup(pid: pid, window: window, generation: generation, task: task)
+    }
+
+    func current(_ warmup: Warmup) -> Bool {
+        guard entries[warmup.pid]?.generation == warmup.generation, !dirty.contains(warmup.pid),
+              let (pid, window) = focused() else { return false }
+        return pid == warmup.pid && window == warmup.window
+    }
+
+    /// Only a completed, unexpired read of the same window can help a submitted local command.
+    func finish(_ warmup: Warmup, submitted: Bool) {
+        warmup.task.cancel()
+        let pid = warmup.pid
+        guard entries[pid]?.generation == warmup.generation else { return }
+        guard submitted, current(warmup), let snapshot = cached(pid), WindowID(snapshot.window) == warmup.window
+        else { entries[pid]?.snapshot = nil; return }
     }
 
     func invalidate(_ pid: pid_t? = nil) {
         for key in pid.map({ [$0] }) ?? Array(entries.keys) {
             entries[key]?.snapshot = nil
-            entries[key]?.generation += 1
+            entries[key]?.generation = UUID()
         }
     }
 

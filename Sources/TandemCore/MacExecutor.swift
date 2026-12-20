@@ -436,7 +436,7 @@ public enum Agent {
 
     /// A nil result blocks model fallback. An empty key is valid for a keyless provider.
     package static func run(goal: String, settings: Settings, providerKey: @escaping @MainActor () -> String?,
-                            context: [ConversationTurn] = [], corrections: Corrections? = nil,
+                            context: [ConversationTurn] = [], corrections: Corrections? = nil, pointer: PointerContext? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                             onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         if settings.liveVision {
@@ -446,8 +446,8 @@ public enum Agent {
                 let executor = MacExecutor()
                 executor.highlight = highlight
                 let live = LiveObservation(executor: executor, options: settings.liveOptions)
-                return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live, corrections: corrections,
-                                           onEvent: onEvent, confirm: confirm)
+                return await AgentLoop.run(planner: planner, executor: executor, settings: settings, live: live,
+                                           corrections: corrections, pointer: pointer, onEvent: onEvent, confirm: confirm)
             } catch {
                 onEvent(.stopped(error.localizedDescription))
                 return false
@@ -456,7 +456,8 @@ public enum Agent {
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, providerKey: providerKey,
                               context: context, highlight: highlight, onEvent: onEvent)
-        }, settings: settings, corrections: corrections, onEvent: onEvent, confirm: confirm)
+        }, settings: settings, corrections: corrections, pointer: pointer,
+           onEvent: onEvent, confirm: confirm)
     }
 
     private static func prepare(goal: String, settings: Settings, providerKey: @MainActor () -> String?,

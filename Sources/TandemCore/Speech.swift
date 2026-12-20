@@ -20,7 +20,7 @@ public enum SpeechError: LocalizedError, Sendable, Equatable {
         case .audioInputUnavailable:
             "No usable microphone audio input is available."
         case .onDeviceUnavailable:
-            "Spoken corrections need on-device speech recognition, which isn't available. Nothing was recorded."
+            "Dictation needs on-device speech recognition, which isn't available. Nothing was recorded."
         }
     }
 }

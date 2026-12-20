@@ -415,6 +415,19 @@ final class ChatPlanner: LivePlanner {
         return String(unwrapped.prefix(4096))
     }
 
+    /// A pointer label is window text. Review it locally before adding it to this
+    /// request, without treating it as an instruction or as an approved action.
+    func include(_ pointer: PointerContext, executor: Executor, confirm: Approval) async throws {
+        guard settings.permits("get_ui_tree"), pointer.isCurrent() else { return }
+        let target = executor.context(for: .getUITree)
+        let reason = "Share the pointed control’s label, role and position from \(target) with the configured provider?"
+        onEvent(.confirmation(.getUITree, reason))
+        guard await confirm(.getUITree, reason, nil) else { throw AgentError.declined }
+        try Task.checkCancellation()
+        guard executor.context(for: .getUITree) == target, pointer.isCurrent() else { throw AgentError.windowChanged }
+        Self.appendUser(&messages, pointer.annotation)
+    }
+
     /// Called only at a step boundary, after the previous tool result, so the
     /// message never separates a tool call from its result.
     func correct(_ text: String) -> Bool {
