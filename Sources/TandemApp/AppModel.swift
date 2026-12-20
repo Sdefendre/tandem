@@ -182,6 +182,28 @@ final class AppModel {
 
     // MARK: Running
 
+    /// Only model-backed requests need a provider. A failed lookup keeps the draft editable.
+    private func providerKey(for settings: AgentSettings, draft: String) -> String? {
+        func fail(_ message: String, openSettings: Bool = true) -> String? {
+            notice = message
+            goal = draft
+            if openSettings { showSettings() }
+            return nil
+        }
+        guard let endpoint = ProviderEndpoint(settings.baseURL) else {
+            return fail("Check the provider URL in Settings.")
+        }
+        do {
+            let key = try KeychainStore.read(account: endpoint.account) ?? ""
+            guard !key.isEmpty || endpoint.isLoopback else {
+                return fail("No API key is saved for \(settings.baseURL). Add one in Settings.")
+            }
+            return key
+        } catch {
+            return fail("Couldn't read the API key from the Keychain.", openSettings: false)
+        }
+    }
+
     func submit() {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
@@ -189,28 +211,7 @@ final class AppModel {
         revisionContext = nil
         stopListening()
         let settings = runSettings
-        let apiKey: String
-        if Agent.handlesLocally(text, settings: settings) {
-            apiKey = ""
-        } else {
-            guard let endpoint = ProviderEndpoint(settings.baseURL) else {
-                notice = "Check the provider URL in Settings."
-                showSettings()
-                return
-            }
-            do {
-                // The key is looked up by the exact base URL, so a key is never sent to another endpoint.
-                apiKey = try KeychainStore.read(account: endpoint.account) ?? ""
-            } catch {
-                notice = "Couldn't read the API key from the Keychain."
-                return
-            }
-            guard !apiKey.isEmpty || endpoint.isLoopback else {
-                notice = "No API key is saved for \(settings.baseURL). Add one in Settings."
-                showSettings()
-                return
-            }
-        }
+        let draft = goal
         captureTarget()
         activeRequest = text
         appliedCorrections = []
@@ -232,7 +233,7 @@ final class AppModel {
                 record(.stopped("Stopped before starting."))
             } else {
                 _ = await Agent.run(
-                    goal: text, settings: settings, apiKey: apiKey,
+                    goal: text, settings: settings, providerKey: { self.providerKey(for: settings, draft: draft) },
                     context: activeScope.flatMap { conversations[$0] } ?? [],
                     corrections: corrections,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },

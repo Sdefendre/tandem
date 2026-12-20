@@ -25,6 +25,52 @@ struct PanelTests {
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_LOCAL_E2E"] == "1"))
+    func localShortcutReachesReviewWithoutProviderSetup() async throws {
+        _ = NSApplication.shared
+        let app = AppModel(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        var settings = TandemCore.Settings()
+        settings.baseURL = "https://\(UUID().uuidString).invalid/v1"
+        settings.allowedTools = ["key_combo"]
+        app.updateSettings(settings)
+        defer {
+            app.stop()
+            app.hidePanel()
+            app.resetSession()
+        }
+        app.goal = "copy"
+        app.submit()
+        let deadline = ContinuousClock.now + .seconds(3)
+        while app.isRunning, app.pending == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(app.pending?.action == .keyCombo("cmd+c"))
+        app.resolveApproval(false)
+        while app.isRunning, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!app.isRunning)
+        #expect(app.trail.last?.detail == "Approval declined.")
+        #expect(app.notice == nil)
+        app.hidePanel()
+        #expect(!app.panel.isVisible)
+
+        // Guide forbids this local action. A missing provider key must not let it run or lose the draft.
+        app.guideOnly = true
+        let draft = "  copy  "
+        app.goal = draft
+        app.submit()
+        let fallbackDeadline = ContinuousClock.now + .seconds(3)
+        while app.isRunning, ContinuousClock.now < fallbackDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!app.isRunning && app.pending == nil)
+        #expect(app.goal == draft)
+        #expect(app.notice?.contains("No API key") == true)
+        #expect(!app.trail.contains { $0.kind == .call })
+        NSApp.windows.first { $0.title == "Tandem Settings" }?.close()
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_LOCAL_E2E"] == "1"))
     func localPanel() async throws {
         _ = NSApplication.shared
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))

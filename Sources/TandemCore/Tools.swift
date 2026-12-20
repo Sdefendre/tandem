@@ -2,7 +2,7 @@ import Foundation
 
 enum AgentError: Error, Equatable, LocalizedError {
     case invalidCall, invalidEndpoint, invalidResponse, invalidStream, http(Int), network, stepLimit, secretInModel
-    case remoteVision, invalidVision
+    case remoteVision, invalidVision, providerSetup
     case recordingDenied, windowChanged, captureFailed, frameTimeout
     case declined, invalidBenchmarkResponse, takeover, pointerUnavailable
     var errorDescription: String? {
@@ -18,6 +18,7 @@ enum AgentError: Error, Equatable, LocalizedError {
         case .takeover: AgentEvent.takeoverReason
         case .pointerUnavailable: "Couldn't read the pointer position. Check the target before retrying."
         case .invalidBenchmarkResponse: "The benchmark expected one nonempty model answer."
+        case .providerSetup: "Check the provider settings before running this request."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
         case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."
         case .invalidStream: "Invalid or incomplete event stream from the model provider."
