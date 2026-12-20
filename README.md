@@ -125,6 +125,8 @@ Standard output is a JSON Lines trail without free-form arguments, raw UI text, 
 
 Interactive approvals require a terminal and a fresh `y` after each prompt. Redirected input cannot approve an action. There is no blanket approval flag. If you switch to Terminal to answer, the CLI tries to bring the reviewed app back to the front for actions that depend on it. If the target check fails, the run stops. This focus handoff still needs verification on an unlocked desktop.
 
+After an approved inspection, the CLI shows a brief orange ring on the control selected by `highlight`. The ring does not click or take focus.
+
 Press Control-C to cancel. `--tools` restricts the advertised and executable tools to a comma-separated list plus `done`. Add `--vision` only for a model with image input. Exit status zero means the model called `done` or returned a completed text report after a tool result. Either can describe a blocker. Check the actual outcome.
 
 ### Endpoint examples

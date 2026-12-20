@@ -150,7 +150,9 @@ struct CLI {
         return false
     }
 
-    @MainActor private final class DispatchTiming {
+    @MainActor private final class RunState {
+        var marker: Task<Void, Never>?
+        var highlighting = false
         var milliseconds: Double?
         var streamed: Bool?
     }
@@ -213,7 +215,7 @@ struct CLI {
               (1...100).contains(config.maxSteps), (1...1800).contains(config.timeoutSeconds)
         else { say(usage); exit(2) }
         let start = ContinuousClock.now
-        let dispatch = DispatchTiming()
+        let state = RunState()
         // The CLI needs a WindowServer connection before ScreenCaptureKit constructs a window filter.
         if config.liveVision { _ = NSApplication.shared }
         let work = Task {
@@ -225,10 +227,13 @@ struct CLI {
                 return await VisionBenchmark.run(settings: config, apiKey: key, maxEdges: maxEdges, frames: frames,
                                                   confirm: approve, report: log)
             }
-            return await Agent.run(goal: goal, settings: config, apiKey: key, onEvent: { event in
+            return await Agent.run(goal: goal, settings: config, apiKey: key, highlight: { point, _ in
+                if state.highlighting { state.marker = DesktopFeedback.showMarker(at: point) }
+            }, onEvent: { event in
+                if case .call(let action) = event { state.highlighting = action.name == "highlight" }
                 if case .firstToolDispatch(let elapsed, let streaming) = event {
-                    dispatch.milliseconds = milliseconds(elapsed)
-                    dispatch.streamed = streaming
+                    state.milliseconds = milliseconds(elapsed)
+                    state.streamed = streaming
                 }
                 record(event)
             }, confirm: approve)
@@ -240,9 +245,11 @@ struct CLI {
         let success = await work.value
         interrupt.cancel()
         if timings {
-            log(["event": "timings", "first_tool_dispatch_ms": dispatch.milliseconds as Any,
-                 "streamed": dispatch.streamed as Any, "total_wall_ms": milliseconds(start.duration(to: .now))])
+            log(["event": "timings", "first_tool_dispatch_ms": state.milliseconds as Any,
+                 "streamed": state.streamed as Any, "total_wall_ms": milliseconds(start.duration(to: .now))])
         }
+        // Let a final highlight finish displaying without including it in agent timings.
+        if success { await state.marker?.value }
         exit(success ? 0 : 1)
     }
 }
