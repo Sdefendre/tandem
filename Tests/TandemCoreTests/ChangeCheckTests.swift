@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import Testing
@@ -35,6 +36,7 @@ private final class FormDesktop: Desktop {
     var noApp = false
     var frontWindow = 1
     var windows: [Int: [UIAttributes]] = [1: [field("", focused: true), button()], 2: [button("Replace")]]
+    var selection: NSRange? = NSRange(location: 0, length: 0)
     var countLimit = 160
     /// Reads (1-based) that fail.
     var unreadable = Set<Int>()
@@ -62,7 +64,8 @@ private final class FormDesktop: Desktop {
         let root: [UIAttributes] = [UIAttributes(role: "AXWindow", title: tag == 1 ? "Form" : "Save As")] + nodes
         let tree = UITree(root: 0, countLimit: countLimit, attributes: { root[$0] },
                           children: { $0 == 0 ? Array(1..<root.count) : [] })
-        return WindowSnapshot(tree, app: pid, window: window)
+        let focused = FocusedSelection.read(in: tree) { _ in selection }
+        return WindowSnapshot(tree, app: pid, window: window, selection: focused)
     }
 
     func forget() {}
@@ -507,6 +510,114 @@ struct ChangeCheckTests {
     }
 
     // MARK: Repeated actions
+
+    @Test func selectedRangeAcceptsOnlyValidAXRanges() {
+        func decode(_ location: Int, _ length: Int) -> NSRange? {
+            var range = CFRange(location: location, length: length)
+            return AXReader.selectedRange(AXValueCreate(.cfRange, &range))
+        }
+        #expect(decode(7, 0) == NSRange(location: 7, length: 0))
+        #expect(decode(7, 2) == NSRange(location: 7, length: 2))
+        #expect(decode(-1, 0) == nil)
+        #expect(decode(NSNotFound, 0) == nil)
+        #expect(decode(0, -1) == nil)
+        #expect(decode(Int.max - 1, 3) == nil)
+        var point = CGPoint.zero
+        let wrongType = AXValueCreate(.cgPoint, &point)
+        #expect(AXReader.selectedRange(wrongType) == nil)
+        #expect(AXReader.selectedRange(nil) == nil)
+    }
+
+    @Test(arguments: ["left", "right", "up", "down", "shift+right"])
+    func movingCaretOrSelectionDoesNotBlockNavigation(keys: String) async throws {
+        let desktop = FormDesktop()
+        let action = Action.keyCombo(keys)
+        desktop.windows[1] = [UIAttributes(role: "AXTextArea", value: "a\nb\nc\nd\ne\nf\ng\nh\ni", focused: true)]
+        desktop.selection = NSRange(location: 8, length: 0)
+        desktop.react = { [unowned desktop] _, _ in
+            switch keys {
+            case "shift+right": desktop.selection?.length += 1
+            case "left": desktop.selection?.location -= 1
+            case "right": desktop.selection?.location += 1
+            case "up": desktop.selection?.location -= 2
+            default: desktop.selection?.location += 2
+            }
+        }
+        let executor = MacExecutor(desktop: desktop)
+        for _ in 1...4 {
+            let result = try await executor.execute(action)
+            #expect(!result.failed)
+            #expect(result.change == UIDiff.plain(UIDiff.unchanged))
+        }
+        #expect(desktop.dispatched == Array(repeating: action, count: 4))
+    }
+
+    @Test func stationaryCaretStillBlocksTheThirdAttempt() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let action = Action.keyCombo("left")
+        desktop.windows[1] = [field("abc", focused: true)]
+        for _ in 1...2 { #expect(try await executor.execute(action).text == UIDiff.unchanged) }
+        #expect(try await executor.execute(action).failed)
+        #expect(desktop.dispatched == [action, action])
+
+        // Only the caret moved between attempts, outside Tandem.
+        desktop.selection?.location = 2
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        #expect(desktop.dispatched == [action, action, action])
+    }
+
+    @Test(arguments: ["AXTextField", "AXTextArea", "AXComboBox", "AXGroup"])
+    func unreadableSelectionDoesNotCountAsUnchanged(role: String) async throws {
+        let desktop = FormDesktop()
+        desktop.windows[1] = [UIAttributes(role: role, focused: true)]
+        let executor = MacExecutor(desktop: desktop)
+        let action = Action.keyCombo("shift+left")
+        desktop.selection = nil
+        for _ in 1...3 { #expect(try await executor.execute(action).text == UIDiff.unchanged) }
+        #expect(desktop.dispatched.count == 3)
+    }
+
+    @Test func nonTextControlStillCountsUnchangedAttempts() async throws {
+        let desktop = FormDesktop()
+        desktop.windows[1] = [button(focused: true)]
+        desktop.selection = nil
+        let executor = MacExecutor(desktop: desktop)
+        let action = Action.keyCombo("left")
+        for _ in 1...2 { #expect(try await executor.execute(action).text == UIDiff.unchanged) }
+        #expect(try await executor.execute(action).failed)
+        #expect(desktop.dispatched.count == 2)
+    }
+
+    @Test func missingOrAmbiguousFocusDoesNotSupplyASelection() {
+        for nodes in [[field("")], [field("", focused: true), button(focused: true)]] {
+            let tree = UITree(root: 0, attributes: { nodes[$0] },
+                              children: { $0 == 0 ? Array(1..<nodes.count) : [] })
+            let selection = FocusedSelection.read(in: tree) { _ in
+                Issue.record("Read a range without a unique focused element")
+                return nil
+            }
+            #expect(selection == .unavailable)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func movingOrLosingTheRangeAfterDispatchBreaksTheStreak(unreadable: Bool) async throws {
+        let desktop = FormDesktop()
+        desktop.windows[1] = [field("abc", focused: true)]
+        let executor = MacExecutor(desktop: desktop)
+        let action = Action.keyCombo("right")
+        _ = try await executor.execute(action)
+        desktop.react = { [unowned desktop] _, _ in
+            desktop.selection = unreadable ? nil : NSRange(location: 1, length: 0)
+        }
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        // Restore the initial range to test the after-read independently of the next before-read.
+        desktop.react = nil
+        desktop.selection = NSRange(location: 0, length: 0)
+        #expect(try await executor.execute(action).text == UIDiff.unchanged)
+        #expect(desktop.dispatched.count == 3)
+    }
 
     @Test func repeatedActionIsReviewedButNotDispatchedAgain() async {
         let action = Action.typeText("hello")

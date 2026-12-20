@@ -6,11 +6,13 @@ struct WindowSnapshot {
     var text: String
     var descriptions: [String: UIAttributes]
     var state: WindowState
+    var selection: FocusedSelection
 
-    init<Node>(_ tree: UITree<Node>, app: pid_t, window: WindowID) {
+    init<Node>(_ tree: UITree<Node>, app: pid_t, window: WindowID, selection: FocusedSelection = .unavailable) {
         text = tree.text
         descriptions = tree.descriptions
         state = WindowState(app: app, window: window, nodes: tree.masked, incomplete: tree.incomplete)
+        self.selection = selection
     }
 }
 
@@ -35,22 +37,25 @@ struct WindowSnapshot {
     func sleep(until deadline: ContinuousClock.Instant) async throws
 }
 
-/// Keep only a fingerprint of the window contents between calls. The tree can contain unmasked values.
+/// Retain a fingerprint of the window contents and numeric selection, never the window tree.
 private struct ActionLoopGuard {
     private struct Attempt: Equatable {
         let action: Action
         let pid: pid_t
         let window: WindowID
         let nodes: Int
+        let selection: FocusedSelection
     }
 
     private let attempt: Attempt
     private let priorUnchanged: Int
     var refuses: Bool { priorUnchanged >= 2 }
 
-    init?(_ action: Action, before: WindowState?, previous: Self?) {
-        guard let before, !before.incomplete else { return nil }
-        attempt = Attempt(action: action, pid: before.app, window: before.window, nodes: before.nodes.hashValue)
+    init?(_ action: Action, before: WindowSnapshot?, previous: Self?) {
+        guard let before, !before.state.incomplete, before.selection != .unavailable else { return nil }
+        let state = before.state
+        attempt = Attempt(action: action, pid: state.app, window: state.window,
+                          nodes: state.nodes.hashValue, selection: before.selection)
         if let previous, previous.attempt == attempt {
             priorUnchanged = previous.priorUnchanged + 1
         } else {
@@ -264,10 +269,11 @@ final class MacExecutor: Executor {
             else { return failure("Element changed. Inspect the UI again.") }
         default: break
         }
-        var before: WindowState?
-        if let approved { before = await desktop.snapshot(approved, of: pid, keep: false)?.state }
+        var baseline: WindowSnapshot?
+        if let approved { baseline = await desktop.snapshot(approved, of: pid, keep: false) }
         try Task.checkCancellation()
-        let attempt = ActionLoopGuard(action, before: before, previous: previous)
+        var attempt = ActionLoopGuard(action, before: baseline, previous: previous)
+        let before = baseline?.state
         // The read above suspends, so focus may have moved meanwhile, even to another window of the same
         // app. Check both again right before input is sent.
         guard desktop.front?.pid == pid else { return failure("Focus changed.") }
@@ -285,7 +291,10 @@ final class MacExecutor: Executor {
         var after: WindowState?
         try await settle(pid: pid, window: approved) {
             guard let before else { return false }
-            after = await desktop.snapshot(before.window, of: pid, keep: false)?.state
+            let snapshot = await desktop.snapshot(before.window, of: pid, keep: false)
+            // Selection affects only the guard. Settling and reporting still compare WindowState.
+            if snapshot?.selection != baseline?.selection { attempt = nil }
+            after = snapshot?.state
             return after != before
         }
         let report: ChangeReport
@@ -385,9 +394,9 @@ private final class LiveDesktop: Desktop {
 
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot? {
         guard let element = window.element else { return nil }
-        let tree = await AXReader.snapshot(WindowReference(element: element)).tree
-        if keep { elements = tree.elements }
-        return WindowSnapshot(tree, app: pid, window: window)
+        let snapshot = await AXReader.snapshot(WindowReference(element: element), includeSelection: !keep)
+        if keep { elements = snapshot.tree.elements }
+        return WindowSnapshot(snapshot.tree, app: pid, window: window, selection: snapshot.selection)
     }
 
     func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
