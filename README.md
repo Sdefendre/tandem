@@ -67,6 +67,8 @@ Open Tandem again to show the panel. Choose **Guide** to inspect the front windo
 
 Click the keyboard or press Command–D while listening to edit before running. Stop, Escape and minimizing cancel automatic submission. Saying “cancel” or “never mind” as the whole utterance discards that utterance. Turn off **Run After Speaking** in the menu bar to dictate drafts. The arrow sends the words currently displayed.
 
+Ask Tandem to circle, point to or label controls in Guide, Act, live vision or the CLI. The marks stay at fixed screen positions until cleared, replaced or the run ends. Stop clears them immediately. Clicks pass through the marks. In the menu-bar app, clicking another app still stops the run.
+
 During a run, choose **Revise** to cancel and return the original request to the field. Check for changes already made before submitting the revision. The X minimizes the panel. Stop or two presses of Escape cancel a running task. Typing, clicking or scrolling in another app during execution also stops the run. Moving the pointer away from its planned position interrupts pointer motion.
 
 To redirect a run without cancelling it, click the microphone beside **Revise** or press the panel shortcut and speak a correction, such as “use the March report instead.” The correction ends on a pause even when **Run After Speaking** is off, and the arrow sends it right away. The panel shows it as **Correction queued**. Click its **x** to discard it before the run reaches it. Before the next model request, Tandem adds it to the running task as a user correction, and the trail shows **Correction applied** once that request succeeds. Several corrections apply in the order spoken. A correction that asks for a change, such as “create a note instead,” needs a successful action after it before the run can report success. Follow-ups see the corrections a finished run applied. Corrections use on-device speech recognition only. If this Mac can’t recognize speech on-device, or Microphone or Speech Recognition access is missing, the panel shows a notice and records nothing. It never opens the Permissions window during a run. If recognition fails or times out, what was heard becomes a follow-up draft, never part of the run. Approval prompts still apply to any action that follows. The crossed-out microphone or one Escape press discards a correction still being spoken. Saying only “cancel” or “never mind” discards it too. Stop, two Escape presses, taking control (including moving the pointer while Tandem moves it) and **Revise** cancel the run and discard queued corrections. If a task fails or you decline a review while speaking a correction, Tandem stops the microphone and saves the words already heard as an editable follow-up. If the run finishes before the next step, an unapplied correction returns to the field as a follow-up draft. It never starts a run until you submit it.
@@ -90,6 +92,8 @@ In Act mode, Tandem tries local commands before looking up a provider key. These
 The [desktop verification record](docs/research/desktop-check-2026-12-16.md) covers the voice and vision tests, the measurements they report and the remaining live checks.
 
 Run `TANDEM_VOICE_E2E=1 swift test --filter VoiceTests` on an unlocked desktop to inject a partial and final transcription and verify only the requested Calculator app opens. This exercises actual macOS app activation without microphone input. For a physical microphone test, say “Open Calculator” in Act mode, pause without pressing Return, and check that Calculator comes forward and the trail contains one launch. Repeat with Command–D during speech and check that the draft stays editable.
+
+On an unlocked Mac, run `TANDEM_HIGHLIGHT_E2E=1 swift test` to check the temporary marker and persistent overlay windows, including Stop, completion and MCP clearing. These tests briefly display marks without clicking or capturing the desktop.
 
 With the local Qwen server running on port 18642, use `TANDEM_LOCAL_E2E=1 swift test` or set that variable on the TestingMacros workaround above. These optional tests show the real panel, send a running-app list to the local provider, check a follow-up, stop a run and create a uniquely marked temporary file. Finder may open. The test removes only its matching disposable file. Normal tests do not require a model server.
 
@@ -167,11 +171,21 @@ command = "/absolute/path/to/tandem/.build/debug/tandem"
 args = ["mcp", "--tools", "list_apps,get_ui_tree,highlight,wait"]
 ```
 
-- `--tools NAME,NAME` restricts both `tools/list` and `tools/call`. Omitting it enables all 15 default tools, including `run_applescript`. The agent-only `done` tool is always excluded. Call one tool at a time.
+- `--tools NAME,NAME` restricts both `tools/list` and `tools/call`. Omitting it enables all 17 default tools, including `run_applescript`. The agent-only `done` tool is always excluded. Call one tool at a time.
 - Include `get_ui_tree` in `--tools` if you request `press`, `set_value`, `highlight` or `screenshot`. The server rejects a list missing this dependency at startup. For screenshots, use `--vision --tools get_ui_tree,screenshot` and inspect the current window first. The [macOS permissions](#permissions) apply to the process running the server.
-- Only `list_apps`, `highlight` and `wait` run without review. Each change, UI tree and screenshot needs approval in a native dialog on the Mac. Deny is the default. stdin and stdout carry only JSON-RPC. Logs go to stderr.
+- Only `list_apps`, `highlight`, `annotate`, `clear_annotations` and `wait` run without review. Each change, UI tree and screenshot needs approval in a native dialog on the Mac. Deny is the default. stdin and stdout carry only JSON-RPC. Logs go to stderr.
 - `SecretRedactor` masks recognized secrets in results and errors and blacks out matching Accessibility regions before JPEG encoding. The client receives approved content and may forward it to a model. [Review the limits](#safety) before sharing a screen. There is no OCR.
 - Closing stdin, SIGINT or SIGTERM cancels pending review and active work. Tandem waits up to two seconds for tool cleanup, including stopping its AppleScript helper. Cancellation cannot undo actions or stop other processes already launched by a script.
+
+### Teaching marks
+
+Use `annotate` with up to 12 marks total. The following example uses IDs from the latest approved `get_ui_tree` inspection. Omit `replace` to add to the current set. A rejected batch leaves all previous marks intact. Call `clear_annotations` with `{}` to remove them. In MCP the marks last at most until the client session ends.
+
+```json
+{"marks":[{"kind":"circle","id":"e3"},{"kind":"arrow","id":"e4"},{"kind":"label","id":"e5","text":"Choose PNG"}],"replace":true}
+```
+
+For known coordinates, replace `id` with `x` and `y` in global screen points, measured right and down from the primary display’s top left. Coordinates can be negative. A circle also needs `width` and `height` from 1 to 8,192 points. An arrow starts at `from_x`, `from_y` and ends at its target. The start is optional for an element ID. Labels require a single line of up to 64 characters. Text is optional on rings and arrows. Coordinate-only calls work without Accessibility inspection.
 
 ## Architecture
 
