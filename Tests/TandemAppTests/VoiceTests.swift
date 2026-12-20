@@ -70,17 +70,24 @@ struct VoiceTests {
         #expect(!app.isListening && !app.isRunning && app.goal == "Open Calendar")
     }
 
-    @Test func manualDictationCancellationPreservesTheExistingDraft() throws {
+    @Test func cancelledOrEmptyFinalRestoresTheVerbatimDraftAfterAPartial() async throws {
         let app = try model()
-        app.runAfterSpeaking = false
-        app.goal = "Plan the trip"
+        let existingDraft = "  Plan the trip  \n"
 
-        for cancellation in ["cancel", "Never mind!", "Stop."] {
-            let source = TestSpeech()
-            app.beginListening(with: source)
-            source.onFinish?(cancellation)
-            #expect(!app.isListening && !app.isRunning)
-            #expect(app.goal == "Plan the trip")
+        for automatic in [false, true] {
+            app.runAfterSpeaking = automatic
+            for final in ["Cancel.", "..."] {
+                app.goal = existingDraft
+                let source = TestSpeech()
+                app.beginListening(with: source)
+                for _ in 0..<100 where source.text == nil { await Task.yield() }
+                let partial = try #require(source.text)
+                partial("replace this text")
+                #expect(app.goal == "Plan the trip replace this text")
+                source.onFinish?(final)
+                #expect(!app.isListening && !app.isRunning)
+                #expect(app.goal == existingDraft)
+            }
         }
     }
 
