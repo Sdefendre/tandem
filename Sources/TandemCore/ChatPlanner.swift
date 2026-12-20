@@ -62,6 +62,14 @@ final class ChatPlanner: LivePlanner {
     private let onEvent: Trail
     private var streaming: Bool
 
+    static func session(for settings: Settings) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        // The run-level deadline is authoritative. Avoid URLSession's shorter
+        // default request timeout turning a configured long run into a network error.
+        configuration.timeoutIntervalForRequest = TimeInterval(max(1, min(1800, settings.timeoutSeconds)))
+        return URLSession(configuration: configuration)
+    }
+
     private struct SSEReader {
         var iterator: URLSession.AsyncBytes.AsyncIterator
         var afterCR = false
@@ -117,9 +125,9 @@ final class ChatPlanner: LivePlanner {
     }
 
     init(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
-         session: URLSession = URLSession(configuration: .ephemeral), onEvent: @escaping Trail = { _ in }) throws {
+         session: URLSession? = nil, onEvent: @escaping Trail = { _ in }) throws {
         self.onEvent = onEvent
-        self.session = session
+        self.session = session ?? Self.session(for: settings)
         self.streaming = settings.streaming
         self.settings = settings
         endpoint = try settings.provider().completions

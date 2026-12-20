@@ -37,6 +37,15 @@ private let json = #"{"choices":[{"finish_reason":"tool_calls","message":{"role"
 
 @Suite(.serialized) @MainActor
 struct StreamingPlannerTests {
+    @Test func defaultTransportTimeoutMatchesTheConfiguredRunDeadline() {
+        var settings = Settings()
+        settings.timeoutSeconds = 125
+        #expect(ChatPlanner.session(for: settings).configuration.timeoutIntervalForRequest == 125)
+
+        settings.timeoutSeconds = 9_999
+        #expect(ChatPlanner.session(for: settings).configuration.timeoutIntervalForRequest == 1_800)
+    }
+
     private func planner(_ settings: Settings = Settings(), apiKey: String = "",
                          onEvent: @escaping Trail = { _ in }, respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
         let config = URLSessionConfiguration.ephemeral
