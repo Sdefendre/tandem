@@ -12,6 +12,7 @@ struct CoreTests {
             #expect(LocalLaunchRouter.action(for: request) == .openApp("Calendar"))
         }
         #expect(LocalLaunchRouter.action(for: "open up Calendar") == .openApp("Calendar"))
+        #expect(LocalLaunchRouter.action(for: "open Voice Memos") == .openApp("Voice Memos"))
         #expect(Agent.handlesLocally("Open Calendar", settings: Settings()))
         var restricted = Settings()
         restricted.allowedTools = ["get_ui_tree"]
@@ -20,6 +21,11 @@ struct CoreTests {
         for request in ["open Calendar and Mail", "open /Applications/Calendar.app", "open https://example.com", "open Calendar tomorrow", "can you please open my Calendar and make an event", "open unknown app"] {
             #expect(LocalLaunchRouter.action(for: request) == nil)
         }
+    }
+
+    @Test @MainActor func knownLaunchBundleIdentifiersCoverOnlyFilenameMismatches() {
+        #expect(MacExecutor.applicationBundleIdentifiers["Voice Memos"] == "com.apple.VoiceMemos")
+        #expect(MacExecutor.applicationBundleIdentifiers["Calendar"] == nil)
     }
     @Test func conversationContextIsBoundedAndProviderScoped() throws {
         let settings = Settings()

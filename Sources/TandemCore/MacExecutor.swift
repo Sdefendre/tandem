@@ -37,6 +37,11 @@ struct WindowSnapshot {
 final class MacExecutor: Executor {
     static let applicationFolders = ["/System/Applications", "/System/Applications/Utilities", "/Applications",
                                      "/System/Library/CoreServices", NSHomeDirectory() + "/Applications"]
+    /// A display name may differ from an application's on-disk bundle name. Keep this
+    /// narrow so arbitrary `open_app` calls still use the ordinary name and path lookup.
+    static let applicationBundleIdentifiers = [
+        "Voice Memos": "com.apple.VoiceMemos"
+    ]
     var inspectedWindow: WindowTarget? {
         guard AXIsProcessTrusted(), let pid = owner, inspected == pid, desktop.front?.pid == pid,
               let window = window?.element else { return nil }
@@ -276,7 +281,9 @@ final class MacExecutor: Executor {
         guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
         let installed = Self.applicationFolders.map { URL(filePath: $0).appending(path: name + ".app") }
         let running = workspace.runningApplications.first { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }
-        guard let url = running?.bundleURL ?? workspace.urlForApplication(withBundleIdentifier: name)
+        guard let url = running?.bundleURL
+                ?? Self.applicationBundleIdentifiers[name].flatMap(workspace.urlForApplication(withBundleIdentifier:))
+                ?? workspace.urlForApplication(withBundleIdentifier: name)
                 ?? installed.first(where: { FileManager.default.fileExists(atPath: $0.path) }),
               url.pathExtension == "app" else { return failure("Application not found.") }
         do {
