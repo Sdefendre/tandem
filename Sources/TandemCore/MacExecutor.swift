@@ -417,8 +417,18 @@ public enum Agent {
                            corrections: Corrections? = nil,
                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
+        await run(goal: goal, settings: settings, providerKey: { apiKey }, context: context,
+                  corrections: corrections, highlight: highlight, onEvent: onEvent, confirm: confirm)
+    }
+
+    /// A nil result blocks model fallback. An empty key is valid for a keyless provider.
+    package static func run(goal: String, settings: Settings, providerKey: @escaping @MainActor () -> String?,
+                            context: [ConversationTurn] = [], corrections: Corrections? = nil,
+                            highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
+                            onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         if settings.liveVision {
             do {
+                guard let apiKey = providerKey() else { throw AgentError.providerSetup }
                 let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
                 let executor = MacExecutor()
                 executor.highlight = highlight
@@ -431,11 +441,13 @@ public enum Agent {
             }
         }
         return await AgentLoop.run(prepare: {
-            try await prepare(goal: goal, settings: settings, apiKey: apiKey, context: context, highlight: highlight, onEvent: onEvent)
+            try await prepare(goal: goal, settings: settings, providerKey: providerKey,
+                              context: context, highlight: highlight, onEvent: onEvent)
         }, settings: settings, corrections: corrections, onEvent: onEvent, confirm: confirm)
     }
 
-    private static func prepare(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn],
+    private static func prepare(goal: String, settings: Settings, providerKey: @MainActor () -> String?,
+                                context: [ConversationTurn],
                                 highlight: @escaping @MainActor (CGPoint, String) -> Void,
                                 onEvent: @escaping Trail) async throws -> (any Planner, any Executor) {
         if let action = LocalCommandRouter.shared.routeLaunch(goal, settings: settings) {
@@ -448,6 +460,7 @@ public enum Agent {
             return (LocalFastPathPlanner(route.action), executor)
         }
         try Task.checkCancellation()
+        guard let apiKey = providerKey() else { throw AgentError.providerSetup }
         do {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
             let executor = MacExecutor()

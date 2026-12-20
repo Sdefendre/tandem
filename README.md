@@ -73,7 +73,7 @@ To redirect a run without cancelling it, click the microphone beside **Revise** 
 
 A follow-up includes recent completed requests and answers for the current endpoint, model and tool profile, up to eight turns and 2,500 characters. **New task** clears the in-memory history across providers. The panel menu shows the current model and host. [Live local window vision](docs/live-vision.md) requires a vision-capable local model and explicit approval for each selected frame.
 
-Simple launch requests such as “Open Calendar” use a local list of known applications in Act mode. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
+In Act mode, Tandem tries local commands before looking up a provider key. These include shortcuts such as “copy”, scrolling and pressing a uniquely matched control. The usual approval prompts still apply. Simple launch requests such as “Open Calendar” use a local list of known applications. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
 
 ### Troubleshooting voice input
 

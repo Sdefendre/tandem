@@ -32,6 +32,33 @@ private final class Recorder: Executor {
 
 @MainActor
 struct LocalCommandRouterTests {
+    @Test func localShortcutsSkipProviderLookupButRestrictedAndUnmatchedGoalsCannot() async {
+        var settings = Settings()
+        settings.allowedTools = ["key_combo"]
+        var lookups = 0
+        var reviewed = [Action]()
+        var stops = [String]()
+        defer { Agent.resetLocalHistory() }
+        func submit(_ goal: String) async -> Bool {
+            await Agent.run(goal: goal, settings: settings, providerKey: {
+                lookups += 1
+                return nil
+            }, onEvent: { if case .stopped(let reason) = $0 { stops.append(reason) } },
+               confirm: { action, _, _ in reviewed.append(action); return false })
+        }
+
+        #expect(!(await submit("copy")))
+        #expect(lookups == 0)
+        #expect(reviewed == [.keyCombo("cmd+c")])
+        #expect(stops == ["Approval declined."])
+        settings.allowedTools = ["list_apps"]
+        #expect(!(await submit("copy")))
+        #expect(!(await submit("Is Finder running?")))
+        #expect(lookups == 2)
+        #expect(reviewed.count == 1)
+        #expect(stops.suffix(2) == [AgentError.providerSetup.localizedDescription, AgentError.providerSetup.localizedDescription])
+    }
+
     @Test func commonLaunchReplacesPreviousRepeatAndDeniedCommandsDoNot() async {
         let local = router(apps: ["Calendar"])
         _ = await local.route("scroll down")
