@@ -229,10 +229,12 @@ final class AppModel {
             if !Agent.handlesLocally(text, settings: settings) {
                 await handFocusToTarget()
             }
+            let succeeded: Bool
             if Task.isCancelled {
                 record(.stopped("Stopped before starting."))
+                succeeded = false
             } else {
-                _ = await Agent.run(
+                succeeded = await Agent.run(
                     goal: text, settings: settings, providerKey: { self.providerKey(for: settings, draft: draft) },
                     context: activeScope.flatMap { conversations[$0] } ?? [],
                     corrections: corrections,
@@ -240,7 +242,7 @@ final class AppModel {
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
             }
-            runEnded()
+            runEnded(succeeded: succeeded)
         }
     }
 
@@ -296,8 +298,15 @@ final class AppModel {
         try? await Task.sleep(for: .milliseconds(250))
     }
 
-    private func runEnded() {
+    private func runEnded(succeeded: Bool) {
         resolveApproval(false)
+        // Failures and declined reviews can end a run without going through stop().
+        // Release the mic and keep only the words already heard, in spoken order.
+        if !succeeded && isCorrecting {
+            let partial = Self.dictatedWords(correctionDraft)
+            stopListening()
+            if let partial { spoken.append((partial, true)) }
+        }
         runTask = nil
         acting = false
         isRunning = false
@@ -524,6 +533,13 @@ final class AppModel {
         AppleSpeechTranscriber(endOnSilence: runAfterSpeaking || isRunning, requiresOnDevice: isRunning)
     }
 
+    private static func dictatedWords(_ transcript: String) -> String? {
+        let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard words.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+        let command = words.lowercased().trimmingCharacters(in: .punctuationCharacters)
+        return ["cancel", "stop", "never mind", "nevermind"].contains(command) ? nil : words
+    }
+
     func beginListening(with source: any SpeechTranscriber) {
         guard !isListening, !isStopping else { return }
         let correcting = isRunning
@@ -539,15 +555,7 @@ final class AppModel {
         source.onFinish = { [weak self, weak source] final in
             guard let self, let source, self.transcriber === source else { return }
             self.stopListening()
-            let spoken = final.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard spoken.contains(where: { $0.isLetter || $0.isNumber }) else {
-                if !correcting { self.goal = originalDraft }
-                return
-            }
-            let command = spoken.lowercased().trimmingCharacters(in: .punctuationCharacters)
-            // A standalone voice cancellation always discards the utterance. In
-            // manual-draft mode it must not insert "cancel" into an existing draft.
-            if ["cancel", "stop", "never mind", "nevermind"].contains(command) {
+            guard let spoken = Self.dictatedWords(final) else {
                 if !correcting { self.goal = originalDraft }
                 return
             }

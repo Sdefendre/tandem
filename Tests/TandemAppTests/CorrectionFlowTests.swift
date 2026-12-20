@@ -9,17 +9,18 @@ private final class SpokenCorrection: SpeechTranscriber {
     var text: (@MainActor @Sendable (String) -> Void)?
     var error: (@MainActor @Sendable (String) -> Void)?
     var failure: Error?
+    private(set) var stopped = false
     func start(onText: @escaping @MainActor @Sendable (String) -> Void,
                onError: @escaping @MainActor @Sendable (String) -> Void) async throws {
         if let failure { throw failure }
         text = onText
         error = onError
     }
-    func stop() {}
+    func stop() { stopped = true }
 }
 
 /// Drives the real panel model, run loop and chat planner against a loopback provider.
-/// The only tool offered is `wait`, so no run can change the desktop.
+/// The provider is offered only `wait`. The opt-in local shortcut test declines its review.
 @MainActor @Suite(.serialized)
 struct CorrectionFlowTests {
     private let provider: LoopbackProvider
@@ -93,6 +94,60 @@ struct CorrectionFlowTests {
             == ["Use the March report instead", "and keep the window open"])
         #expect(!app.trail.contains { $0.kind == .stopped })
         try await finishStopped()
+    }
+
+    @Test(arguments: ["Open Calculator instead", "Cancel.", ""])
+    func failedRunStopsCorrectionCaptureAndIgnoresLateSpeech(partial: String) async throws {
+        try await startRun()
+        defer { provider.stop() }
+        speak("Check Finder first")
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.text != nil }
+        let late = try #require(source.onFinish)
+        source.text?(partial)
+
+        // Fail the in-flight request without pressing Stop or ending dictation.
+        provider.reply("{}")
+        try await until { !app.isRunning }
+        #expect(app.trail.last?.kind == .stopped)
+        #expect(source.stopped && !app.isListening && !app.isCorrecting)
+        #expect(app.correctionDraft.isEmpty)
+        let expected = partial == "Open Calculator instead"
+            ? "Check Finder first Open Calculator instead" : "Check Finder first"
+        #expect(app.goal == expected)
+        source.text?("Unrelated words")
+        late("Open Mail")
+        #expect(app.goal == expected && !app.isRunning)
+        #expect(provider.requests.count == 1)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_LOCAL_E2E"] == "1"))
+    func decliningReviewStopsCorrectionCapture() async throws {
+        defer {
+            app.stop()
+            app.hidePanel()
+            provider.stop()
+        }
+        var settings = app.settings
+        settings.allowedTools = ["key_combo"]
+        app.updateSettings(settings)
+        app.goal = "copy"
+        app.submit()
+        try await until { app.pending != nil }
+        try #require(app.pending?.action == .keyCombo("cmd+c"))
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.text != nil }
+        let late = try #require(source.onFinish)
+        source.text?("Open Calculator instead")
+        app.resolveApproval(false)
+        try await until { !app.isRunning }
+        #expect(app.trail.last?.detail == "Approval declined.")
+        #expect(source.stopped && !app.isListening && !app.isCorrecting)
+        late("Open Mail")
+        #expect(app.goal == "Open Calculator instead" && !app.isRunning)
+        #expect(provider.requests.isEmpty)
     }
 
     @Test func stopDiscardsQueuedCorrections() async throws {
