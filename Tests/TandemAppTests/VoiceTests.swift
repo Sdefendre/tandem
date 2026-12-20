@@ -22,6 +22,99 @@ struct VoiceTests {
         AppModel(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
     }
 
+    private func reviewModel(_ provider: LoopbackProvider) async throws -> AppModel {
+        _ = NSApplication.shared
+        let app = try model()
+        app.runAfterSpeaking = false
+        var settings = app.settings
+        settings.baseURL = try await provider.start()
+        settings.allowedTools = ["wait", "get_ui_tree"]
+        app.updateSettings(settings)
+        return app
+    }
+
+    private func until(_ ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !ready() {
+            guard ContinuousClock.now < deadline else { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test(arguments: ["kept", "edited", "removed", "changed", "retyped", "hide", "reset", "escape",
+                      "stop", "new dictation", "switch to typing", "stale"])
+    func reviewedDraftOnlyOffersTheOriginalCurrentPointer(_ scenario: String) async throws {
+        let provider = try LoopbackProvider()
+        let app = try await reviewModel(provider)
+        defer { app.stop(); app.hidePanel(); provider.stop() }
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(tag: 1)) }, read: { _ in nil })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in
+            PointerElement(role: "AXButton", subrole: nil, label: "Save", frame: CGRect(x: 0, y: 0, width: 20, height: 20))
+        })
+        let source = TestSpeech()
+        app.beginListening(with: source, session: session)
+        source.onFinish?("Explain this one")
+        #expect(!app.isRunning && !app.isListening && app.goal == "Explain this one")
+        #expect(provider.requests.isEmpty && app.pending == nil)
+        switch scenario {
+        case "edited": app.goal = "Please explain this one."
+        case "removed": app.goal = "Explain Save"
+        case "changed": app.goal = "Explain that button"
+        case "retyped":
+            app.goal = ""
+            app.goal = "Explain this one"
+        case "hide": app.hidePanel()
+        case "reset":
+            app.resetSession()
+            app.goal = "Explain this one"
+        case "escape": app.escapePressed(at: 10)
+        case "stop": app.stop()
+        case "new dictation":
+            let next = TestSpeech()
+            app.beginListening(with: next)
+            next.onFinish?("Cancel")
+        case "switch to typing":
+            app.beginListening(with: TestSpeech())
+            app.toggleListening()
+        case "stale": cache.invalidate(42)
+        default: break
+        }
+        app.submit()
+        try await until { app.pending != nil || !provider.requests.isEmpty }
+        if scenario == "kept" || scenario == "edited" {
+            #expect(app.pending?.action == .getUITree)
+            #expect(provider.requests.isEmpty)
+        } else {
+            #expect(app.pending == nil)
+            #expect(provider.requests.count == 1 && !provider.requests[0].contains("Pointer context"))
+        }
+        app.stop()
+        try await until { !app.isRunning }
+    }
+
+    @Test func correctionArrowAcceptsLiteralCancellationWordsButAnAutomaticFinalCancels() async throws {
+        let provider = try LoopbackProvider()
+        let app = try await reviewModel(provider)
+        defer { app.stop(); provider.stop() }
+        app.goal = "Wait"
+        app.submit()
+        try await until { !provider.requests.isEmpty }
+        for words in ["cancel", "stop", "never mind"] {
+            let source = TestSpeech()
+            app.beginListening(with: source)
+            source.onFinish?(words)
+            #expect(app.corrections.pending.isEmpty)
+            let explicit = TestSpeech()
+            app.beginListening(with: explicit)
+            try await until { explicit.text != nil }
+            explicit.text?(words)
+            app.submitDictation()
+            #expect(app.corrections.drain() == [words])
+        }
+        app.stop()
+        try await until { !app.isRunning }
+    }
+
     @Test func cancellationDisarmsLateResults() throws {
         let app = try model()
         #expect(app.runAfterSpeaking)

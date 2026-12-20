@@ -1,7 +1,7 @@
 import Foundation
 
 // Keep a key on its configured origin, even if a reverse proxy redirects.
-private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
@@ -413,6 +413,19 @@ final class ChatPlanner: LivePlanner {
             unwrapped = report
         }
         return String(unwrapped.prefix(4096))
+    }
+
+    /// A pointer label is window text. Review it locally before adding it to this
+    /// request, without treating it as an instruction or as an approved action.
+    func include(_ pointer: PointerContext, executor: Executor, confirm: Approval) async throws {
+        guard settings.permits("get_ui_tree"), pointer.isCurrent() else { return }
+        let target = executor.context(for: .getUITree)
+        let reason = "Share the pointed control’s label, role and position from \(target) with the configured provider?"
+        onEvent(.confirmation(.getUITree, reason))
+        guard await confirm(.getUITree, reason, nil) else { throw AgentError.declined }
+        try Task.checkCancellation()
+        guard executor.context(for: .getUITree) == target, pointer.isCurrent() else { throw AgentError.windowChanged }
+        Self.appendUser(&messages, pointer.annotation)
     }
 
     /// Called only at a step boundary, after the previous tool result, so the

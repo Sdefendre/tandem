@@ -1,7 +1,7 @@
 import ApplicationServices
 import Foundation
 
-struct UIAttributes: Equatable {
+struct UIAttributes: Hashable {
     var role: String
     var title = ""
     var value = ""
@@ -102,11 +102,48 @@ struct WindowReference: @unchecked Sendable {
 
 struct AXSnapshot: @unchecked Sendable {
     let tree: UITree<AXUIElement>
+    let selection: FocusedSelection
+}
+
+/// Used only by the repeat guard. UIAttributes also drives target checks and UIDiff.
+enum FocusedSelection: Equatable {
+    case nonText
+    case range(NSRange)
+    case unavailable
+
+    static func read<Node>(in tree: UITree<Node>, range: (Node) -> NSRange?) -> Self {
+        guard !tree.incomplete else { return .unavailable }
+        let focused = tree.descriptions.filter { $0.value.focused }
+        guard focused.count == 1, let (id, info) = focused.first,
+              let node = tree.elements[id] else { return .unavailable }
+        if let selection = range(node) { return .range(selection) }
+        // A custom editor can expose a generic role. Only assume no caret for
+        // controls with known non-editing roles.
+        switch info.role {
+        case "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton",
+             "AXMenuItem", "AXSlider", "AXScrollBar", "AXLink", "AXDisclosureTriangle":
+            return .nonText
+        default: return .unavailable
+        }
+    }
 }
 
 enum AXReader {
-    nonisolated static func snapshot(_ window: WindowReference) async -> AXSnapshot {
-        AXSnapshot(tree: UITree(root: window.element, attributes: attributes, children: treeChildren))
+    nonisolated static func snapshot(_ window: WindowReference, includeSelection: Bool) async -> AXSnapshot {
+        let tree = UITree(root: window.element, attributes: attributes, children: treeChildren)
+        let selection = includeSelection ? FocusedSelection.read(in: tree) { node in
+            selectedRange(read(node, kAXSelectedTextRangeAttribute))
+        } : .unavailable
+        return AXSnapshot(tree: tree, selection: selection)
+    }
+
+    static func selectedRange(_ value: CFTypeRef?) -> NSRange? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(value as! AXValue, .cfRange, &range),
+              range.location >= 0, range.location != NSNotFound,
+              range.length >= 0, range.length < NSNotFound - range.location else { return nil }
+        return NSRange(location: range.location, length: range.length)
     }
 
     static func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {

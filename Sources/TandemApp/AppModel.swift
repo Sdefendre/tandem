@@ -28,7 +28,7 @@ final class AppModel {
     private(set) var settings: AgentSettings
     private(set) var hotKey: HotKeySpec
     var guideOnly = false {
-        didSet { if oldValue != guideOnly { Agent.resetLocalHistory() } }
+        didSet { if oldValue != guideOnly { draftPointer = nil; Agent.resetLocalHistory() } }
     }
     var runAfterSpeaking: Bool {
         didSet { defaults.set(runAfterSpeaking, forKey: Keys.runAfterSpeaking) }
@@ -45,7 +45,12 @@ final class AppModel {
         return profile
     }
 
-    var goal = ""
+    var goal = "" {
+        didSet {
+            // Re-typing a removed reference must not resurrect an abandoned target.
+            if draftPointer?.matches(goal) == false { draftPointer = nil }
+        }
+    }
     var notice: String?
     var hotKeyError: String?
     private(set) var trail: [TrailEntry] = []
@@ -72,6 +77,8 @@ final class AppModel {
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var target: NSRunningApplication?
     @ObservationIgnored private var transcriber: (any SpeechTranscriber)?
+    @ObservationIgnored private var preload: DictationPreload?
+    @ObservationIgnored private var draftPointer: PointerContext?
     @ObservationIgnored private var lastEscape: TimeInterval = 0
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
@@ -212,7 +219,11 @@ final class AppModel {
         annotations.clear()
         notice = nil
         revisionContext = nil
-        stopListening()
+        var pointer = finishListening(.submitted)
+        if let draftPointer, draftPointer.matches(text), draftPointer.isCurrent() {
+            pointer = draftPointer
+        }
+        draftPointer = nil
         let settings = runSettings
         let draft = goal
         captureTarget()
@@ -240,7 +251,7 @@ final class AppModel {
                 succeeded = await Agent.run(
                     goal: text, settings: settings, providerKey: { self.providerKey(for: settings, draft: draft) },
                     context: activeScope.flatMap { conversations[$0] } ?? [],
-                    corrections: corrections,
+                    corrections: corrections, pointer: pointer,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     overlay: annotations,
                     onEvent: { event in self.record(event) },
@@ -251,7 +262,8 @@ final class AppModel {
     }
 
     func stop() {
-        guard isRunning, !isStopping else { return }
+        guard isRunning else { return stopListening() }
+        guard !isStopping else { return }
         Callout.shared.hide()
         annotations.clear()
         isStopping = true
@@ -281,10 +293,9 @@ final class AppModel {
         guard isListening else { return }
         if isCorrecting {
             let text = correctionDraft
-            stopListening()
-            return acceptCorrection(text)
+            let pointer = finishListening(isRunning ? .submitted : .cancelled)
+            return acceptCorrection(text, pointer: pointer)
         }
-        stopListening()
         submit()
     }
 
@@ -305,6 +316,8 @@ final class AppModel {
 
     private func runEnded(succeeded: Bool) {
         resolveApproval(false)
+        // An unfinished correction can become a follow-up draft, never a pointer to this run.
+        if isCorrecting { preload?.finish(.cancelled) }
         // Failures and declined reviews can end a run without going through stop().
         // Release the mic and keep only the words already heard, in spoken order.
         if !succeeded && isCorrecting {
@@ -336,12 +349,12 @@ final class AppModel {
 
     /// A correction joins the running task at its next step. Once the task has ended,
     /// it becomes an editable follow-up draft and never starts a run by itself.
-    private func acceptCorrection(_ text: String) {
+    private func acceptCorrection(_ text: String, pointer: PointerContext?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains(where: { $0.isLetter || $0.isNumber }) else { return }
         let clipped = String(trimmed.prefix(1_000))
         guard isRunning else { return offerAsFollowUp([clipped]) }
-        corrections.add(clipped)
+        corrections.add(trimmed, pointer: pointer)
         spoken.append((clipped, false))
     }
 
@@ -509,7 +522,7 @@ final class AppModel {
 
     func escapePressed(at time: TimeInterval) {
         // A spoken correction is cancelled by the first press, which still counts toward stopping the run.
-        if isListening { stopListening() }
+        if isListening || draftPointer != nil { stopListening() }
         guard isRunning else { return }
         if time - lastEscape <= 1 {
             lastEscape = 0
@@ -530,7 +543,6 @@ final class AppModel {
             if isRunning { notice! += " Open Tandem Permissions after the task." } else { showPermissions() }
             return
         }
-        AXLiveCache.shared.warmFrontmost()
         beginListening(with: makeTranscriber())
     }
 
@@ -547,7 +559,7 @@ final class AppModel {
         return ["cancel", "stop", "never mind", "nevermind"].contains(command) ? nil : words
     }
 
-    func beginListening(with source: any SpeechTranscriber) {
+    func beginListening(with source: any SpeechTranscriber, session: DictationPreload = DictationPreload()) {
         guard !isListening, !isStopping else { return }
         let correcting = isRunning
         // Keep the editable draft verbatim so a cancelled or empty final result
@@ -555,32 +567,45 @@ final class AppModel {
         let originalDraft = goal
         let prefix = correcting ? "" : goal.trimmingCharacters(in: .whitespacesAndNewlines)
         let automatic = runAfterSpeaking
+        draftPointer = nil
+        preload = session
+        if let apple = source as? AppleSpeechTranscriber {
+            apple.onDeviceStart = { [weak session] in session?.start() }
+        } else {
+            session.start()
+        }
         transcriber = source
         isListening = true
         isCorrecting = correcting
         if !correcting { notice = nil }
         source.onFinish = { [weak self, weak source] final in
-            guard let self, let source, self.transcriber === source else { return }
-            self.stopListening()
+            guard let self, let source, self.transcriber === source, self.preload === session else { return }
             guard let spoken = Self.dictatedWords(final) else {
+                self.stopListening()
                 if !correcting { self.goal = originalDraft }
                 return
             }
-            if correcting { return self.acceptCorrection(spoken) }
+            session.heard(spoken)
+            if correcting {
+                self.correctionDraft = spoken
+                return self.submitDictation()
+            }
             self.goal = prefix.isEmpty ? spoken : prefix + " " + spoken
             if automatic { self.submit() }
+            else { self.draftPointer = self.finishListening(.draft) }
         }
         Task { [weak self, weak source] in
-            guard let self, let source, self.transcriber === source else { return }
+            guard let self, let source, self.transcriber === source, self.preload === session else { return }
             do {
                 try await source.start(
                     onText: { [weak self, weak source] text in
-                        guard let self, let source, self.transcriber === source else { return }
+                        guard let self, let source, self.transcriber === source, self.preload === session else { return }
+                        session.heard(text)
                         if correcting { self.correctionDraft = text; return }
                         self.goal = prefix.isEmpty ? text : prefix + " " + text
                     },
                     onError: { [weak self, weak source] message in
-                        guard let self, let source, self.transcriber === source else { return }
+                        guard let self, let source, self.transcriber === source, self.preload === session else { return }
                         let partial = self.correctionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                         self.stopListening()
                         self.notice = message
@@ -591,7 +616,7 @@ final class AppModel {
                     })
                 if self.transcriber !== source { source.stop() }
             } catch {
-                guard self.transcriber === source else { return }
+                guard self.transcriber === source, self.preload === session else { return }
                 self.notice = (error as? SpeechError)?.errorDescription ?? "Couldn't start dictation."
                 self.stopListening()
             }
@@ -599,19 +624,27 @@ final class AppModel {
     }
 
     func stopListening() {
+        draftPointer = nil
+        _ = finishListening(.cancelled)
+    }
+
+    private func finishListening(_ outcome: DictationPreload.Outcome) -> PointerContext? {
         let source = transcriber
         transcriber = nil
+        let pointer = preload?.finish(outcome)
+        preload = nil
         isListening = false
         isCorrecting = false
         correctionDraft = ""
         source?.onFinish = nil
         source?.stop()
+        return pointer
     }
 
     // MARK: Settings
 
     func updateSettings(_ new: AgentSettings) {
-        if settings != new { Agent.resetLocalHistory() }
+        if settings != new { draftPointer = nil; Agent.resetLocalHistory() }
         settings = new
         if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }
     }
