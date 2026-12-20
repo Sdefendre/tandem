@@ -1,7 +1,7 @@
 import Foundation
 
 // Keep a key on its configured origin, even if a reverse proxy redirects.
-private final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,

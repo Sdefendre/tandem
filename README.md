@@ -75,6 +75,8 @@ A follow-up includes recent completed requests and answers for the current endpo
 
 In Act mode, Tandem tries local commands before looking up a provider key. These include shortcuts such as “copy”, scrolling and pressing a uniquely matched control. The usual approval prompts still apply. Simple launch requests such as “Open Calendar” use a local list of known applications. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
 
+**Optional Gemini Decision 2 routing.** Start the app or CLI with a nonempty `GEMINI_API_KEY` in its process environment to enable it. Unset the variable and restart to disable it. When local matching misses, Tandem may send Google the current request text once, even with a local planner. Tandem masks recognized secrets and excludes conversation history, window contents, Accessibility data and screenshots. A match needs at least 80% confidence and passes the usual local checks and approvals. A miss, error or one-second timeout falls back to your configured planner. Live vision skips this step.
+
 ### Troubleshooting voice input
 
 | Symptom | What to check |
@@ -190,7 +192,7 @@ The planner requests one typed action at a time with parallel calls disabled. Bo
 
 ## Safety
 
-- The app stores API keys in the macOS Keychain by validated base URL. A rebuilt ad-hoc app may need renewed access. Other settings use local preferences. The CLI reads a named variable only when requested. Use HTTPS except for a trusted loopback server.
+- The app stores planner keys in the macOS Keychain by validated base URL. A rebuilt ad-hoc app may need renewed access. Other settings use local preferences. The CLI reads the planner key from the variable named by `--key-env`. Both the app and CLI use `GEMINI_API_KEY` for optional Decision 2 routing. Use HTTPS except for a trusted loopback server.
 - The selected provider receives your goal, instructions and tool results. These can include app names, window text, document contents, script output and approved screenshots. Standard secure AX text fields are skipped, but other sensitive content may be visible. Close private windows first.
 - Before each request, Tandem masks common API keys (`sk-`, `xai-`, `ghp_`, `github_pat_`, `AKIA`, `AIza`, `xox…-`, `xapp-` and similar), JWTs, PEM and PGP private keys, US Social Security numbers and Luhn-valid cards in common groupings. This includes text in decoded tool arguments, even if it looks like an image attachment. Tandem refuses model names that match a secret pattern.
 - Tandem checks Accessibility titles and values separately and looks for secrets split across sibling fields. Private-key blocks can span lines in the same window. A split inside a card group, a split across unrelated controls or a continuation after an already valid token can go undetected. Joining fields can also mask ordinary text.

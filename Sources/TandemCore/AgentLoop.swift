@@ -124,11 +124,10 @@ enum AgentLoop {
                         guard !result.failed else { throw AgentError.windowChanged }
                         try await live.start()
                     }
-                    if planner is LocalFastPathPlanner {
+                    if let local = planner as? LocalFastPathPlanner {
                         // A local command has exactly one attempt and no model to recover from failure.
                         if result.failed { onEvent(.stopped(result.text)) }
-                        else if case .openApp(let name) = action { onEvent(.finished("Opened \(name).")) }
-                        else { onEvent(.finished("Handled locally without a model call.")) }
+                        else { onEvent(.finished(local.completion)) }
                         return !result.failed
                     }
                     planner.observe(result)
