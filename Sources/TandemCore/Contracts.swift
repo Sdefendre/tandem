@@ -146,9 +146,12 @@ public struct ChangeReport: Sendable, Equatable {
     public let summary: String
     /// Change counts and kinds only, never window text, so logs may record it.
     public let counts: String
+    /// True only when UIDiff found at least one difference, even if its text is withheld.
+    let hasChanges: Bool
 
     var withheld: ChangeReport {
-        ChangeReport(summary: summary == counts ? counts : counts + "; text withheld pending approval", counts: counts)
+        ChangeReport(summary: hasChanges ? counts + "; text withheld pending approval" : counts,
+                     counts: counts, hasChanges: hasChanges)
     }
 }
 
