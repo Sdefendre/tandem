@@ -6,6 +6,16 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct PanelTests {
+    @Test func finishedEvidenceReplacesTheStreamedAnswer() throws {
+        let app = AppModel(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        let summary = "Saved.\nFinished — last verified change: 1 change (1 title); text withheld pending approval"
+        app.record(.assistantText("Saved."))
+        app.record(.call(.done("Saved.")))
+        app.record(.finished(summary))
+        #expect(app.trail.map(\.detail) == [summary])
+        #expect(app.trail.last?.kind == .finished)
+    }
+
     @Test func pointerTakeover() {
         #expect(!Input.pointerMoved(from: .zero, to: CGPoint(x: 1, y: -1)))
         #expect(Input.pointerMoved(from: .zero, to: CGPoint(x: 6, y: 6)))
