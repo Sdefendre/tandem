@@ -221,7 +221,8 @@ struct VoiceTests {
         print("Voice fixture final to verified Calculator focus", start.duration(to: .now))
         #expect(!app.isRunning)
         #expect(app.trail.filter { $0.kind == .call }.map(\.detail) == ["Calculator"])
-        #expect(app.trail.last?.detail == "Opened Calculator.")
+        #expect(app.trail.last?.detail == "Opened Calculator.\n"
+                + "Finished — no observed change: no desktop action produced a verified UI change.")
         #expect(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator")
         finish("Open Calendar")
         #expect(!app.isRunning)

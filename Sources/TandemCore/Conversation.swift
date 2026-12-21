@@ -1,8 +1,8 @@
 import Foundation
 
 /// A small, provider-scoped record of completed requests. It deliberately contains
-/// only the request and the final report: UI observations, screenshots, tool calls,
-/// and credentials never cross task boundaries.
+/// only the request and final report, which may include a disclosed change summary.
+/// Raw UI trees, screenshots and tool calls stay within the task.
 public struct ConversationTurn: Codable, Sendable, Equatable {
     public let request: String
     public let report: String

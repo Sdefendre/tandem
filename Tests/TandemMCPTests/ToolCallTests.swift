@@ -144,7 +144,7 @@ extension ToolCallTests {
     @Test func reviewedActionRunsExactlyOnceAndSharesOnlyDisclosedChanges() async throws {
         for allowTree in [true, false] {
             let executor = Recorder()
-            let report = ChangeReport(summary: "1 change: hello \(fakeKey)", counts: "1 change")
+            let report = ChangeReport(summary: "1 change: hello \(fakeKey)", counts: "1 change", hasChanges: true)
             executor.response = ActionResult(report.summary, change: report)
             var settings = Settings()
             if !allowTree { settings.allowedTools = ["type_text"] }

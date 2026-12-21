@@ -61,7 +61,7 @@ enum UIDiff {
         var count = 1
     }
 
-    static func plain(_ text: String) -> ChangeReport { ChangeReport(summary: text, counts: text) }
+    static func plain(_ text: String) -> ChangeReport { ChangeReport(summary: text, counts: text, hasChanges: false) }
 
     /// `redact` runs on each full title and value before it is cut to an excerpt or the summary to its cap.
     static func report(_ before: WindowState?, _ after: WindowState?,
@@ -95,7 +95,7 @@ enum UIDiff {
         if changes.count > listLimit { listed += "; and \(changes.count - listLimit) more" }
         var summary = total + ": " + listed
         if summary.count > lengthLimit { summary = String(summary.prefix(lengthLimit - 1)) + "…" }
-        return ChangeReport(summary: summary, counts: total + " (" + tally.joined(separator: ", ") + ")")
+        return ChangeReport(summary: summary, counts: total + " (" + tally.joined(separator: ", ") + ")", hasChanges: true)
     }
 
     /// Groups elements by role plus AXIdentifier when the app sets one, else by role plus title. Within a

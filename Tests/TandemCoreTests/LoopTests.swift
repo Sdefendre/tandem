@@ -8,6 +8,9 @@ final class Fixture: Planner, Executor {
     var actions = [Action]()
     var calls = [Action]()
     var results = [ActionResult]()
+    var responses = [ActionResult]()
+    var changes = [String]()
+    var completion: String?
     var statuses = [ToolStatus]()
     var cancelAfterExecution = false
     var reason = ""
@@ -30,19 +33,101 @@ final class Fixture: Planner, Executor {
         actions.append(action)
         if case .wait(let ms) = action { try await Task.sleep(for: .milliseconds(ms)) }
         if cancelAfterExecution { withUnsafeCurrentTask { $0?.cancel() } }
+        if !responses.isEmpty { return responses.removeFirst() }
         return ActionResult("ok", failed: failExecution)
     }
 
     func run(planner: Planner? = nil, approval: @escaping Approval = { _, _, _ in false }) async -> Bool {
         await AgentLoop.run(planner: planner ?? self, executor: self, settings: settings, onEvent: { event in
             if case .call(let action) = event { self.calls.append(action) }
-            if case .result(_, let status, _) = event { self.statuses.append(status) }
+            if case .result(_, let status, let change) = event {
+                self.statuses.append(status)
+                if let change { self.changes.append(change.summary) }
+            }
+            if case .finished(let message) = event { self.completion = message }
             if case .stopped(let message) = event { self.reason = message }
         }, confirm: approval)
     }
 }
 
 struct LoopTests {
+    private let unverified = "Finished — no observed change: no desktop action produced a verified UI change."
+
+    private func titleChange(_ title: String, partial: Bool = false) -> ChangeReport {
+        func window(_ name: String) -> WindowState {
+            WindowState(app: 1, window: WindowID(tag: 1), nodes: [UIAttributes(role: "AXWindow", title: name)],
+                        incomplete: partial)
+        }
+        return UIDiff.report(window("Draft"), window(title))
+    }
+
+    @Test @MainActor func completionCitesOnlyTheLastVerifiedChange() async {
+        let fixture = Fixture([.press("e1"), .press("e2"), .getUITree, .done("Saved")])
+        let latest = titleChange("Saved", partial: true)
+        fixture.responses = [ActionResult("ok", change: titleChange("Edited")), ActionResult("ok", change: latest)]
+        #expect(await fixture.run { _, _, _ in true })
+        #expect(fixture.completion == "Saved\nFinished — last verified change: \(latest.summary)")
+    }
+
+    @Test @MainActor func completionFlagsUnchangedInconclusiveAndMissingComparisons() async {
+        for report in [UIDiff.plain(UIDiff.unchanged), UIDiff.plain(UIDiff.partialUnchanged), UIDiff.report(nil, nil), nil] {
+            let fixture = Fixture([.press("e1"), .done("Done")])
+            fixture.expectsExecution = true
+            fixture.responses = [ActionResult("ok", change: report)]
+            #expect(await fixture.run { _, _, _ in true })
+            #expect(fixture.completion == "Done\n\(unverified)")
+        }
+    }
+
+    @Test @MainActor func completionDistinguishesEarlierChangeFromFinalChange() async {
+        let changed = ActionResult("ok", change: titleChange("Edited"))
+        let unchanged = ActionResult("ok", change: UIDiff.plain(UIDiff.unchanged))
+        for changedLast in [true, false] {
+            let fixture = Fixture([.press("e1"), .press("e2"), .listApps, .done("Done")])
+            fixture.responses = changedLast ? [unchanged, changed] : [changed, unchanged]
+            #expect(await fixture.run { _, _, _ in true })
+            let warning = changedLast ? "" : "\nFinal desktop action: no observed change."
+            #expect(fixture.completion == "Done\nFinished — last verified change: 1 change: window title 'Draft' -> 'Edited'" + warning)
+        }
+    }
+
+    @Test @MainActor func failedStepCannotSupplyEvidenceEvenWhenDoneIsAllowed() async {
+        let fixture = Fixture([.press("e1"), .done("Blocked")])
+        fixture.expectsExecution = true
+        fixture.acceptsEarlyDone = true
+        fixture.responses = [ActionResult("failed", failed: true, change: titleChange("Edited"))]
+        #expect(await fixture.run { _, _, _ in true })
+        #expect(fixture.completion == "Blocked\n\(unverified)")
+    }
+
+    @Test @MainActor func completionRespectsRedactionAndWithholding() async {
+        let change = titleChange("sk-" + String(repeating: "x", count: 25))
+        for action in [Action.press("e1"), .keyCombo("tab")] {
+            let fixture = Fixture([action, .done("Done")])
+            fixture.responses = [ActionResult("ok", change: change)]
+            #expect(await fixture.run { _, _, _ in true })
+            let expected = action == .press("e1") ? "1 change: window title 'Draft' -> '[REDACTED_API_KEY]'"
+                : "1 change (1 title); text withheld pending approval"
+            #expect(fixture.changes == [expected])
+            #expect(fixture.completion == "Done\nFinished — last verified change: \(expected)")
+        }
+    }
+
+    @Test @MainActor func readOnlyAndGuideCompletionsStayUnchanged() async {
+        let fixture = Fixture([.listApps, .getUITree, .highlight("e1"), .annotate([.circle(id: "e1")]),
+                               .clearAnnotations, .screenshot, .wait(milliseconds: 0), .done("Look here.")])
+        fixture.settings.allowedTools = Settings.readOnlyTools
+        fixture.settings.vision = true
+        #expect(await fixture.run { _, _, _ in true })
+        #expect(fixture.completion == "Look here.")
+    }
+
+    @Test @MainActor func localLaunchAlsoReportsMissingUIEvidence() async {
+        let fixture = Fixture([])
+        #expect(await fixture.run(planner: LocalFastPathPlanner(.openApp("Notes"))))
+        #expect(fixture.completion == "Opened Notes.\n\(unverified)")
+    }
+
     @Test @MainActor func testUnadvertisedActionCannotExecute() async {
         let fixture = Fixture([.runAppleScript("return 1")])
         fixture.settings.allowedTools = ["list_apps"]
@@ -138,6 +223,7 @@ struct LoopTests {
         let finished = await fixture.run()
         #expect(finished)
         #expect(fixture.calls == [.done("ok")])
+        #expect(fixture.completion == "ok")
         #expect(fixture.actions.isEmpty)
         let blind = Fixture([.screenshot])
         _ = await blind.run { _, _, _ in true }
@@ -151,6 +237,7 @@ struct LoopTests {
         #expect(!finished)
         #expect(fixture.actions == [.getUITree])
         #expect(fixture.reason == "The requested desktop action was not attempted.")
+        #expect(fixture.completion == nil)
     }
 
     @Test @MainActor func failedChangeCannotBeReportedAsSuccess() async {
@@ -159,7 +246,8 @@ struct LoopTests {
         fixture.failExecution = true
         #expect(!(await fixture.run()))
         #expect(fixture.statuses == [.failed])
-        #expect(fixture.reason.contains("last desktop action failed"))
+        #expect(fixture.reason == "The last desktop action failed. Check the target before retrying.")
+        #expect(fixture.completion == nil)
     }
 
     @Test @MainActor func testExecutionRequestRetainsClarificationAndBlockerReplies() async {
@@ -168,6 +256,7 @@ struct LoopTests {
             fixture.expectsExecution = true
             fixture.acceptsEarlyDone = summary.contains("?") || summary.lowercased().contains("blocked")
             #expect(await fixture.run())
+            #expect(fixture.completion == summary)
         }
     }
 
@@ -177,5 +266,6 @@ struct LoopTests {
         #expect(fixture.actions == [.createNote("draft")])
         #expect(fixture.results.count == 2)
         #expect(fixture.results.last?.text.contains("already created") == true)
+        #expect(fixture.completion == "Created\n\(unverified)")
     }
 }

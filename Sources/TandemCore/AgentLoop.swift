@@ -31,6 +31,7 @@ enum AgentLoop {
                 }
                 var refresh = false
                 var lastActionSucceeded: Bool?
+                var evidence = CompletionEvidence()
                 var createdNoteTexts = Set<String>()
                 var pendingPointer = pointer
                 // A correction that asks for an action needs a successful action after it.
@@ -77,7 +78,7 @@ enum AgentLoop {
                                 : "The requested desktop action was not attempted."))
                             return false
                         }
-                        onEvent(.finished(message))
+                        onEvent(.finished(evidence.completion(message)))
                         return true
                     }
                     guard settings.permits(action.name) else {
@@ -117,7 +118,6 @@ enum AgentLoop {
                     var result: ActionResult
                     do {
                         result = try await executor.execute(action)
-                        if Self.isDesktopAction(action) { lastActionSucceeded = !result.failed }
                     } catch {
                         // macOS may already have accepted a side effect before a
                         // focus check or settling delay was interrupted.
@@ -129,6 +129,10 @@ enum AgentLoop {
                         result = ActionResult(change.withheld.summary, failed: result.failed, change: change.withheld)
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))
+                    if Self.isDesktopAction(action) {
+                        lastActionSucceeded = !result.failed
+                        evidence.record(result.failed ? nil : result.change)
+                    }
                     if case .createNote(let text) = action, !result.failed { createdNoteTexts.insert(text) }
                     try check()
                     if settings.liveVision, action == .getUITree, let live {
@@ -138,7 +142,7 @@ enum AgentLoop {
                     if let local = planner as? LocalFastPathPlanner {
                         // A local command has exactly one attempt and no model to recover from failure.
                         if result.failed { onEvent(.stopped(result.text)) }
-                        else { onEvent(.finished(local.completion)) }
+                        else { onEvent(.finished(evidence.completion(local.completion))) }
                         return !result.failed
                     }
                     planner.observe(result)
@@ -173,6 +177,30 @@ enum AgentLoop {
         await live?.stop()
         live?.onFailure = { _ in }
         return result
+    }
+
+    private struct CompletionEvidence {
+        private var lastVerifiedChange: String?
+        private var finalActionUnverified = false
+
+        // Record only the report shared with the trail, after any withholding.
+        mutating func record(_ change: ChangeReport?) {
+            if let change, change.hasChanges {
+                lastVerifiedChange = SecretRedactor.redact(change.summary)
+                finalActionUnverified = false
+            } else {
+                finalActionUnverified = true
+            }
+        }
+
+        func completion(_ message: String) -> String {
+            if let lastVerifiedChange {
+                let warning = finalActionUnverified ? "\nFinal desktop action: no observed change." : ""
+                return "\(message)\nFinished — last verified change: \(lastVerifiedChange)\(warning)"
+            }
+            guard finalActionUnverified else { return message }
+            return "\(message)\nFinished — no observed change: no desktop action produced a verified UI change."
+        }
     }
 
     private static func isDesktopAction(_ action: Action) -> Bool {

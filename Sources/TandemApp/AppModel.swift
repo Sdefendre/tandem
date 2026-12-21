@@ -422,7 +422,11 @@ final class AppModel {
             case .interrupted: append(.info, "\(name) interrupted", "Check the target before retrying. The action may have taken effect.")
             }
         case .finished(let summary):
-            if trail.last?.kind == .assistant, trail.last?.detail == summary { trail.removeLast() }
+            // The finished report can append evidence to the streamed answer.
+            if let last = trail.last, last.kind == .assistant,
+               summary == last.detail || summary.hasPrefix(last.detail + "\n") {
+                trail.removeLast()
+            }
             append(.finished, "Finished", summary)
             if let activeScope, !activeRequest.isEmpty {
                 let request = ([activeRequest] + appliedCorrections.map { "Correction while running: " + $0 })
