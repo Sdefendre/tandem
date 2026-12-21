@@ -34,6 +34,7 @@ final class AppModel {
         didSet { defaults.set(runAfterSpeaking, forKey: Keys.runAfterSpeaking) }
     }
     private let defaults: UserDefaults
+    private let replies: SpokenReplies
 
     var runSettings: AgentSettings {
         var profile = settings
@@ -103,7 +104,8 @@ final class AppModel {
         static let hotKey = "hotKey"
     }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, replies: SpokenReplies = SpokenReplies()) {
+        self.replies = replies
         self.defaults = defaults
         runAfterSpeaking = defaults.object(forKey: Keys.runAfterSpeaking) as? Bool ?? true
         settings = defaults.data(forKey: Keys.settings)
@@ -158,6 +160,7 @@ final class AppModel {
     }
 
     func hidePanel() {
+        replies.interrupt()
         stopListening()
         panelStorage?.orderOut(nil)
     }
@@ -216,6 +219,7 @@ final class AppModel {
     func submit() {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning else { return }
+        replies.interrupt()
         annotations.clear()
         notice = nil
         revisionContext = nil
@@ -262,6 +266,7 @@ final class AppModel {
     }
 
     func stop() {
+        replies.interrupt()
         guard isRunning else { return stopListening() }
         guard !isStopping else { return }
         Callout.shared.hide()
@@ -386,6 +391,7 @@ final class AppModel {
     /// can change the desktop, so reset is intentionally unavailable until it ends.
     func resetSession() {
         guard !isRunning else { return }
+        replies.interrupt()
         annotations.clear()
         stopListening()
         conversations.removeAll()
@@ -399,6 +405,13 @@ final class AppModel {
         activeScope = nil
         revisionContext = nil
         reviseAfterStopping = false
+    }
+
+    // Never play into an open mic, including a correction that outlives its run.
+    // Only terminal events carry the final answer. Stream fragments can be revised.
+    private func speak(_ text: String) {
+        guard settings.speakReplies, !isListening, !isStopping else { return }
+        replies.speak(text)
     }
 
     func record(_ event: AgentEvent) {
@@ -428,6 +441,7 @@ final class AppModel {
                 trail.removeLast()
             }
             append(.finished, "Finished", summary)
+            speak(summary)
             if let activeScope, !activeRequest.isEmpty {
                 let request = ([activeRequest] + appliedCorrections.map { "Correction while running: " + $0 })
                     .joined(separator: "\n")
@@ -435,13 +449,16 @@ final class AppModel {
                 conversations[activeScope] = ConversationContext.bounded(conversations[activeScope] ?? [])
             }
         case .tookOver:
+            replies.interrupt()
             // Moving the pointer during agent motion is a takeover, the same as stopping.
             Callout.shared.hide()
             annotations.clear()
             isStopping = true
             notice = AgentEvent.takeoverReason
             discardCorrections()
-        case .stopped(let reason): append(.stopped, "Stopped", reason)
+        case .stopped(let reason):
+            append(.stopped, "Stopped", reason)
+            speak(reason)
         case .corrected(let text):
             appliedCorrections.append(text)
             if let index = spoken.firstIndex(where: { !$0.partial && $0.text == text }) { spoken.remove(at: index) }
@@ -527,10 +544,11 @@ final class AppModel {
     func escapePressed(at time: TimeInterval) {
         // A spoken correction is cancelled by the first press, which still counts toward stopping the run.
         if isListening || draftPointer != nil { stopListening() }
-        guard isRunning else { return }
+        // The final reply can still be playing after the run has ended.
+        guard isRunning || settings.speakReplies else { return }
         if time - lastEscape <= 1 {
             lastEscape = 0
-            stop()
+            if isRunning { stop() } else { replies.interrupt() }
         } else {
             lastEscape = time
         }
@@ -565,6 +583,7 @@ final class AppModel {
 
     func beginListening(with source: any SpeechTranscriber, session: DictationPreload = DictationPreload()) {
         guard !isListening, !isStopping else { return }
+        replies.interrupt()
         let correcting = isRunning
         // Keep the editable draft verbatim so a cancelled or empty final result
         // can undo transient partial text without changing its whitespace.
@@ -648,6 +667,7 @@ final class AppModel {
     // MARK: Settings
 
     func updateSettings(_ new: AgentSettings) {
+        if !new.speakReplies { replies.interrupt() }
         if settings != new { draftPointer = nil; Agent.resetLocalHistory() }
         settings = new
         if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }

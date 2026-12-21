@@ -25,6 +25,7 @@ public struct Settings: Codable, Sendable, Equatable {
     public var liveVision = false
     public var liveOptions = LiveVisionOptions()
     public var streaming = true
+    public var speakReplies = false
     public var allowedTools: Set<String>?
 
     package static let readOnlyTools: Set<String> = [
@@ -54,6 +55,7 @@ public struct Settings: Codable, Sendable, Equatable {
         streaming = try values.decodeIfPresent(Bool.self, forKey: .streaming)
             ?? decoder.container(keyedBy: LegacyKey.self).decodeIfPresent(Bool.self, forKey: .stream)
             ?? true
+        speakReplies = try values.decodeIfPresent(Bool.self, forKey: .speakReplies) ?? false
         liveVision = try values.decodeIfPresent(Bool.self, forKey: .liveVision) ?? false
         liveOptions = try values.decodeIfPresent(LiveVisionOptions.self, forKey: .liveOptions) ?? LiveVisionOptions()
     }
