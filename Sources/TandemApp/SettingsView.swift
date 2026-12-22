@@ -106,6 +106,13 @@ struct SettingsView: View {
                 }
                 Section("Agent") {
                     Toggle("Stream model responses", isOn: $form.draft.streaming)
+                    Toggle(isOn: $form.draft.speakReplies) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Speak replies")
+                            Text("Read replies aloud and stop automatically when you speak.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Toggle("Allow screenshots for vision models with approval", isOn: $form.draft.vision)
                         .disabled(form.draft.liveVision)
                     Toggle("Live local window vision", isOn: $form.draft.liveVision)

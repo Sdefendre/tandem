@@ -16,6 +16,127 @@ private final class TestSpeech: SpeechTranscriber {
     func stop() {}
 }
 
+@MainActor
+private final class TestSpeaker: SpeechSynthesizing {
+    var active: String?
+    var queued: [String] = []
+    var history: [String] = []
+    var onEnqueue: (() -> Void)?
+
+    func enqueue(_ sentence: String) {
+        history.append(sentence)
+        if active == nil { active = sentence } else { queued.append(sentence) }
+        onEnqueue?()
+    }
+
+    func interrupt() {
+        active = nil
+        queued.removeAll()
+    }
+}
+
+@MainActor
+struct SpokenReplyFlowTests {
+    private let output = TestSpeaker()
+
+    private func makeApp(enabled: Bool = true) throws -> (AppModel, SpokenReplies) {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let replies = SpokenReplies(synthesizer: output)
+        let app = AppModel(defaults: defaults, replies: replies)
+        #expect(!app.settings.speakReplies)
+        var settings = app.settings
+        settings.speakReplies = enabled
+        app.updateSettings(settings)
+        #expect(AppModel(defaults: defaults).settings.speakReplies == enabled)
+        return (app, replies)
+    }
+
+    @Test func defaultIsSilent() async throws {
+        let (app, replies) = try makeApp(enabled: false)
+        app.record(.finished("Done."))
+        await replies.preparation?.value
+        app.record(.stopped("Timed out."))
+        await replies.preparation?.value
+        #expect(output.history.isEmpty)
+    }
+
+    @Test func speaksOnlyFinalTextAndRunStatus() async throws {
+        let (app, replies) = try makeApp()
+        app.record(.assistantText("First."))
+        await replies.preparation?.value
+        app.record(.finished("First. **Second!**"))
+        await replies.preparation?.value
+        #expect(output.history == ["First.", "Second!"])
+        app.record(.stopped("Timed out."))
+        await replies.preparation?.value
+        #expect(output.active == "Timed out." && output.queued.isEmpty)
+    }
+
+    @Test(arguments: ["dictate", "stop", "disable", "reset", "hide", "escape", "takeover"])
+    func bargeInClearsActiveAndQueuedSpeech(_ action: String) async throws {
+        let (app, replies) = try makeApp()
+        app.record(.finished("First. Second. Third."))
+        await replies.preparation?.value
+        #expect(output.active == "First." && output.queued == ["Second.", "Third."])
+        switch action {
+        case "dictate": app.beginListening(with: TestSpeech())
+        case "stop": app.stop()
+        case "disable":
+            var settings = app.settings
+            settings.speakReplies = false
+            app.updateSettings(settings)
+        case "reset": app.resetSession()
+        case "hide": app.hidePanel()
+        case "escape": app.escapePressed(at: 10); app.escapePressed(at: 10.5)
+        case "takeover": app.record(.tookOver)
+        default: Issue.record("Unknown action")
+        }
+        #expect(output.active == nil && output.queued.isEmpty)
+        app.stopListening()
+    }
+
+    @Test func stopWinsDuringPreparationAndBetweenSentences() async throws {
+        let (app, replies) = try makeApp()
+        app.record(.finished("Discard me."))
+        let pending = replies.preparation
+        app.stop()
+        await pending?.value
+        #expect(output.history.isEmpty)
+
+        output.onEnqueue = { [weak app] in app?.stop() }
+        app.record(.finished("First. Second."))
+        await replies.preparation?.value
+        #expect(output.history == ["First."])
+        #expect(output.active == nil && output.queued.isEmpty)
+    }
+
+    @Test func newPromptCorrectionAndDoubleEscapePreventLatePlayback() async throws {
+        _ = NSApplication.shared
+        let (app, replies) = try makeApp()
+        app.record(.finished("Previous answer. Next sentence."))
+        await replies.preparation?.value
+        app.goal = "Wait"
+        app.submit()
+        #expect(output.active == nil && output.queued.isEmpty)
+        // Cancel before the run task gets a chance to contact a provider.
+        let source = TestSpeech()
+        app.beginListening(with: source)
+        #expect(app.isCorrecting)
+        app.record(.finished("Do not transcribe this."))
+        #expect(replies.preparation == nil)
+        app.escapePressed(at: 10)
+        app.escapePressed(at: 10.5)
+        #expect(app.isStopping && !app.isListening)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while app.isRunning {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await replies.preparation?.value
+        #expect(output.history == ["Previous answer.", "Next sentence."])
+    }
+}
+
 @MainActor @Suite(.serialized)
 struct VoiceTests {
     private func model() throws -> AppModel {

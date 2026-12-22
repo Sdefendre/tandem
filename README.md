@@ -74,6 +74,8 @@ In **Settings → Provider → Locals preset**, choose the model you started, th
 
 Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem requests a final transcript after roughly 700 ms of quiet and runs it once. Each microphone activation handles one request. Normal approval prompts still apply.
 
+Turn on **Speak replies** in **Settings → Agent** to hear final replies and run status messages in the macOS voice. It’s off by default. Starting dictation to speak a new request or correction, submitting a prompt, or stopping a run immediately silences playback. Tandem doesn’t listen in the background for interruptions.
+
 Click the keyboard or press Command–D while listening to edit before running. Stop, Escape and minimizing cancel automatic submission. Saying “cancel” or “never mind” as the whole utterance discards that utterance. Turn off **Run After Speaking** in the menu bar to dictate drafts. The arrow sends the words currently displayed.
 
 Ask Tandem to circle, point to or label controls in Guide, Act, live vision or the CLI. The marks stay at fixed screen positions until cleared, replaced or the run ends. Stop clears them immediately. Clicks pass through the marks. In the menu-bar app, clicking another app still stops the run.
