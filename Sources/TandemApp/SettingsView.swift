@@ -22,6 +22,17 @@ final class SettingsForm {
             && (!draft.liveVision || (ProviderEndpoint(draft.baseURL)?.isLoopback == true && draft.vision && draft.liveOptions.isValid))
     }
 
+    enum LocalsModel: String {
+        case museGlimmer = "locals/muse-glimmer-1.5-30b-int4"
+        case lfm3 = "locals/lfm3-1.7b"
+    }
+
+    func applyLocalsPreset(_ choice: LocalsModel) {
+        draft.baseURL = "http://127.0.0.1:8321/v1"
+        draft.model = choice.rawValue
+        status = nil
+    }
+
     func refreshKeyState() {
         keyStored = endpoint.flatMap { try? KeychainStore.contains(account: $0) } ?? false
     }
@@ -75,7 +86,15 @@ struct SettingsView: View {
                         Text("Use https://, or http:// only for localhost, with no credentials, query or fragment.")
                             .font(.caption).foregroundStyle(.red)
                     }
-                    TextField("Model", text: $form.draft.model)
+                    HStack {
+                        TextField("Model", text: $form.draft.model)
+                        Menu("Locals preset") {
+                            Button("Muse Glimmer 1.5") { form.applyLocalsPreset(.museGlimmer) }
+                            Button("LFM3-1.7B") { form.applyLocalsPreset(.lfm3) }
+                        }
+                        .fixedSize()
+                        .help("Choose the model running in Locals to fill in Base URL and Model.")
+                    }
                     SecureField("API key", text: $form.apiKey,
                                 prompt: Text(form.keyStored ? "Saved in Keychain · type to replace" : "Not set for this endpoint"))
                     HStack {
