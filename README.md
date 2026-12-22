@@ -61,6 +61,15 @@ To compare latency, run the same command twice. Add `--timings` before the goal 
 
 Press **Control–Option–Space** to show or hide the panel. During a run, the same shortcut starts a spoken correction instead. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
 
+#### Locals (optional)
+
+On a Mac with Apple silicon, install [Locals](https://github.com/Generated-Computers/Locals) and start one of these models.
+
+- `locals start --model lfm3` runs LFM3-1.7B, the small option (about 1 GB).
+- `locals start --model muse-glimmer` runs Muse Glimmer 1.5, a dense 30B model for Macs with at least 24 GB of memory. Its build takes 14.8 GB of disk space and currently requires installing Locals from GitHub.
+
+In **Settings → Provider → Locals preset**, choose the model you started, then click **Save**. Locals serves one model at a time. To follow whichever model is running, enter `locals` in **Model** before saving.
+
 ### Using the panel
 
 Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem requests a final transcript after roughly 700 ms of quiet and runs it once. Each microphone activation handles one request. Normal approval prompts still apply.
