@@ -123,6 +123,33 @@ final class MacExecutor: Executor {
         desktop.forget()
     }
 
+    var chooseTarget: ChooseTarget?
+
+    func reviewTitle(for action: Action) -> String? {
+        guard case .press(let id) = action, let title = descriptions?[id]?.title,
+              !title.isEmpty else { return nil }
+        return SecretRedactor.redact(title)
+    }
+
+    /// A planner can propose a specific ID even when the user's label wasn't unique.
+    func resolvePress(_ action: Action) async throws -> Action {
+        guard let chooseTarget, case .press(let id) = action, let descriptions,
+              let info = descriptions[id], let app = desktop.front, app.pid == owner,
+              let window, desktop.window(of: app.pid) == window else { return action }
+        let choices = LocalCommandRouter.candidates(info.title.isEmpty ? info.value : info.title,
+                                                     in: descriptions, app: app.name) { key in
+            guard let item = descriptions[key] else { return nil }
+            return desktop.frame(of: key, matching: item)?.origin
+        }
+        guard choices.count > 1, choices.contains(where: { $0.id == id }) else { return action }
+        guard let chosen = await chooseTarget(choices), choices.contains(where: { $0.id == chosen })
+        else { throw AgentError.declined }
+        guard desktop.front?.pid == app.pid, desktop.window(of: app.pid) == window else {
+            throw AgentError.windowChanged
+        }
+        return .press(chosen)
+    }
+
     func context(for action: Action) -> String {
         guard let app = desktop.front else {
             // Approved with no app in front: an app that appears later was never approved.
@@ -145,6 +172,12 @@ final class MacExecutor: Executor {
         case .press(let id), .setValue(let id, _), .highlight(let id):
             guard let info = descriptions?[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
+        case .typeText, .keyCombo:
+            if owner == app.pid, window == bound?.window,
+               let field = descriptions?.first(where: { $0.value.focused }) {
+                return target + " " + field.value.role + " " + field.value.title + " (" + field.key + ")"
+            }
+            return target
         default: return target
         }
     }
@@ -556,9 +589,13 @@ public enum Agent {
                             context: [ConversationTurn] = [], corrections: Corrections? = nil, pointer: PointerContext? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                             overlay: AnnotationOverlay = AnnotationOverlay(),
+                            localGoal: String? = nil, choose: @escaping ChooseTarget = { _ in nil },
                             onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let executor = MacExecutor()
         executor.renderAnnotations = overlay.render
+        executor.chooseTarget = choose
+        let original = goal
+        let goal = ProviderEndpoint(settings.baseURL)?.isLoopback == true ? localGoal ?? original : original
         defer { overlay.clear() }
         if settings.liveVision {
             do {
@@ -575,7 +612,7 @@ public enum Agent {
         }
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, providerKey: providerKey,
-                              context: context, executor: executor, highlight: highlight, onEvent: onEvent)
+                              context: context, executor: executor, highlight: highlight, onEvent: onEvent, allowDecision: goal == original, choose: choose)
         }, settings: settings, corrections: corrections, pointer: pointer,
            onEvent: onEvent, confirm: confirm)
     }
@@ -584,16 +621,16 @@ public enum Agent {
                         context: [ConversationTurn], executor: MacExecutor = MacExecutor(),
                         highlight: @escaping @MainActor (CGPoint, String) -> Void,
                         onEvent: @escaping Trail, local: LocalCommandRouter = .shared,
-                        decision: DecisionRouter? = nil) async throws -> (any Planner, any Executor) {
+                        decision: DecisionRouter? = nil, allowDecision: Bool = true, choose: ChooseTarget = { _ in nil }) async throws -> (any Planner, any Executor) {
         executor.highlight = highlight
         if let action = local.routeLaunch(goal, settings: settings) {
             return (LocalFastPathPlanner(action), executor)
         }
-        var route = await local.route(goal, settings: settings)
+        var route = try await local.route(goal, settings: settings, choose: choose)
         let matchedLocally = route != nil
-        if !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
+        if allowDecision, !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
            let phrase = await (decision ?? DecisionRouter()).phrase(for: goal) {
-            route = await local.route(phrase, settings: settings)
+            route = try await local.route(phrase, settings: settings, choose: choose)
         }
         if let route {
             if let window = route.window { executor.adopt(window) }

@@ -38,7 +38,7 @@ enum AgentLoop {
                 @MainActor func fold() async throws {
                     let requests = planner.executionRequests
                     if let corrections, !corrections.pending.isEmpty {
-                        pendingPointer = corrections.fold(into: planner)
+                        pendingPointer = corrections.fold(into: planner, loopback: ProviderEndpoint(settings.baseURL)?.isLoopback == true)
                     }
                     if planner.executionRequests != requests { lastActionSucceeded = nil }
                     if let pointer = pendingPointer, let chat = planner as? ChatPlanner {
@@ -50,7 +50,7 @@ enum AgentLoop {
                 }
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
-                    let action: Action
+                    var action: Action
                     if let live, live.active, let planner = planner as? LivePlanner {
                         let frame = try await live.reviewedFrame(refresh: refresh, settings: settings, executor: executor,
                                                                  onEvent: onEvent, confirm: confirm)
@@ -68,6 +68,11 @@ enum AgentLoop {
                         corrections?.applied(onEvent: onEvent)
                     }
                     try check()
+                    if !(planner is LocalFastPathPlanner), let mac = executor as? MacExecutor,
+                       settings.permits(action.name) {
+                        action = try await mac.resolvePress(action)
+                        try check()
+                    }
                     onEvent(.call(action))
                     try check()
                     if case .done(let message) = action {
@@ -101,7 +106,10 @@ enum AgentLoop {
                     var reviewed = false
                     if let reason = Policy.reason(for: action, context: target) {
                         onEvent(.confirmation(action, [disclosure, reason].compactMap { $0 }.joined(separator: "\n")))
-                        let approved = await confirm(action, reason, disclosure)
+                        let title = (executor as? MacExecutor)?.reviewTitle(for: action)
+                        let approved = await ReviewTarget.$title.withValue(title) {
+                            await confirm(action, reason, disclosure)
+                        }
                         try check()
                         guard approved else {
                             onEvent(.stopped("Approval declined."))

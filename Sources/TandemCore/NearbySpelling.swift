@@ -1,0 +1,68 @@
+import Foundation
+
+/// A bounded vocabulary of masked AX words. Never use originalTitle or originalValue.
+struct NearbySpelling {
+    private static let common = Set("""
+    a an and as at be by can click close copy delete do down edit file find for from go have he
+    hello her here him home i in is it link mail me my name new no not of on open or press read
+    return right save search select send set she show stop text that the their then there this to
+    type up use user was we what when where who will window with word would yes you your
+    """.split(whereSeparator: \.isWhitespace).map(String.init))
+    private let tokens: Set<String>
+
+    init(_ text: String) {
+        let words = text.prefix(4096).split { !$0.isLetter && !$0.isNumber && !"_@.-+".contains($0) }
+        tokens = Set(words.lazy.map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".-+")) }
+            .filter { word in
+                (4...64).contains(word.count) && !Self.common.contains(word.lowercased())
+                    && (word.contains("@") || word.contains("_") || word.contains(where: \.isUppercase))
+                    && !word.contains("REDACTED")
+            }.prefix(96))
+    }
+
+    private static func key(_ text: String) -> String {
+        text.lowercased().filter { $0 != "_" && $0 != " " }
+    }
+
+    private static func near(_ a: String, _ b: String) -> Bool {
+        guard a.first == b.first, abs(a.count - b.count) <= 1 else { return false }
+        if a.count == b.count && zip(a,b).filter({ $0 != $1 }).count <= 1 { return true }
+        let (long, short) = a.count > b.count ? (a,b) : (b,a)
+        let prefix = zip(long, short).prefix { $0 == $1 }.count
+        if long.dropFirst(prefix + 1) == short.dropFirst(prefix) { return true }
+        func consonants(_ word: String) -> String { word.filter { !"aeiouy".contains($0) } }
+        let sounds = consonants(a)
+        return sounds.count >= 4 && sounds == consonants(b)
+    }
+
+    func correct(_ text: String) -> String {
+        guard !tokens.isEmpty, text.count <= 2000 else { return text }
+        let words = text.matches(of: /[\p{L}\p{N}_+.-]+@[\p{L}\p{N}.-]+\.\p{L}+|[\p{L}\p{N}_]+/)
+        var result = "", start = text.startIndex
+        for (index, word) in words.enumerated() where word.range.lowerBound >= start {
+            for length in [3, 2, 1] where index + length <= words.count {
+                let end = words[index + length - 1].range.upperBound
+                let phrase = String(text[word.range.lowerBound..<end])
+                guard phrase.count <= 64, phrase.filter({ $0 == " " }).count == length - 1,
+                      length == 1 || phrase.allSatisfy({ $0.isLetter || $0 == " " }),
+                      !Self.common.contains(phrase.lowercased()), phrase.lowercased() != "user id" else { continue }
+                let key = Self.key(phrase)
+                guard key.count >= 4 else { continue }
+                let exact = tokens.filter { Self.key($0) == key }
+                let hits = exact.isEmpty && key.count >= 6 ? tokens.filter { token in
+                    let candidate = Self.key(token)
+                    if key.contains("@") || candidate.contains("@") {
+                        guard key.contains("@"), key.split(separator: "@").last == candidate.split(separator: "@").last
+                        else { return false }
+                    }
+                    return Self.near(key, candidate)
+                } : exact
+                guard hits.count == 1, let replacement = hits.first else { continue }
+                result += text[start..<word.range.lowerBound] + replacement
+                start = end
+                break
+            }
+        }
+        return result + text[start...]
+    }
+}

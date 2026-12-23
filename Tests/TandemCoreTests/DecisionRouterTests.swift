@@ -139,7 +139,7 @@ final class DecisionRouterTests {
         let (press, _) = try await prepare("tap the Export button")
         #expect(try await press.next() == .press("e2"))
         window = snapshot([button, button])
-        #expect(try await prepare("tap Export").0 is ChatPlanner)
+        await #expect(throws: AgentError.declined) { _ = try await prepare("tap Export") }
         settings.allowedTools = ["scroll"]
         response = answer("copy")
         #expect(try await prepare().0 is ChatPlanner)

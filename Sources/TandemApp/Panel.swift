@@ -43,6 +43,7 @@ struct PanelView: View {
     private var state: String {
         if model.isListening { return "Listening" }
         if model.isStopping { return "Stopping" }
+        if model.choice.active { return "Choose" }
         if model.pending != nil { return "Review" }
         if model.isRunning { return model.acting ? "Working" : "Thinking" }
         if model.trail.last?.kind == .finished { return "Done" }
@@ -52,7 +53,7 @@ struct PanelView: View {
 
     private var height: CGFloat {
         if model.isListening && !model.isCorrecting { return 76 }
-        if model.pending != nil { return 544 }
+        if model.pending != nil || model.choice.active { return 544 }
         return 76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
     }
 
@@ -87,8 +88,8 @@ struct PanelView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(model.isStopping)
-                        .accessibilityLabel("Speak a correction")
-                        .help("Speak a correction. It joins the running task at its next step.")
+                        .accessibilityLabel(model.choice.active ? "Speak a number" : "Speak a correction")
+                        .help(model.choice.active ? "Say a number or Cancel" : "Speak a correction. It joins the running task at its next step.")
                     }
                     if model.isListening {
                         VStack(alignment: .leading, spacing: 3) {
@@ -99,7 +100,7 @@ struct PanelView: View {
                                 Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
                                     .lineLimit(1).truncationMode(.head)
                             }
-                            Text(model.isCorrecting ? "Joins the task at its next step"
+                            Text(model.choice.active ? "Say a number or Cancel" : model.isCorrecting ? "Joins the task at its next step"
                                  : model.runAfterSpeaking ? "Runs when you pause" : "Review before running")
                                 .font(.caption).foregroundStyle(.mint)
                                 .lineLimit(1)
@@ -174,6 +175,7 @@ struct PanelView: View {
                     if let notice = model.notice {
                         Label(notice, systemImage: "info.circle").font(.callout).lineLimit(2)
                     }
+                    if model.choice.active { TargetPromptView(model: model) }
                     if let request = model.pending {
                         ApprovalCard(request: request, model: model)
                     }
@@ -255,7 +257,7 @@ private struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Review before Tandem continues", systemImage: "exclamationmark.shield.fill")
+            Label("Review: \(request.action.confirmTitle(control: request.control))", systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
             if let disclosure = request.disclosure {
@@ -264,25 +266,27 @@ private struct ApprovalCard: View {
                     .font(.callout.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(Action.reveal(request.reason)).font(.callout).lineLimit(3)
+            let reason = Action.reveal(request.reason)
+            let compact = reason.count <= 100 && !reason.contains(where: \.isNewline)
+            Text(reason).font(.callout).lineLimit(3)
             ScrollView {
-                Text(request.action.reviewText)
+                Text(compact ? request.action.reviewText : request.action.reviewText + "\n\n" + reason)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
             }
-            .frame(minHeight: 70, maxHeight: 160)
+            .frame(minHeight: 150, maxHeight: 160)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                 let unlocked = ProcessInfo.processInfo.systemUptime >= request.unlocksAt
                 HStack {
-                    Text(unlocked ? "Click Approve with your mouse or trackpad." : "Approve unlocks in a moment…")
+                    Text(unlocked ? "Confirm with your mouse or trackpad." : "Confirmation unlocks in a moment…")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Cancel") { model.resolveApproval(false, id: request.id) }
+                    Button("Deny") { model.resolveApproval(false, id: request.id) }
                         .controlSize(.large)
-                    HumanOnlyButton(title: "Approve", notBefore: request.unlocksAt, enabled: unlocked) {
+                    HumanOnlyButton(title: request.action.confirmTitle(control: request.control), notBefore: request.unlocksAt, enabled: unlocked) {
                         model.resolveApproval(true, id: request.id)
                     }
                     .fixedSize()

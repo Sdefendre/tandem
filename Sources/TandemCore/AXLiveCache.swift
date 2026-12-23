@@ -126,6 +126,15 @@ public final class AXLiveCache {
         return pid == warmup.pid && window == warmup.window
     }
 
+    func spellingContext(_ warmup: Warmup) -> [UIAttributes] {
+        // Dictation may outlast the routing TTL. Still require the same generation and window.
+        guard current(warmup), let snapshot = entries[warmup.pid]?.snapshot,
+              WindowID(snapshot.window) == warmup.window else { return [] }
+        let nodes = snapshot.tree.masked
+        guard let focus = nodes.firstIndex(where: \.focused) else { return Array(nodes.prefix(12)) }
+        return Array(nodes[max(0, focus - 5)..<min(nodes.count, focus + 6)])
+    }
+
     /// Only a completed, unexpired read of the same window can help a submitted local command.
     func finish(_ warmup: Warmup, submitted: Bool) {
         warmup.task.cancel()

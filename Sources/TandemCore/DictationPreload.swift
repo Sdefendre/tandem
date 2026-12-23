@@ -180,6 +180,14 @@ package final class DictationPreload {
         }
     }
 
+    package func spelled(_ text: String) -> String {
+        guard let warmup, !finished else { return text }
+        let nearby = cache.spellingContext(warmup).filter { !$0.secure }.map {
+            String($0.title.prefix(128)) + " " + String($0.value.suffix(512))
+        }
+        return NearbySpelling(nearby.joined(separator: " ")).correct(text)
+    }
+
     package func heard(_ text: String) {
         let time = now()
         guard let warmup else { return }

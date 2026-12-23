@@ -1,0 +1,105 @@
+import Testing
+@testable import TandemCore
+
+struct IdaUXTests {
+    @Test func actionTitlesKeepFullReview() {
+        #expect(Action.typeText("Hello").confirmTitle == "Type")
+        #expect(Action.press("e3").confirmTitle(control: "Send") == "Press Send")
+        #expect(Action.keyCombo("return").confirmTitle == "Press Return")
+        #expect(Action.openApp("Safari").confirmTitle == "Open Safari")
+        #expect(Action.clickAt(x: 1, y: 2).confirmTitle == "Click")
+        let action = Action.openApp("Notes\u{200B}")
+        #expect(action.confirmTitle == "Open")
+        #expect(action.reviewText.contains("Notes⟨U+200B⟩"))
+    }
+
+    @MainActor @Test func singleAndMissingTargetsDoNotPrompt() async throws {
+        let local = LocalCommandRouter(frontWindow: { snapshot([UIAttributes(role: "AXButton", title: "Send")]) })
+        let unexpected: ChooseTarget = { _ in Issue.record("Unexpected choice"); return nil }
+        let one = try await local.route("press send", settings: Settings(), choose: unexpected)
+        #expect(one?.action == .press("e2"))
+        let none = try await local.route("click missing", settings: Settings(), choose: unexpected)
+        #expect(none == nil)
+    }
+
+    @MainActor @Test func duplicateControlsRequireChoiceOrAbort() async throws {
+        let button = UIAttributes(role: "AXButton", title: "Send")
+        let local = LocalCommandRouter(frontWindow: { snapshot([button, button]) })
+        let route = try await local.route("click Send", settings: Settings()) { choices in
+            #expect(choices.map(\.id) == ["e2", "e3"])
+            #expect(choices.map(\.label) == ["Send", "Send"])
+            return choices.last?.id
+        }
+        #expect(route?.action == .press("e3"))
+        do {
+            _ = try await Agent.prepare(goal: "click Send", settings: Settings(),
+                providerKey: { Issue.record("Unexpected fallback"); return nil }, context: [],
+                highlight: { _, _ in }, onEvent: { _ in }, local: local, choose: { _ in nil })
+            Issue.record("Cancel must stop preparation")
+        } catch AgentError.declined {}
+    }
+
+    @MainActor @Test func numberedListChoices() async throws {
+        let local = LocalCommandRouter(frontWindow: {
+            snapshot(["Project A", "Project B", "Project C"].map { UIAttributes(role: "AXRow", title: $0) })
+        })
+        let route = try await local.route("select project", settings: Settings()) { options in
+            #expect(options.count == 3)
+            #expect(TargetChoice.number("Two.", count: options.count) == 2)
+            #expect(TargetChoice.number("3", count: options.count) == 3)
+            #expect(TargetChoice.number("4", count: options.count) == nil)
+            return options[1].id
+        }
+        #expect(route?.action == .press("e3"))
+    }
+
+    @Test func nearbyNamesEmailsAndIdentifiers() {
+        let spelling = NearbySpelling("Katelyn GitHub sam@example.com fetchData build_index")
+        #expect(spelling.correct("ask kaitlin about get hub.") == "ask Katelyn about GitHub.")
+        #expect(spelling.correct("sam@example.com") == "sam@example.com")
+        #expect(spelling.correct("samn@example.com") == "sam@example.com")
+        #expect(spelling.correct("fetch data and build index") == "fetchData and build_index")
+    }
+
+    @Test func ordinaryWordsAndWeakMatchesStayUnchanged() {
+        let spelling = NearbySpelling("userID Send Window User_Name Katelyn Kaitlyn")
+        for phrase in ["user id", "send this window", "kaitlin", "unrelated text"] {
+            #expect(spelling.correct(phrase) == phrase)
+        }
+        #expect(NearbySpelling("").correct("get hub") == "get hub")
+    }
+}
+
+@MainActor private final class CorrectionRecorder: Planner {
+    var heard = [String]()
+    func next() async throws -> Action { .done("Done") }
+    func observe(_ result: ActionResult) {}
+    func correct(_ text: String) -> Bool { heard.append(text); return true }
+}
+
+extension IdaUXTests {
+    @MainActor @Test func screenSpellingStaysOutOfRemoteCorrectionsAndDrafts() {
+        let planner = CorrectionRecorder()
+        let queue = Corrections()
+        for local in [false, true] {
+            queue.add("get hub", pointer: nil, local: "GitHub")
+            queue.fold(into: planner, loopback: local)
+            #expect(queue.drain() == ["get hub"])
+        }
+        #expect(planner.heard == ["get hub", "GitHub"])
+    }
+
+    @MainActor @Test func spellingRequiresCurrentWindow() async throws {
+        let tree = snapshot([UIAttributes(role: "AXTextField", value: "Katelyn", focused: true)])
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (tree.pid, WindowID(tree.window)) },
+                                read: { _ in tree })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero },
+                                       hitTest: { _, _, _ in nil })
+        session.start()
+        defer { session.finish(.cancelled) }
+        for _ in 0..<100 where cache.cached(tree.pid) == nil { await Task.yield() }
+        #expect(session.spelled("kaitlin") == "Katelyn")
+        cache.invalidate()
+        #expect(session.spelled("kaitlin") == "kaitlin")
+    }
+}

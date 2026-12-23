@@ -16,6 +16,7 @@ struct TrailEntry: Identifiable {
 struct PendingApproval: Identifiable {
     let id = UUID()
     let action: Action
+    let control = ReviewTarget.title
     let reason: String
     /// Shown on its own line, outside the truncated reason.
     let disclosure: String?
@@ -48,10 +49,12 @@ final class AppModel {
 
     var goal = "" {
         didSet {
+            localSpelling = nil
             // Re-typing a removed reference must not resurrect an abandoned target.
             if draftPointer?.matches(goal) == false { draftPointer = nil }
         }
     }
+    private var localSpelling: String?
     var notice: String?
     var hotKeyError: String?
     private(set) var trail: [TrailEntry] = []
@@ -65,6 +68,7 @@ final class AppModel {
     private(set) var correctionDraft = ""
     /// Spoken corrections the running task has not reached yet. Stop discards them.
     let corrections = Corrections()
+    let choice = TargetPrompt()
     /// Revise stays on screen for the whole run, including while a correction is spoken.
     var showsRevise: Bool { isRunning }
     private(set) var isRecordingHotKey = false
@@ -223,6 +227,7 @@ final class AppModel {
         annotations.clear()
         notice = nil
         revisionContext = nil
+        let spelled = localSpelling ?? preload?.spelled(text)
         var pointer = finishListening(.submitted)
         if let draftPointer, draftPointer.matches(text), draftPointer.isCurrent() {
             pointer = draftPointer
@@ -258,6 +263,7 @@ final class AppModel {
                     corrections: corrections, pointer: pointer,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     overlay: annotations,
+                    localGoal: spelled, choose: { items in await self.choice.ask(items) { self.showPanel() } },
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
             }
@@ -297,9 +303,16 @@ final class AppModel {
     func submitDictation() {
         guard isListening else { return }
         if isCorrecting {
+            if choice.active {
+                let number = TargetChoice.number(correctionDraft, count: choice.items.count)
+                stopListening()
+                if let number { choice.resolve(choice.items[number - 1].id, request: choice.id) }
+                return
+            }
             let text = correctionDraft
+            let local = preload?.spelled(text)
             let pointer = finishListening(isRunning ? .submitted : .cancelled)
-            return acceptCorrection(text, pointer: pointer)
+            return acceptCorrection(text, pointer: pointer, local: local)
         }
         submit()
     }
@@ -354,12 +367,12 @@ final class AppModel {
 
     /// A correction joins the running task at its next step. Once the task has ended,
     /// it becomes an editable follow-up draft and never starts a run by itself.
-    private func acceptCorrection(_ text: String, pointer: PointerContext?) {
+    private func acceptCorrection(_ text: String, pointer: PointerContext?, local: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains(where: { $0.isLetter || $0.isNumber }) else { return }
         let clipped = String(trimmed.prefix(1_000))
         guard isRunning else { return offerAsFollowUp([clipped]) }
-        corrections.add(trimmed, pointer: pointer)
+        corrections.add(trimmed, pointer: pointer, local: local)
         spoken.append((clipped, false))
     }
 
@@ -603,6 +616,11 @@ final class AppModel {
         if !correcting { notice = nil }
         source.onFinish = { [weak self, weak source] final in
             guard let self, let source, self.transcriber === source, self.preload === session else { return }
+            if self.choice.active, final.lowercased().trimmingCharacters(in: .punctuationCharacters) == "cancel" {
+                self.stopListening()
+                self.choice.resolve(nil, request: self.choice.id)
+                return
+            }
             guard let spoken = Self.dictatedWords(final) else {
                 self.stopListening()
                 if !correcting { self.goal = originalDraft }
@@ -614,6 +632,8 @@ final class AppModel {
                 return self.submitDictation()
             }
             self.goal = prefix.isEmpty ? spoken : prefix + " " + spoken
+            let spelled = session.spelled(spoken)
+            self.localSpelling = prefix.isEmpty ? spelled : prefix + " " + spelled
             if automatic { self.submit() }
             else { self.draftPointer = self.finishListening(.draft) }
         }
