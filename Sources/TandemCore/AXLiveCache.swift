@@ -97,7 +97,9 @@ public final class AXLiveCache {
 
     func frontmost() async -> Snapshot? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return nil }
-        return await snapshot(for: pid)
+        guard let snapshot = await snapshot(for: pid), let (current, window) = focused(),
+              current == pid, window == WindowID(snapshot.window) else { return nil }
+        return snapshot
     }
 
     public struct Warmup {
@@ -124,6 +126,15 @@ public final class AXLiveCache {
         guard entries[warmup.pid]?.generation == warmup.generation, !dirty.contains(warmup.pid),
               let (pid, window) = focused() else { return false }
         return pid == warmup.pid && window == warmup.window
+    }
+
+    func spellingContext(_ warmup: Warmup) -> [UIAttributes] {
+        // Dictation may outlast the routing TTL. Still require the same generation and window.
+        guard current(warmup), let snapshot = entries[warmup.pid]?.snapshot,
+              WindowID(snapshot.window) == warmup.window else { return [] }
+        let nodes = snapshot.tree.masked
+        guard let focus = nodes.firstIndex(where: \.focused) else { return Array(nodes.prefix(12)) }
+        return Array(nodes[max(0, focus - 5)..<min(nodes.count, focus + 6)])
     }
 
     /// Only a completed, unexpired read of the same window can help a submitted local command.

@@ -43,6 +43,7 @@ struct PanelView: View {
     private var state: String {
         if model.isListening { return "Listening" }
         if model.isStopping { return "Stopping" }
+        if model.choice.active { return "Choose" }
         if model.pending != nil { return "Review" }
         if model.isRunning { return model.acting ? "Working" : "Thinking" }
         if model.trail.last?.kind == .finished { return "Done" }
@@ -52,7 +53,7 @@ struct PanelView: View {
 
     private var height: CGFloat {
         if model.isListening && !model.isCorrecting { return 76 }
-        if model.pending != nil { return 544 }
+        if model.pending != nil || model.choice.active { return 544 }
         return 76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
     }
 
@@ -87,19 +88,19 @@ struct PanelView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(model.isStopping)
-                        .accessibilityLabel("Speak a correction")
-                        .help("Speak a correction. It joins the running task at its next step.")
+                        .accessibilityLabel(model.choice.active ? "Speak a number" : "Speak a correction")
+                        .help(model.choice.active ? "Say a number or Cancel" : "Speak a correction. It joins the running task at its next step.")
                     }
                     if model.isListening {
                         VStack(alignment: .leading, spacing: 3) {
                             if model.isCorrecting {
-                                Text(model.correctionDraft.isEmpty ? "Speak a correction…" : model.correctionDraft)
+                                Text(model.correctionDraft.isEmpty ? (model.listeningChoiceID != nil ? "Say a number…" : "Speak a correction…") : model.correctionDraft)
                                     .lineLimit(1).truncationMode(.head)
                             } else {
                                 Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
                                     .lineLimit(1).truncationMode(.head)
                             }
-                            Text(model.isCorrecting ? "Joins the task at its next step"
+                            Text(model.listeningChoiceID != nil ? "Say a number or Cancel" : model.isCorrecting ? "Joins the task at its next step"
                                  : model.runAfterSpeaking ? "Runs when you pause" : "Review before running")
                                 .font(.caption).foregroundStyle(.mint)
                                 .lineLimit(1)
@@ -112,8 +113,8 @@ struct PanelView: View {
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut("d", modifiers: .command)
-                        .accessibilityLabel(model.isCorrecting ? "Cancel correction" : "Switch to typing")
-                        .help(model.isCorrecting ? "Discard this correction. The task keeps running." : "Switch to typing (Command-D)")
+                        .accessibilityLabel(model.listeningChoiceID != nil ? "Stop listening for a number" : model.isCorrecting ? "Cancel correction" : "Switch to typing")
+                        .help(model.listeningChoiceID != nil ? "Stop listening and keep the choices open" : model.isCorrecting ? "Discard this correction. The task keeps running." : "Switch to typing (Command-D)")
                         Button { model.submitDictation() } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.title2)
@@ -121,8 +122,8 @@ struct PanelView: View {
                                 .frame(width: 30, height: 30)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(model.isCorrecting ? "Send correction" : "Submit spoken task")
-                        .help(model.isCorrecting ? "Add these words to the running task" : "Stop dictation and submit this task")
+                        .accessibilityLabel(model.listeningChoiceID != nil ? "Choose this number" : model.isCorrecting ? "Send correction" : "Submit spoken task")
+                        .help(model.listeningChoiceID != nil ? "Choose the spoken number" : model.isCorrecting ? "Add these words to the running task" : "Stop dictation and submit this task")
                         .disabled((model.isCorrecting ? model.correctionDraft : model.goal)
                             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -174,6 +175,7 @@ struct PanelView: View {
                     if let notice = model.notice {
                         Label(notice, systemImage: "info.circle").font(.callout).lineLimit(2)
                     }
+                    if model.choice.active { TargetPromptView(model: model) }
                     if let request = model.pending {
                         ApprovalCard(request: request, model: model)
                     }
@@ -255,7 +257,7 @@ private struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Review before Tandem continues", systemImage: "exclamationmark.shield.fill")
+            Label("Review: \(request.action.confirmTitle(control: request.control))", systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
             if let disclosure = request.disclosure {
@@ -264,25 +266,33 @@ private struct ApprovalCard: View {
                     .font(.callout.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(Action.reveal(request.reason)).font(.callout).lineLimit(3)
+            let reason = Action.reveal(request.reason)
+            let arguments = request.action.reviewText(compact: true)
+            let lines = reason.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            // Repeat the reason in the scrollable area only if it may exceed the three-line summary.
+            let fits = lines.count <= 3 && lines.allSatisfy {
+                $0.count <= 100 && (String($0) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width <= 460
+            }
+            Text(reason).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             ScrollView {
-                Text(request.action.reviewText)
+                Text(fits ? arguments : arguments + "\n\n" + reason)
+                    .fixedSize(horizontal: false, vertical: true)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
             }
-            .frame(minHeight: 70, maxHeight: 160)
+            .frame(minHeight: 76, maxHeight: 160)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                 let unlocked = ProcessInfo.processInfo.systemUptime >= request.unlocksAt
                 HStack {
-                    Text(unlocked ? "Click Approve with your mouse or trackpad." : "Approve unlocks in a moment…")
+                    Text(unlocked ? "Confirm with your mouse or trackpad." : "Confirmation unlocks in a moment…")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Cancel") { model.resolveApproval(false, id: request.id) }
+                    Button("Deny") { model.resolveApproval(false, id: request.id) }
                         .controlSize(.large)
-                    HumanOnlyButton(title: "Approve", notBefore: request.unlocksAt, enabled: unlocked) {
+                    HumanOnlyButton(title: request.action.confirmTitle(control: request.control), notBefore: request.unlocksAt, enabled: unlocked) {
                         model.resolveApproval(true, id: request.id)
                     }
                     .fixedSize()

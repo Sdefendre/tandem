@@ -59,6 +59,15 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
         return supported
     }
 
+    nonisolated static func speechEndpoint(onDevice: Bool, setting: Any?) -> SpeechEndpoint {
+        // A server partial may still be missing the conjunction at a short pause.
+        guard onDevice else { return SpeechEndpoint(silenceMilliseconds: 700) }
+        guard let number = setting as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let milliseconds = Int(exactly: number) else { return SpeechEndpoint() }
+        return SpeechEndpoint(silenceMilliseconds: milliseconds)
+    }
+
     deinit {
         session.clear()
     }
@@ -102,7 +111,11 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             throw SpeechError.audioInputUnavailable
         }
 
-        let bridge = AudioTapBridge(request: request, endOnSilence: endOnSilence) { [weak self] in
+        let endpoint = Self.speechEndpoint(
+            onDevice: onDevice,
+            setting: UserDefaults.standard.object(forKey: "SpeechSilenceMilliseconds")
+        )
+        let bridge = AudioTapBridge(request: request, endOnSilence: endOnSilence, endpoint: endpoint) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.sessionID == id else { return }
                 // Never run a stale partial if recognition stalls after endAudio.
@@ -126,12 +139,11 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             throw error
         }
 
-        let task = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, errorMessage in
+        let task = Self.startRecognitionTask(
+            recognizer: recognizer, request: request, bridge: bridge
+        ) { [weak self] text, isFinal, errorMessage in
             guard let self else { return }
             Task { @MainActor in
-                if self.sessionID == id, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    bridge.receivedTranscript()
-                }
                 self.handleEvent(
                     sessionID: id,
                     text: text,
@@ -218,14 +230,21 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
     private nonisolated static func startRecognitionTask(
         recognizer: SFSpeechRecognizer,
         request: SFSpeechAudioBufferRecognitionRequest,
+        bridge: AudioTapBridge,
         onEvent: @escaping @Sendable (String?, Bool, String?) -> Void
     ) -> SFSpeechRecognitionTask {
-        recognizer.recognitionTask(with: request) { result, error in
-            onEvent(
-                result?.bestTranscription.formattedString,
-                result?.isFinal ?? false,
-                error?.localizedDescription
-            )
+        if bridge.endOnSilence {
+            // Speech otherwise dispatches callbacks to the main queue. Keep pause
+            // cues ordered and independent of UI work.
+            let queue = OperationQueue()
+            queue.maxConcurrentOperationCount = 1
+            recognizer.queue = queue
+        }
+        return recognizer.recognitionTask(with: request) { result, error in
+            let text = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            if let text, !isFinal { bridge.receivedTranscript(text) }
+            onEvent(text, isFinal, error?.localizedDescription)
         }
     }
 }
@@ -234,19 +253,25 @@ private final class AudioTapBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
 
-    private let endOnSilence: Bool
+    let endOnSilence: Bool
     private let onEndpoint: @Sendable () -> Void
-    private var endpoint = SpeechEndpoint()
+    private var endpoint: SpeechEndpoint
 
     init(request: SFSpeechAudioBufferRecognitionRequest, endOnSilence: Bool,
-         onEndpoint: @escaping @Sendable () -> Void) {
+         endpoint: SpeechEndpoint, onEndpoint: @escaping @Sendable () -> Void) {
         self.request = request
         self.endOnSilence = endOnSilence
+        self.endpoint = endpoint
         self.onEndpoint = onEndpoint
     }
 
-    func receivedTranscript() {
-        lock.withLock { endpoint.receivedTranscript() }
+    func receivedTranscript(_ text: String) {
+        guard endOnSilence else { return }
+        lock.withLock {
+            // Each press owns its bridge. Ignore callbacks after stop or endpoint.
+            guard request != nil else { return }
+            endpoint.receivedTranscript(text)
+        }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
@@ -264,11 +289,11 @@ private final class AudioTapBridge: @unchecked Sendable {
     }
 
     func finish() {
-        lock.withLock {
-            let current = request
-            request = nil
-            current?.endAudio()
+        let current = lock.withLock {
+            defer { request = nil }
+            return request
         }
+        current?.endAudio()
     }
 }
 

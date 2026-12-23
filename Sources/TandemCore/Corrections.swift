@@ -7,7 +7,7 @@ import Observation
 /// ends is returned by `drain()` so the caller can offer it as a follow-up.
 @MainActor @Observable
 public final class Corrections {
-    private var queued: [(text: String, pointer: PointerContext?)] = []
+    private var queued: [(text: String, pointer: PointerContext?, local: String?)] = []
     public var pending: [String] { queued.map(\.text) }
     /// Handed to the planner, but its request has not succeeded yet. Too late to discard.
     public private(set) var sending: [String] = []
@@ -16,11 +16,11 @@ public final class Corrections {
 
     public func add(_ text: String) { add(text, pointer: nil) }
 
-    package func add(_ text: String, pointer: PointerContext?) {
+    package func add(_ text: String, pointer: PointerContext?, local: String? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
         let clipped = String(text.prefix(1_000))
-        queued.append((clipped, clipped == text ? pointer : nil))
+        queued.append((clipped, clipped == text ? pointer : nil, local.map { String($0.prefix(1_000)) }))
     }
 
     /// Pulls back a queued correction before the run reaches it. The text guards
@@ -39,9 +39,9 @@ public final class Corrections {
 
     /// A planner that cannot revise its plan leaves the remaining corrections queued.
     @discardableResult
-    func fold(into planner: Planner) -> PointerContext? {
+    func fold(into planner: Planner, loopback: Bool = false) -> PointerContext? {
         var pointer: PointerContext?
-        while let item = queued.first, planner.correct(item.text) {
+        while let item = queued.first, planner.correct(loopback ? item.local ?? item.text : item.text) {
             // Only the latest correction can supply a target for this step.
             pointer = item.pointer
             sending.append(queued.removeFirst().text)

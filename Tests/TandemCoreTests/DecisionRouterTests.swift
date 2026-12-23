@@ -31,16 +31,18 @@ final class DecisionRouterTests {
     private var response = answer("copy")
     private var status = 200
     private var error: URLError.Code?
+    private var onDecision: (() -> Void)?
     private var window: AXLiveCache.Snapshot?
     private lazy var local = LocalCommandRouter(resolveApp: { $0 == "notes" ? "Notes" : nil },
                                                 frontWindow: { [unowned self] in self.window })
 
-    private func prepare(_ goal: String = "copy that", key: String? = "fake-key") async throws -> (any Planner, any Executor) {
+    private func prepare(_ goal: String = "copy that", key: String? = "fake-key", localGoal: String? = nil) async throws -> (any Planner, any Executor) {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [DecisionStub.self]
         let decision = DecisionRouter(apiKey: key, session: URLSession(configuration: config))
         DecisionStub.respond = { [self] stub in
             requests.append(stub.request)
+            onDecision?()
             if let error { stub.client?.urlProtocol(stub, didFailWithError: URLError(error)) }
             else { stub.reply(status: status, body: response) }
         }
@@ -49,7 +51,7 @@ final class DecisionRouterTests {
             self.providerLookups += 1
             return self.providerKey
         }, context: [ConversationTurn(request: "earlier", report: "private report")],
-           highlight: { _, _ in }, onEvent: { _ in }, local: local, decision: decision)
+           highlight: { _, _ in }, onEvent: { _ in }, local: local, decision: decision, localGoal: localGoal, choose: { _ in nil })
     }
 
     @Test func bothLocalRoutesWinWithoutNetworkOrProvider() async throws {
@@ -128,6 +130,23 @@ final class DecisionRouterTests {
         #expect(requests.count == 2)
     }
 
+    @Test func screenSpellingOnlyReachesLocalRoutingOrLoopback() async throws {
+        settings.baseURL = "https://example.org/v1"
+        window = snapshot([UIAttributes(role: "AXButton", title: "GitHub")])
+        let (press, _) = try await prepare("click get hub", localGoal: "click GitHub")
+        #expect(try await press.next() == .press("e2"))
+        for remote in [true, false] {
+            if !remote { settings.baseURL = "http://127.0.0.1:8080/v1" }
+            let (planner, _) = try await prepare("ask kaitlin", localGoal: "ask Katelyn")
+            let chat = try #require(planner as? ChatPlanner)
+            let messages = try #require(chat.requestBody(liveImage: nil)["messages"] as? [[String: Any]])
+            let content = try #require(messages.last?["content"] as? String)
+            #expect(content.contains(remote ? "ask kaitlin" : "ask Katelyn"))
+            if remote { #expect(!content.contains("Katelyn")) }
+        }
+        #expect(requests.isEmpty)
+    }
+
     @Test func targetsMustResolveLocallyAndBePermitted() async throws {
         response = answer("open_app")
         let (launch, _) = try await prepare("focus Notes")
@@ -135,11 +154,15 @@ final class DecisionRouterTests {
         #expect(try await prepare("focus Missing").0 is ChatPlanner)
         response = answer("press")
         let button = UIAttributes(role: "AXButton", title: "Export")
-        window = snapshot([button])
+        // The first local lookup misses. The label appears while DecisionRouter responds.
+        let count = requests.count
+        onDecision = { [unowned self] in self.window = snapshot([button]) }
         let (press, _) = try await prepare("tap the Export button")
         #expect(try await press.next() == .press("e2"))
+        #expect(requests.count == count + 1)
+        onDecision = nil
         window = snapshot([button, button])
-        #expect(try await prepare("tap Export").0 is ChatPlanner)
+        await #expect(throws: CancellationError.self) { _ = try await prepare("tap Export") }
         settings.allowedTools = ["scroll"]
         response = answer("copy")
         #expect(try await prepare().0 is ChatPlanner)
