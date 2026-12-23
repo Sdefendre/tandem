@@ -16,6 +16,12 @@ struct WindowSnapshot {
     }
 }
 
+enum FocusLookup {
+    case retained(String)
+    case other
+    case unavailable
+}
+
 /// MacExecutor's boundary with macOS: the front app and window, Accessibility reads, and input events.
 /// Tests substitute a desktop that reacts to the dispatched action.
 @MainActor protocol Desktop: AnyObject {
@@ -27,18 +33,33 @@ struct WindowSnapshot {
     /// references replace those `dispatch` can act on.
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot?
     /// Look up the live focus among the controls retained for the inspected window.
-    func focusedID(of pid: pid_t) -> String?
+    func focus(of pid: pid_t) -> FocusLookup
+    func reportsFocus(_ id: String, in window: WindowID) -> Bool
     /// Drops kept element references.
     func forget()
     /// Only read geometry if the retained control still matches the approved inspection.
     func frame(of id: String, matching info: UIAttributes) -> CGRect?
     /// Sends the action to `pid`. Returns a failure message, or nil once the action is dispatched.
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
-                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
+                  reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
     /// Position of the element verified under the pointer for the last scroll.
     var scrollFrame: CGRect? { get }
     var now: ContinuousClock.Instant { get }
     func sleep(until deadline: ContinuousClock.Instant) async throws
+}
+
+private extension Desktop {
+    func focusedID(of pid: pid_t, in window: WindowID, rechecking reviewed: String?) -> String? {
+        switch focus(of: pid) {
+        case .retained(let id): return id
+        case .other: return nil
+        case .unavailable:
+            // Only the original AX object can corroborate a failed app lookup.
+            // Never override a conflicting focus result or match a lookalike.
+            guard let reviewed, reportsFocus(reviewed, in: window) else { return nil }
+            return reviewed
+        }
+    }
 }
 
 /// Retain a fingerprint of the window contents and numeric selection, never the window tree.
@@ -122,6 +143,7 @@ final class MacExecutor: Executor {
     func resetLoopGuard() { loopGuard = nil }
 
     private func forget() {
+        reviewedFocus = nil
         descriptions = nil
         desktop.forget()
     }
@@ -166,6 +188,7 @@ final class MacExecutor: Executor {
     }
 
     func context(for action: Action) -> String {
+        let previousFocus = reviewedFocus
         reviewedFocus = nil
         guard let app = desktop.front else {
             // Approved with no app in front: an app that appears later was never approved.
@@ -190,7 +213,8 @@ final class MacExecutor: Executor {
                   let info = descriptions?[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
         case .typeText, .keyCombo:
-            if owner == app.pid, window == bound?.window, let id = desktop.focusedID(of: app.pid),
+            if owner == app.pid, let window, window == bound?.window,
+               let id = desktop.focusedID(of: app.pid, in: window, rechecking: previousFocus),
                let field = descriptions?[id] {
                 reviewedFocus = id
                 return target + " " + field.role + " " + field.title + " (" + id + ")"
@@ -332,7 +356,7 @@ final class MacExecutor: Executor {
                 return failure("Element changed. Inspect the UI again.")
             }
             if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
-                                                        inspected: descriptions, highlight: highlight) {
+                                                        inspected: descriptions, reviewedFocus: nil, highlight: highlight) {
                 return failure(problem)
             }
             return ActionResult("Highlighted \(id). No click or other change was made.")
@@ -340,7 +364,7 @@ final class MacExecutor: Executor {
         if case .scroll = action {
             defer { forget() }
             if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
-                                                         inspected: nil, highlight: highlight) {
+                                                         inspected: nil, reviewedFocus: nil, highlight: highlight) {
                 return failure(problem)
             }
             let frame = desktop.scrollFrame
@@ -366,15 +390,16 @@ final class MacExecutor: Executor {
         guard desktop.window(of: pid) == approved else { return failure("Front window changed. Inspect the UI again.") }
         // AgentLoop and ToolHost have already reviewed the action and bound its target.
         // The baseline read can suspend after approval, even within the same window.
-        if let reviewedFocus, desktop.focusedID(of: pid) != reviewedFocus {
-            return failure("Focused control changed after approval.")
+        if let reviewedFocus {
+            guard let approved, desktop.focusedID(of: pid, in: approved, rechecking: reviewedFocus) == reviewedFocus
+            else { return failure("Could not verify the approved control still has focus.") }
         }
         if attempt?.refuses == true {
             loopGuard = previous
             return failure("This action left the screen unchanged twice in a row. Try a different approach.")
         }
         if let problem = try await desktop.dispatch(action, pid: pid, window: approved, inspected: descriptions,
-                                                    highlight: highlight) {
+                                                    reviewedFocus: reviewedFocus, highlight: highlight) {
             return failure(problem)
         }
         // Reuse the first changed read or the last read within budget for the report.
@@ -489,12 +514,22 @@ private final class LiveDesktop: Desktop {
         return WindowSnapshot(snapshot.tree, app: pid, window: window, selection: snapshot.selection)
     }
 
-    func focusedID(of pid: pid_t) -> String? {
-        guard !elements.isEmpty else { return nil }
+    func focus(of pid: pid_t) -> FocusLookup {
+        guard !elements.isEmpty else { return .other }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.4)
-        guard let node = AXReader.element(app, kAXFocusedUIElementAttribute) else { return nil }
-        return elements.compactMap { CFEqual($0.value, node) ? $0.key : nil }.min()
+        let read = AXReader.readStatus(app, kAXFocusedUIElementAttribute)
+        guard read.ok else { return .unavailable }
+        guard let node = read.value, CFGetTypeID(node) == AXUIElementGetTypeID(),
+              let id = elements.compactMap({ CFEqual($0.value, node) ? $0.key : nil }).min()
+        else { return .other }
+        return .retained(id)
+    }
+
+    func reportsFocus(_ id: String, in window: WindowID) -> Bool {
+        guard let node = elements[id], let parent = AXReader.element(node, kAXWindowAttribute),
+              WindowID(parent) == window else { return false }
+        return AXReader.read(node, kAXFocusedAttribute) as? Bool == true
     }
 
     func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
@@ -520,7 +555,7 @@ private final class LiveDesktop: Desktop {
     }
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
-                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+                  reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
         switch action {
         case .highlight(let id):
             guard let node = elements[id], let info = inspected?[id], info == AXReader.attributes(node),
@@ -552,14 +587,21 @@ private final class LiveDesktop: Desktop {
             }
             return error == .success ? nil : "AX error \(error.rawValue)."
         case .typeText(let text):
-            for scalar in text.unicodeScalars {
+            for (index, scalar) in text.unicodeScalars.enumerated() {
                 try Task.checkCancellation()
+                // The first scalar was checked immediately before dispatch. Each
+                // subsequent scalar follows a suspension where focus can move.
+                if index > 0, let reviewedFocus {
+                    guard let window, focusedID(of: pid, in: window, rechecking: reviewedFocus) == reviewedFocus
+                    else { return "Typing interrupted." }
+                }
                 guard unchanged(pid, window),
                       Input.post(0, units: Array(String(scalar).utf16)) else { return "Typing interrupted." }
                 try await Task.sleep(for: .milliseconds(5))
             }
             return nil
         case .keyCombo(let keys):
+            guard unchanged(pid, window) else { return "Shortcut interrupted." }
             return Input.shortcut(keys) ? nil : "Unsupported shortcut."
         case .scroll(let direction, let amount):
             guard let current = window?.element else { return "No accessible scroll target." }
