@@ -51,6 +51,10 @@ final class LocalCommandRouter {
     }
 
     func route(_ goal: String, settings: Settings = Settings()) async -> Route? {
+        try? await route(goal, settings: settings, choose: nil)
+    }
+
+    func route(_ goal: String, settings: Settings, choose: ChooseTarget?) async throws -> Route? {
         guard var command = Self.parse(goal) else { return nil }
         switch command {
         case .again:
@@ -65,7 +69,7 @@ final class LocalCommandRouter {
         case .scroll(let direction, let amount): Route(action: .scroll(direction: direction, amount: amount))
         case .keys(let keys): Route(action: .keyCombo(keys))
         case .open(let name): resolveApp(name).map { Route(action: .openApp($0)) }
-        case .press(let label): await press(label)
+        case .press(let label): settings.permits("press") ? try await press(label, choose: choose) : nil
         case .again, .littleMore: nil
         }
         guard let route, settings.permits(route.action.name) else { return nil }
@@ -73,8 +77,52 @@ final class LocalCommandRouter {
         return route
     }
 
-    private func press(_ label: String) async -> Route? {
-        guard let window = await frontWindow(), let id = Self.match(label, in: window.tree) else { return nil }
+    private func press(_ label: String, choose: ChooseTarget?) async throws -> Route? {
+        guard let window = await frontWindow() else { return nil }
+        let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? "App \(window.pid)"
+        func matches(_ name: String, allowPrefix: Bool = false) -> [TargetChoice] {
+            Self.candidates(name, in: window.tree.descriptions, app: app, allowPrefix: allowPrefix) { id in
+                window.tree.elements[id].flatMap { AXReader.frame($0)?.origin }
+            }
+        }
+        // Try every literal title before interpreting "button" as a role.
+        // A bare "button" after removing padding has no role-free target.
+        var name = label
+        var titles = [name]
+        var hits = matches(name)
+        for prefix in ["on ", "the "] where hits.isEmpty && name.hasPrefix(prefix) {
+            name.removeFirst(prefix.count)
+            titles.append(name)
+            hits = matches(name)
+        }
+        if hits.isEmpty, name.hasSuffix(" button") {
+            for title in titles where hits.isEmpty {
+                hits = matches(String(title.dropLast(7)))
+            }
+        }
+        // Resolve explicit ordinals in the same order as the numbered prompt.
+        if hits.isEmpty, let split = name.firstIndex(of: " "),
+           let ordinal = ["first", "second", "third", "fourth", "fifth"].firstIndex(of: String(name[..<split])) {
+            let title = String(name[name.index(after: split)...])
+            hits = matches(title)
+            if hits.isEmpty, title.hasSuffix(" button") { hits = matches(String(title.dropLast(7))) }
+            guard hits.indices.contains(ordinal) else { return nil }
+            return Route(action: .press(hits[ordinal].id), window: window)
+        }
+        if hits.isEmpty { hits = matches(name, allowPrefix: true) }
+        guard let first = hits.first else { return nil }
+        let id: String
+        if hits.count == 1 {
+            id = first.id
+        } else {
+            guard let choose else { return nil }
+            guard let choice = await choose(hits), hits.contains(where: { $0.id == choice })
+            else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard let current = await frontWindow(), current.pid == window.pid,
+                  CFEqual(current.window, window.window) else { throw AgentError.windowChanged }
+            id = choice
+        }
         return Route(action: .press(id), window: window)
     }
 
@@ -119,9 +167,11 @@ final class LocalCommandRouter {
             default: return nil
             }
         }
+        if let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (.+)/) {
+            return .press(String(match.1))
+        }
         let verbs: [(String, (String) -> Command)] = [("open ", Command.open), ("launch ", Command.open),
-                                                       ("switch to ", Command.open), ("click ", Command.press),
-                                                       ("press ", Command.press)]
+                                                       ("switch to ", Command.open)]
         for (prefix, command) in verbs where text.hasPrefix(prefix) {
             let argument = String(text.dropFirst(prefix.count))
             return argument.isEmpty ? nil : command(argument)
@@ -130,15 +180,6 @@ final class LocalCommandRouter {
     }
 
     // MARK: Resolution
-
-    /// The single pressable element whose label matches exactly, ignoring case and edge punctuation.
-    /// Ambiguous or missing labels return nil, so the model handles them instead of a guess.
-    static func match<Node>(_ label: String, in tree: UITree<Node>) -> String? {
-        let target = normalized(label)
-        guard !target.isEmpty else { return nil }
-        let hits = tree.descriptions.filter { pressable.contains($0.value.role) && normalized($0.value.title) == target }
-        return hits.count == 1 ? hits.first?.key : nil
-    }
 
     static func normalized(_ label: String) -> String {
         label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))

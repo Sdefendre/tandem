@@ -16,6 +16,7 @@ struct TrailEntry: Identifiable {
 struct PendingApproval: Identifiable {
     let id = UUID()
     let action: Action
+    let control = ReviewTarget.title
     let reason: String
     /// Shown on its own line, outside the truncated reason.
     let disclosure: String?
@@ -48,10 +49,13 @@ final class AppModel {
 
     var goal = "" {
         didSet {
+            localSpelling = nil
             // Re-typing a removed reference must not resurrect an abandoned target.
             if draftPointer?.matches(goal) == false { draftPointer = nil }
         }
     }
+    private var localSpelling: (@MainActor () -> String?)?
+    var currentSpelling: String? { localSpelling?() }
     var notice: String?
     var hotKeyError: String?
     private(set) var trail: [TrailEntry] = []
@@ -65,6 +69,9 @@ final class AppModel {
     private(set) var correctionDraft = ""
     /// Spoken corrections the running task has not reached yet. Stop discards them.
     let corrections = Corrections()
+    let choice = TargetPrompt()
+    /// A prompt arriving mid-utterance must not take ownership of an ongoing correction.
+    private(set) var listeningChoiceID: UUID?
     /// Revise stays on screen for the whole run, including while a correction is spoken.
     var showsRevise: Bool { isRunning }
     private(set) var isRecordingHotKey = false
@@ -223,6 +230,7 @@ final class AppModel {
         annotations.clear()
         notice = nil
         revisionContext = nil
+        let spelled = currentSpelling
         var pointer = finishListening(.submitted)
         if let draftPointer, draftPointer.matches(text), draftPointer.isCurrent() {
             pointer = draftPointer
@@ -258,6 +266,7 @@ final class AppModel {
                     corrections: corrections, pointer: pointer,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     overlay: annotations,
+                    localGoal: spelled, choose: { items in await self.choice.ask(items) { self.showPanel() } },
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
             }
@@ -274,8 +283,9 @@ final class AppModel {
         isStopping = true
         discardCorrections()
         append(.info, "Stop requested")
-        resolveApproval(false)
         runTask?.cancel()
+        choice.cancel()
+        resolveApproval(false)
     }
 
     /// Ends any spoken correction and drops queued ones, so a late transcript is ignored.
@@ -293,13 +303,30 @@ final class AppModel {
         stop()
     }
 
+    func resolveChoice(_ target: String?, request: UUID) {
+        if listeningChoiceID == request { stopListening() }
+        choice.resolve(target, request: request)
+    }
+
     /// The arrow explicitly accepts the current partial without waiting for a pause.
     func submitDictation() {
         guard isListening else { return }
         if isCorrecting {
+            if let request = listeningChoiceID {
+                let words = correctionDraft
+                stopListening()
+                guard choice.active, choice.id == request else { return }
+                if let number = TargetChoice.number(words, count: choice.items.count) {
+                    choice.resolve(choice.items[number - 1].id, request: request)
+                } else if words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
+                    choice.resolve(nil, request: request)
+                } else { choice.retry = true }
+                return
+            }
             let text = correctionDraft
+            let local = preload?.spelled(text)
             let pointer = finishListening(isRunning ? .submitted : .cancelled)
-            return acceptCorrection(text, pointer: pointer)
+            return acceptCorrection(text, pointer: pointer, local: local)
         }
         submit()
     }
@@ -320,7 +347,9 @@ final class AppModel {
     }
 
     private func runEnded(succeeded: Bool) {
+        choice.cancel()
         resolveApproval(false)
+        if listeningChoiceID != nil { stopListening() }
         // An unfinished correction can become a follow-up draft, never a pointer to this run.
         if isCorrecting { preload?.finish(.cancelled) }
         // Failures and declined reviews can end a run without going through stop().
@@ -354,12 +383,12 @@ final class AppModel {
 
     /// A correction joins the running task at its next step. Once the task has ended,
     /// it becomes an editable follow-up draft and never starts a run by itself.
-    private func acceptCorrection(_ text: String, pointer: PointerContext?) {
+    private func acceptCorrection(_ text: String, pointer: PointerContext?, local: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains(where: { $0.isLetter || $0.isNumber }) else { return }
         let clipped = String(trimmed.prefix(1_000))
         guard isRunning else { return offerAsFollowUp([clipped]) }
-        corrections.add(trimmed, pointer: pointer)
+        corrections.add(trimmed, pointer: pointer, local: local)
         spoken.append((clipped, false))
     }
 
@@ -507,7 +536,7 @@ final class AppModel {
             guard !isAgentSynthetic(event), !isUserEscape(event) else { return }
             if event.type == .keyDown && event.keyCode == escapeKeyCode { return }
             MainActor.assumeIsolated {
-                guard let self, self.isRunning, !self.isStopping, self.pending == nil else { return }
+                guard let self, self.isRunning, !self.isStopping, self.pending == nil, !self.choice.active else { return }
                 self.notice = AgentEvent.takeoverReason
                 self.stop()
             }
@@ -600,9 +629,14 @@ final class AppModel {
         transcriber = source
         isListening = true
         isCorrecting = correcting
+        listeningChoiceID = correcting && choice.active ? choice.id : nil
         if !correcting { notice = nil }
         source.onFinish = { [weak self, weak source] final in
             guard let self, let source, self.transcriber === source, self.preload === session else { return }
+            if self.listeningChoiceID != nil {
+                self.correctionDraft = final
+                return self.submitDictation()
+            }
             guard let spoken = Self.dictatedWords(final) else {
                 self.stopListening()
                 if !correcting { self.goal = originalDraft }
@@ -614,6 +648,7 @@ final class AppModel {
                 return self.submitDictation()
             }
             self.goal = prefix.isEmpty ? spoken : prefix + " " + spoken
+            self.localSpelling = session.draftSpelling(spoken, prefix: prefix)
             if automatic { self.submit() }
             else { self.draftPointer = self.finishListening(.draft) }
         }
@@ -621,15 +656,17 @@ final class AppModel {
             guard let self, let source, self.transcriber === source, self.preload === session else { return }
             do {
                 try await source.start(
-                    onText: { [weak self, weak source] text in
+                    onText: { [weak self, weak source, session] text in
                         guard let self, let source, self.transcriber === source, self.preload === session else { return }
                         session.heard(text)
                         if correcting { self.correctionDraft = text; return }
                         self.goal = prefix.isEmpty ? text : prefix + " " + text
+                        // The submit arrow can accept this partial. Only spell its spoken suffix.
+                        self.localSpelling = { [weak session] in session?.draftSpelling(text, prefix: prefix)?() }
                     },
                     onError: { [weak self, weak source] message in
                         guard let self, let source, self.transcriber === source, self.preload === session else { return }
-                        let partial = self.correctionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let partial = self.listeningChoiceID == nil ? self.correctionDraft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
                         self.stopListening()
                         self.notice = message
                         // Keep what was heard as a draft. It never joins the run or starts one.
@@ -658,6 +695,7 @@ final class AppModel {
         preload = nil
         isListening = false
         isCorrecting = false
+        listeningChoiceID = nil
         correctionDraft = ""
         source?.onFinish = nil
         source?.stop()

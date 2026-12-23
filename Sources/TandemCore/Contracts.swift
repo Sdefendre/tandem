@@ -244,8 +244,8 @@ public enum Policy {
         case .getUITree: return "Send accessible window text from \(context) to the configured provider?"
         case .openURL: return "Open this HTTPS address in Safari?"
         case .runAppleScript: return "Run an unrestricted AppleScript?"
-        case .clickAt: return "Click a screen position with an unknown target?"
-        case .screenshot: return "Send an image of the screen to the configured provider?"
+        case .clickAt: return "Click a screen position with an unknown target? Front app: \(context)"
+        case .screenshot: return "Send an image of the screen to the configured provider? Front app: \(context)"
         case .keyCombo(let keys):
             let safe = ["cmd+n", "cmd+shift+g", "cmd+option+l", "cmd+l", "tab", "left", "right", "up", "down"]
             if !safe.contains(keys.lowercased()) { return "Confirm shortcut in \(context)" }

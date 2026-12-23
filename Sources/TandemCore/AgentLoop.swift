@@ -38,7 +38,7 @@ enum AgentLoop {
                 @MainActor func fold() async throws {
                     let requests = planner.executionRequests
                     if let corrections, !corrections.pending.isEmpty {
-                        pendingPointer = corrections.fold(into: planner)
+                        pendingPointer = corrections.fold(into: planner, loopback: ProviderEndpoint(settings.baseURL)?.isLoopback == true)
                     }
                     if planner.executionRequests != requests { lastActionSucceeded = nil }
                     if let pointer = pendingPointer, let chat = planner as? ChatPlanner {
@@ -50,7 +50,7 @@ enum AgentLoop {
                 }
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
-                    let action: Action
+                    var action: Action
                     if let live, live.active, let planner = planner as? LivePlanner {
                         let frame = try await live.reviewedFrame(refresh: refresh, settings: settings, executor: executor,
                                                                  onEvent: onEvent, confirm: confirm)
@@ -68,6 +68,12 @@ enum AgentLoop {
                         corrections?.applied(onEvent: onEvent)
                     }
                     try check()
+                    let proposed = action
+                    if !(planner is LocalFastPathPlanner), let mac = executor as? MacExecutor,
+                       settings.permits(action.name) {
+                        action = try await mac.resolvePress(action)
+                        try check()
+                    }
                     onEvent(.call(action))
                     try check()
                     if case .done(let message) = action {
@@ -101,7 +107,10 @@ enum AgentLoop {
                     var reviewed = false
                     if let reason = Policy.reason(for: action, context: target) {
                         onEvent(.confirmation(action, [disclosure, reason].compactMap { $0 }.joined(separator: "\n")))
-                        let approved = await confirm(action, reason, disclosure)
+                        let title = (executor as? MacExecutor)?.reviewTitle(for: action)
+                        let approved = await ReviewTarget.$title.withValue(title) {
+                            await confirm(action, reason, disclosure)
+                        }
                         try check()
                         guard approved else {
                             onEvent(.stopped("Approval declined."))
@@ -127,6 +136,15 @@ enum AgentLoop {
                     }
                     if let change = result.change, !(reviewed && disclosure != nil) {
                         result = ActionResult(change.withheld.summary, failed: result.failed, change: change.withheld)
+                    }
+                    // The planner recorded its original tool call. Explain any override
+                    // in that call's result, after applying the disclosure policy.
+                    switch (proposed, action) {
+                    case (.press(let original), .press(let selected)) where original != selected,
+                         (.setValue(let original, _), .setValue(let selected, _)) where original != selected:
+                        let note = "User selected \(selected) instead of \(original) for this \(action.name)."
+                        result = ActionResult(note + "\n" + result.text, failed: result.failed, change: result.change)
+                    default: break
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))
                     if Self.isDesktopAction(action) {

@@ -68,6 +68,19 @@ private final class FormDesktop: Desktop {
         return WindowSnapshot(tree, app: pid, window: window, selection: focused)
     }
 
+    var appFocusUnavailable = false
+    var directlyFocusedID: String?
+
+    func reportsFocus(_ id: String, in window: WindowID) -> Bool {
+        window == self.window(of: pid) && directlyFocusedID == id
+    }
+
+    func focus(of pid: pid_t) -> FocusLookup {
+        if appFocusUnavailable { return .unavailable }
+        guard let index = windows[frontWindow]?.firstIndex(where: \.focused) else { return .other }
+        return .retained("e" + String(index + 2))
+    }
+
     func forget() {}
     var controlFrame = CGRect(x: 140, y: 60, width: 80, height: 30)
     func frame(of id: String, matching info: UIAttributes) -> CGRect? {
@@ -85,7 +98,7 @@ private final class FormDesktop: Desktop {
     }
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
-                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+                  reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
         dispatched.append(action)
         var nodes = windows[frontWindow] ?? []
         if let react {
@@ -104,6 +117,110 @@ private final class FormDesktop: Desktop {
 
 @MainActor
 struct ChangeCheckTests {
+    @Test func duplicateFieldsPreserveTheProposedValue() async throws {
+        let loop = Loop([.getUITree, .setValue(id: "e2", value: "Ada")])
+        loop.desktop.windows[1] = [field(""), field(""), button("Name"), untitled("Name")]
+        loop.executor.chooseTarget = { items in
+            #expect(items.map(\.id) == ["e2", "e3"])
+            return items.last?.id
+        }
+        #expect(await loop.run())
+        #expect(loop.desktop.dispatched == [.setValue(id: "e3", value: "Ada")])
+        #expect(loop.observed.last?.contains("selected e3 instead of e2") == true)
+    }
+
+    @Test func plannerPressChecksExactLabelsAndWindow() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        desktop.windows[1] = [button("Save"), button("Save As…"), untitled("Send", role: "AXButton"), button("Send")]
+        _ = try await executor.execute(.getUITree)
+        #expect(executor.reviewTitle(for: .press("e4")) == "Send")
+        #expect(try await executor.resolvePress(.press("e4")) == .press("e4"))
+        var prompts = 0
+        executor.chooseTarget = { items in prompts += 1; return items.last?.id }
+        #expect(try await executor.resolvePress(.press("e2")) == .press("e2"))
+        #expect(prompts == 0)
+        #expect(try await executor.resolvePress(.press("e4")) == .press("e5"))
+        #expect(prompts == 1)
+        executor.chooseTarget = { _ in desktop.frontWindow = 2; return "e5" }
+        await #expect(throws: AgentError.windowChanged) { _ = try await executor.resolvePress(.press("e4")) }
+        #expect(executor.reviewTitle(for: .press("e2")) == nil)
+        #expect(!executor.context(for: .press("e2")).contains("Save"))
+    }
+
+    @Test func retainedFieldCanConfirmFocusWhenAppLookupFails() async throws {
+        for action: Action in [.typeText("hello"), .keyCombo("return")] {
+            let desktop = FormDesktop()
+            let executor = MacExecutor(desktop: desktop)
+            _ = try await executor.execute(.getUITree)
+            let reviewed = executor.context(for: action)
+            #expect(reviewed.contains("Name"))
+            desktop.appFocusUnavailable = true
+            desktop.directlyFocusedID = "e2"
+            #expect(executor.context(for: action) == reviewed)
+            #expect(try await !executor.execute(action).failed)
+            #expect(desktop.dispatched == [action])
+        }
+    }
+
+    @Test func focusFallbackOnlyAcceptsTheReviewedElement() async throws {
+        for directID in ["e2", "e3", ""] {
+            let desktop = FormDesktop()
+            let executor = MacExecutor(desktop: desktop)
+            _ = try await executor.execute(.getUITree)
+            let action = Action.typeText("hello")
+            #expect(executor.context(for: action).contains("Name"))
+            desktop.duringRead[2] = {
+                $0.appFocusUnavailable = true
+                $0.directlyFocusedID = directID
+            }
+            let result = try await executor.execute(action)
+            #expect(result.failed == (directID != "e2"))
+            #expect(desktop.dispatched == (directID == "e2" ? [action] : []))
+        }
+    }
+
+    @Test func unreadableReviewedFocusStopsBeforeInput() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        _ = try await executor.execute(.getUITree)
+        let action = Action.typeText("hello")
+        #expect(executor.context(for: action).contains("Name"))
+        desktop.duringRead[2] = { $0.windows[1] = [field(""), button()] }
+        let result = try await executor.execute(action)
+        #expect(result.failed)
+        #expect(desktop.dispatched.isEmpty)
+    }
+
+    @Test func focusChangesInvalidateNamedInputReview() async throws {
+        for action: Action in [.typeText("hello"), .keyCombo("return")] {
+            let desktop = FormDesktop()
+            let executor = MacExecutor(desktop: desktop)
+            _ = try await executor.execute(.getUITree)
+            let before = executor.context(for: action)
+            #expect(before.contains("Name"))
+            // Even a stale positive from the old object must not override another focused ID.
+            desktop.directlyFocusedID = "e2"
+            desktop.windows[1] = [field(""), button("OK", focused: true)]
+            let after = executor.context(for: action)
+            #expect(!after.contains("Name"))
+            #expect(after != before)
+            desktop.duringRead[2] = { $0.windows[1] = [field("", focused: true), button()] }
+            let result = try await executor.execute(action)
+            #expect(result.failed)
+            #expect(desktop.dispatched.isEmpty)
+        }
+    }
+
+    @Test func plannerSeesUserSelectedPressTarget() async {
+        let loop = Loop([.getUITree, .press("e2")])
+        loop.desktop.windows[1] = [button("Send"), button("Send")]
+        loop.executor.chooseTarget = { $0.last?.id }
+        #expect(await loop.run())
+        #expect(loop.desktop.dispatched == [.press("e3")])
+        #expect(loop.observed.last?.hasPrefix("User selected e3 instead of e2 for this press.") == true)
+    }
+
     @Test func annotationsUseOnlyCurrentInspectedBoundsAndNeverDispatchInput() async throws {
         let desktop = FormDesktop()
         let executor = MacExecutor(desktop: desktop, ownPID: 999)

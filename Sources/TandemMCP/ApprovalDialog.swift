@@ -31,7 +31,7 @@ enum ApprovalDialog {
         details.string = review(action, reason: reason)
         alert.accessoryView = scroll
         alert.addButton(withTitle: "Deny").keyEquivalent = "\r"
-        alert.addButton(withTitle: "Approve").keyEquivalent = ""
+        alert.addButton(withTitle: action.confirmTitle(control: ReviewTarget.title)).keyEquivalent = ""
 
         return await runModal {
             app.activate()
