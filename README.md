@@ -72,7 +72,7 @@ In **Settings → Provider → Locals preset**, choose the model you started, th
 
 ### Using the panel
 
-Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem requests a final transcript after roughly 700 ms of quiet and runs it once. Each microphone activation handles one request. Normal approval prompts still apply.
+Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem prepares a final transcript during the pause and runs it after about 400 ms of quiet, or about 700 ms if the words so far look unfinished. Each microphone activation handles one request. Normal approval prompts still apply.
 
 Turn on **Speak replies** in **Settings → Agent** to hear final replies and run status messages in the macOS voice. It’s off by default. Starting dictation to speak a new request or correction, submitting a prompt, or stopping a run immediately silences playback. Tandem doesn’t listen in the background for interruptions.
 

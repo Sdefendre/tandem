@@ -571,7 +571,11 @@ final class AppModel {
     /// A correction always ends on a pause and stays on this Mac. The run is already
     /// authorized, and its approvals still apply.
     func makeTranscriber() -> AppleSpeechTranscriber {
-        AppleSpeechTranscriber(endOnSilence: runAfterSpeaking || isRunning, requiresOnDevice: isRunning)
+        AppleSpeechTranscriber(
+            endOnSilence: runAfterSpeaking || isRunning,
+            requiresOnDevice: isRunning,
+            silenceMilliseconds: settings.speechSilenceMilliseconds
+        )
     }
 
     private static func dictatedWords(_ transcript: String) -> String? {

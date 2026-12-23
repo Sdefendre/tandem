@@ -41,15 +41,22 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
     /// Screen preloading is only eligible for a request actually configured for local speech.
     package var onDeviceStart: (@MainActor () -> Void)?
     private let endOnSilence: Bool
+    private let endpointConfiguration: SpeechEndpoint.Configuration
     /// Never fall back to Apple's speech servers. Corrections during a run require this.
     public let requiresOnDevice: Bool
     private var finalTimeout: Task<Void, Never>?
+    private var turn = SpeechTurnGate()
     private let session = SessionBox()
     private var sessionID: UInt64 = 0
 
-    public init(endOnSilence: Bool = false, requiresOnDevice: Bool = false) {
+    public init(
+        endOnSilence: Bool = false,
+        requiresOnDevice: Bool = false,
+        silenceMilliseconds: Int = 400
+    ) {
         self.endOnSilence = endOnSilence
         self.requiresOnDevice = requiresOnDevice
+        endpointConfiguration = .milliseconds(silenceMilliseconds)
     }
 
     /// Whether to require on-device recognition. Throws before any audio is captured
@@ -102,9 +109,29 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             throw SpeechError.audioInputUnavailable
         }
 
-        let bridge = AudioTapBridge(request: request, endOnSilence: endOnSilence) { [weak self] in
+        turn = SpeechTurnGate()
+        let bridge = AudioTapBridge(
+            request: request,
+            endOnSilence: endOnSilence,
+            configuration: endpointConfiguration,
+            onPrepare: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == id else { return }
+                    // Snapshot the latest partial while the silence window is still counting.
+                    // Apple's endAudio() cannot be undone, so the request stays open until commit.
+                    _ = self.turn.handle(.prepareFinal)
+                }
+            },
+            onResume: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == id else { return }
+                    _ = self.turn.handle(.speechResumed)
+                }
+            }
+        ) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.sessionID == id else { return }
+                _ = self.turn.handle(.commit)
                 // Never run a stale partial if recognition stalls after endAudio.
                 self.finalTimeout = Task { @MainActor [weak self] in
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -130,7 +157,9 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             guard let self else { return }
             Task { @MainActor in
                 if self.sessionID == id, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    bridge.receivedTranscript()
+                    bridge.receivedTranscript(text)
+                    self.turn.receivedPartial(text)
+                    if isFinal { self.turn.receivedFinal(text) }
                 }
                 self.handleEvent(
                     sessionID: id,
@@ -235,31 +264,53 @@ private final class AudioTapBridge: @unchecked Sendable {
     private var request: SFSpeechAudioBufferRecognitionRequest?
 
     private let endOnSilence: Bool
+    private let onPrepare: @Sendable () -> Void
+    private let onResume: @Sendable () -> Void
     private let onEndpoint: @Sendable () -> Void
-    private var endpoint = SpeechEndpoint()
+    private var endpoint: SpeechEndpoint
 
-    init(request: SFSpeechAudioBufferRecognitionRequest, endOnSilence: Bool,
-         onEndpoint: @escaping @Sendable () -> Void) {
+    init(
+        request: SFSpeechAudioBufferRecognitionRequest,
+        endOnSilence: Bool,
+        configuration: SpeechEndpoint.Configuration,
+        onPrepare: @escaping @Sendable () -> Void,
+        onResume: @escaping @Sendable () -> Void,
+        onEndpoint: @escaping @Sendable () -> Void
+    ) {
         self.request = request
         self.endOnSilence = endOnSilence
+        self.onPrepare = onPrepare
+        self.onResume = onResume
         self.onEndpoint = onEndpoint
+        endpoint = SpeechEndpoint(configuration: configuration)
     }
 
-    func receivedTranscript() {
-        lock.withLock { endpoint.receivedTranscript() }
+    func receivedTranscript(_ text: String) {
+        lock.withLock { endpoint.receivedTranscript(text) }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        let completed = lock.withLock { () -> SFSpeechAudioBufferRecognitionRequest? in
-            guard let request else { return nil }
+        let action = lock.withLock { () -> (SpeechEndpoint.Event, SFSpeechAudioBufferRecognitionRequest?) in
+            guard let request else { return (.none, nil) }
             request.append(buffer)
-            guard endOnSilence, endpoint.append(buffer) else { return nil }
+            guard endOnSilence else { return (.none, nil) }
+            let event = endpoint.append(buffer)
+            guard event == .commit else { return (event, nil) }
             self.request = nil
-            return request
+            return (event, request)
         }
-        if let completed {
-            completed.endAudio()
-            onEndpoint()
+        switch action.0 {
+        case .none:
+            break
+        case .prepareFinal:
+            onPrepare()
+        case .speechResumed:
+            onResume()
+        case .commit:
+            if let completed = action.1 {
+                completed.endAudio()
+                onEndpoint()
+            }
         }
     }
 

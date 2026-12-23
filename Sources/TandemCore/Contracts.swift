@@ -26,6 +26,8 @@ public struct Settings: Codable, Sendable, Equatable {
     public var liveOptions = LiveVisionOptions()
     public var streaming = true
     public var speakReplies = false
+    /// Trailing quiet that ends a spoken turn. 700 keeps the previous wait.
+    public var speechSilenceMilliseconds = 400
     public var allowedTools: Set<String>?
 
     package static let readOnlyTools: Set<String> = [
@@ -56,6 +58,10 @@ public struct Settings: Codable, Sendable, Equatable {
             ?? decoder.container(keyedBy: LegacyKey.self).decodeIfPresent(Bool.self, forKey: .stream)
             ?? true
         speakReplies = try values.decodeIfPresent(Bool.self, forKey: .speakReplies) ?? false
+        speechSilenceMilliseconds = Self.clampSilence(
+            try values.decodeIfPresent(Int.self, forKey: .speechSilenceMilliseconds)
+                ?? 400
+        )
         liveVision = try values.decodeIfPresent(Bool.self, forKey: .liveVision) ?? false
         liveOptions = try values.decodeIfPresent(LiveVisionOptions.self, forKey: .liveOptions) ?? LiveVisionOptions()
     }
@@ -69,6 +75,10 @@ public struct Settings: Codable, Sendable, Equatable {
             }
         }
         return provider
+    }
+
+    static func clampSilence(_ milliseconds: Int) -> Int {
+        min(2_000, max(250, milliseconds))
     }
 }
 
