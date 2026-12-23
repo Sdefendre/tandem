@@ -19,8 +19,8 @@ struct SpeechEndpointTests {
     }
 
     @Test func realAudioActivityResetsPauseDespiteNoTranscriptChanges() {
-        var end = SpeechEndpoint()
-        end.receivedTranscript()
+        var end = SpeechEndpoint(silenceMilliseconds: 700)
+        end.receivedTranscript("Open Calendar")
         #expect(feed(&end, frames: 100, rms: 0.08).isEmpty)
         #expect(feed(&end, frames: 30, rms: 0.001).isEmpty)
         #expect(feed(&end, frames: 4, rms: 0.025).isEmpty)
@@ -33,7 +33,7 @@ struct SpeechEndpointTests {
         buffer.frameLength = 960
         let channels = try #require(buffer.floatChannelData)
         var endpoint = SpeechEndpoint()
-        endpoint.receivedTranscript()
+        endpoint.receivedTranscript("Spoken request")
         for i in 0..<960 { channels[0][i] = 0; channels[1][i] = 0.06 }
         for _ in 0..<60 {
             let ended = endpoint.append(buffer)
@@ -42,7 +42,7 @@ struct SpeechEndpointTests {
         for i in 0..<960 { channels[1][i] = 0.008 }
         var boundaries = [Int]()
         for frame in 1...80 where endpoint.append(buffer) { boundaries.append(frame) }
-        #expect(boundaries == [35])
+        #expect(boundaries == [20])
     }
 
     /// Run on generated speech with one second of appended digital silence.
@@ -66,7 +66,7 @@ struct SpeechEndpointTests {
             for channel in 0..<Int(format.channelCount) {
                 let values = UnsafeBufferPointer(start: samples[channel], count: Int(buffer.frameLength))
                 if values.contains(where: { abs($0) > 0.01 }) {
-                    endpoint.receivedTranscript()
+                    endpoint.receivedTranscript("Spoken request")
                     lastSound = elapsed
                 }
             }
@@ -85,6 +85,6 @@ struct SpeechEndpointTests {
         #expect(boundaries.count == 1)
         let delay = try #require(boundaries.first) - lastSound
         print("Endpoint after last audible fixture block", delay, "seconds")
-        #expect((0.60...0.80).contains(delay))
+        #expect((0.30...0.50).contains(delay))
     }
 }

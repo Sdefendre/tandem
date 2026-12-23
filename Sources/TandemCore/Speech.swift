@@ -102,10 +102,17 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             throw SpeechError.audioInputUnavailable
         }
 
-        let bridge = AudioTapBridge(request: request, endOnSilence: endOnSilence) { [weak self] in
+        let bridge = AudioTapBridge(request: request, endOnSilence: endOnSilence) { [weak self] bridge in
             Task { @MainActor [weak self] in
                 guard let self, self.sessionID == id else { return }
-                // Never run a stale partial if recognition stalls after endAudio.
+                // A newer callback may have invalidated the candidate while this
+                // task was queued. Only commit a still-current on-device result.
+                if onDevice, let early = bridge.earlyTranscript {
+                    self.stop()
+                    self.onFinish?(early)
+                    return
+                }
+                // Without a candidate, only Apple's final can complete the turn.
                 self.finalTimeout = Task { @MainActor [weak self] in
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
                     guard let self, self.sessionID == id else { return }
@@ -129,8 +136,8 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
         let task = Self.startRecognitionTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, errorMessage in
             guard let self else { return }
             Task { @MainActor in
-                if self.sessionID == id, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    bridge.receivedTranscript()
+                if self.sessionID == id, let text {
+                    bridge.receivedTranscript(text)
                 }
                 self.handleEvent(
                     sessionID: id,
@@ -235,18 +242,23 @@ private final class AudioTapBridge: @unchecked Sendable {
     private var request: SFSpeechAudioBufferRecognitionRequest?
 
     private let endOnSilence: Bool
-    private let onEndpoint: @Sendable () -> Void
+    private let onEndpoint: @Sendable (AudioTapBridge) -> Void
     private var endpoint = SpeechEndpoint()
 
     init(request: SFSpeechAudioBufferRecognitionRequest, endOnSilence: Bool,
-         onEndpoint: @escaping @Sendable () -> Void) {
+         onEndpoint: @escaping @Sendable (AudioTapBridge) -> Void) {
         self.request = request
         self.endOnSilence = endOnSilence
         self.onEndpoint = onEndpoint
     }
 
-    func receivedTranscript() {
-        lock.withLock { endpoint.receivedTranscript() }
+    var earlyTranscript: String? {
+        lock.withLock { endpoint.earlyTranscript }
+    }
+
+    func receivedTranscript(_ text: String) {
+        guard endOnSilence else { return }
+        lock.withLock { endpoint.receivedTranscript(text) }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
@@ -259,7 +271,7 @@ private final class AudioTapBridge: @unchecked Sendable {
         }
         if let completed {
             completed.endAudio()
-            onEndpoint()
+            onEndpoint(self)
         }
     }
 
