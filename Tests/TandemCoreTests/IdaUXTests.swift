@@ -66,6 +66,21 @@ struct IdaUXTests {
         #expect(await local.route("click the second Save button")?.action == .press("e8"))
     }
 
+    @MainActor @Test func paddingCannotBecomeTheButtonTarget() async {
+        let local = LocalCommandRouter(frontWindow: {
+            snapshot(["The", "On", "On The", "Button", "The Save", "Save button"]
+                .map { UIAttributes(role: "AXButton", title: $0) })
+        })
+        #expect(await local.route("click the button")?.action == .press("e5"))
+        #expect(await local.route("click on button")?.action == .press("e5"))
+        #expect(await local.route("click on the button")?.action == .press("e5"))
+        #expect(await local.route("click the save button")?.action == .press("e7"))
+        let missing = LocalCommandRouter(frontWindow: {
+            snapshot([UIAttributes(role: "AXButton", title: "The")])
+        })
+        #expect(await missing.route("click the button") == nil)
+    }
+
     @MainActor @Test func literalButtonSuffixWinsBeforeRoleFallback() async {
         let local = LocalCommandRouter(frontWindow: {
             snapshot([UIAttributes(role: "AXButton", title: "Save button"),

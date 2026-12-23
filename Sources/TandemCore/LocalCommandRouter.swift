@@ -85,24 +85,29 @@ final class LocalCommandRouter {
                 window.tree.elements[id].flatMap { AXReader.frame($0)?.origin }
             }
         }
-        // Try literal titles before treating words as conversational padding or roles.
-        func exact(_ name: String) -> [TargetChoice] {
-            let literal = matches(name)
-            if literal.isEmpty, name.hasSuffix(" button") { return matches(String(name.dropLast(7))) }
-            return literal
-        }
+        // Try every literal title before interpreting "button" as a role.
+        // A bare "button" after removing padding has no role-free target.
         var name = label
-        var hits = exact(name)
+        var titles = [name]
+        var hits = matches(name)
         for prefix in ["on ", "the "] where hits.isEmpty && name.hasPrefix(prefix) {
             name.removeFirst(prefix.count)
-            hits = exact(name)
+            titles.append(name)
+            hits = matches(name)
+        }
+        if hits.isEmpty, name.hasSuffix(" button") {
+            for title in titles where hits.isEmpty {
+                hits = matches(String(title.dropLast(7)))
+            }
         }
         // Resolve explicit ordinals in the same order as the numbered prompt.
         if hits.isEmpty, let split = name.firstIndex(of: " "),
            let ordinal = ["first", "second", "third", "fourth", "fifth"].firstIndex(of: String(name[..<split])) {
-            let titles = exact(String(name[name.index(after: split)...]))
-            guard titles.indices.contains(ordinal) else { return nil }
-            return Route(action: .press(titles[ordinal].id), window: window)
+            let title = String(name[name.index(after: split)...])
+            hits = matches(title)
+            if hits.isEmpty, title.hasSuffix(" button") { hits = matches(String(title.dropLast(7))) }
+            guard hits.indices.contains(ordinal) else { return nil }
+            return Route(action: .press(hits[ordinal].id), window: window)
         }
         if hits.isEmpty { hits = matches(name, allowPrefix: true) }
         guard let first = hits.first else { return nil }
