@@ -155,6 +155,30 @@ struct CorrectionFlowTests {
         provider.stop()
     }
 
+    @Test(arguments: [true, false])
+    func typedPrefixSurvivesDictation(automatic: Bool) async throws {
+        let node = AXUIElementCreateApplication(60_001)
+        let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
+                          children: { _ in [] })
+        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree, menu: [])
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(node)) }, read: { _ in snapshot })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        let source = SpokenCorrection()
+        app.runAfterSpeaking = automatic
+        app.goal = "ask kaitlin"
+        app.beginListening(with: source, session: session)
+        try await until { cache.cached(42) != nil && source.text != nil }
+        if automatic { source.onFinish?("about the release") }
+        else {
+            source.text?("about the release")
+            app.submitDictation()
+        }
+        try await until { provider.requests.count == 1 }
+        #expect(provider.requests[0].contains("ask kaitlin about the release"))
+        #expect(!provider.requests[0].contains("Katelyn"))
+        try await finishStopped()
+    }
+
     @Test func draftSpellingExpiresOnWindowSwitch() async throws {
         defer { provider.stop() }
         let node = AXUIElementCreateApplication(60_001)

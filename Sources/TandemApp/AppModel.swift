@@ -230,7 +230,7 @@ final class AppModel {
         annotations.clear()
         notice = nil
         revisionContext = nil
-        let spelled = currentSpelling ?? preload?.spelled(text)
+        let spelled = currentSpelling
         var pointer = finishListening(.submitted)
         if let draftPointer, draftPointer.matches(text), draftPointer.isCurrent() {
             pointer = draftPointer
@@ -656,11 +656,13 @@ final class AppModel {
             guard let self, let source, self.transcriber === source, self.preload === session else { return }
             do {
                 try await source.start(
-                    onText: { [weak self, weak source] text in
+                    onText: { [weak self, weak source, session] text in
                         guard let self, let source, self.transcriber === source, self.preload === session else { return }
                         session.heard(text)
                         if correcting { self.correctionDraft = text; return }
                         self.goal = prefix.isEmpty ? text : prefix + " " + text
+                        // The submit arrow can accept this partial. Only spell its spoken suffix.
+                        self.localSpelling = { [weak session] in session?.draftSpelling(text, prefix: prefix)?() }
                     },
                     onError: { [weak self, weak source] message in
                         guard let self, let source, self.transcriber === source, self.preload === session else { return }

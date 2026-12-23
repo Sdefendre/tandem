@@ -46,6 +46,16 @@ struct IdaUXTests {
         #expect(NearbySpelling("Shold").correct("should") == "should")
     }
 
+    @MainActor @Test func preserveLiteralPrefixesAndOrdinalButtonTitles() async {
+        let local = LocalCommandRouter(frontWindow: {
+            snapshot(["Project", "The Project", "On Project", "Save", "Save", "Save button", "Save button"]
+                .map { UIAttributes(role: "AXButton", title: $0) })
+        })
+        #expect(await local.route("click The Project")?.action == .press("e3"))
+        #expect(await local.route("press On Project")?.action == .press("e4"))
+        #expect(await local.route("click the second Save button")?.action == .press("e8"))
+    }
+
     @MainActor @Test func literalButtonSuffixWinsBeforeRoleFallback() async {
         let local = LocalCommandRouter(frontWindow: {
             snapshot([UIAttributes(role: "AXButton", title: "Save button"),

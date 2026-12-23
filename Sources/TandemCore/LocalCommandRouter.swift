@@ -80,25 +80,31 @@ final class LocalCommandRouter {
     private func press(_ label: String, choose: ChooseTarget?) async throws -> Route? {
         guard let window = await frontWindow() else { return nil }
         let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? "App \(window.pid)"
-        func matches(_ name: String) -> [TargetChoice] {
-            Self.candidates(name, in: window.tree.descriptions, app: app) { id in
+        func matches(_ name: String, allowPrefix: Bool = false) -> [TargetChoice] {
+            Self.candidates(name, in: window.tree.descriptions, app: app, allowPrefix: allowPrefix) { id in
                 window.tree.elements[id].flatMap { AXReader.frame($0)?.origin }
             }
         }
-        // "button" may be part of the actual title. Only infer a role on a miss.
-        var hits = matches(label)
-        if hits.isEmpty, label.hasSuffix(" button") { hits = matches(String(label.dropLast(7))) }
-        // Resolve explicit ordinals in the same order as the numbered prompt.
-        if hits.isEmpty, let split = label.firstIndex(of: " "),
-           let ordinal = ["first", "second", "third", "fourth", "fifth"].firstIndex(of: String(label[..<split])) {
-            var title = String(label[label.index(after: split)...])
-            if title.hasSuffix(" button") { title.removeLast(7) }
-            hits = matches(title)
-            if hits.indices.contains(ordinal), Self.normalized(hits[ordinal].label) == Self.normalized(title) {
-                return Route(action: .press(hits[ordinal].id), window: window)
-            }
-            return nil
+        // Try literal titles before treating words as conversational padding or roles.
+        func exact(_ name: String) -> [TargetChoice] {
+            let literal = matches(name)
+            if literal.isEmpty, name.hasSuffix(" button") { return matches(String(name.dropLast(7))) }
+            return literal
         }
+        var name = label
+        var hits = exact(name)
+        for prefix in ["on ", "the "] where hits.isEmpty && name.hasPrefix(prefix) {
+            name.removeFirst(prefix.count)
+            hits = exact(name)
+        }
+        // Resolve explicit ordinals in the same order as the numbered prompt.
+        if hits.isEmpty, let split = name.firstIndex(of: " "),
+           let ordinal = ["first", "second", "third", "fourth", "fifth"].firstIndex(of: String(name[..<split])) {
+            let titles = exact(String(name[name.index(after: split)...]))
+            guard titles.indices.contains(ordinal) else { return nil }
+            return Route(action: .press(titles[ordinal].id), window: window)
+        }
+        if hits.isEmpty { hits = matches(name, allowPrefix: true) }
         guard let first = hits.first else { return nil }
         let id: String
         if hits.count == 1 {
@@ -156,7 +162,7 @@ final class LocalCommandRouter {
             default: return nil
             }
         }
-        if let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (?:on )?(?:the )?(.+)/) {
+        if let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (.+)/) {
             return .press(String(match.1))
         }
         let verbs: [(String, (String) -> Command)] = [("open ", Command.open), ("launch ", Command.open),
