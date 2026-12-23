@@ -16,6 +16,8 @@ FIXTURES = [
     ("long", "Show me the weather in Boston tomorrow", 0, ""),
     ("pause300", "Open the calendar and", 300, "show me tomorrow"),
     ("pause500", "Open the calendar and", 500, "show me tomorrow"),
+    ("content300", "Open the calendar", 300, "and show me tomorrow"),
+    ("content500", "Open the calendar", 500, "and show me tomorrow"),
 ]
 
 
@@ -58,10 +60,9 @@ def build(root, folder, baseline):
     return binary
 
 
-def measure(binary, fixture, window):
+def measure(binary, fixture):
     name, path, eos, expected = fixture
-    flags = ["-SpeechSilenceMilliseconds", str(window)] if window else []
-    output = subprocess.check_output([binary, path, *flags], text=True, timeout=12)
+    output = subprocess.check_output([binary, path], text=True, timeout=12)
     result = json.loads(output)
 
     def latency(key):
@@ -81,20 +82,14 @@ def main():
     parser.add_argument("baseline", type=Path, help="clean 8d74d73 checkout")
     parser.add_argument("output", type=Path)
     parser.add_argument("--runs", type=int, default=10)
-    parser.add_argument("--windows", nargs="+", type=int, help="pilot only, skip main and sweep milliseconds")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("runs must be positive")
-    if args.windows and any(not 350 <= ms <= 700 for ms in args.windows):
-        parser.error("windows must be between 350 and 700 ms")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         clips = list(fixtures(folder))
         change = build(Path.cwd(), folder, False)
-        if args.windows:
-            modes = [(str(ms), change, ms) for ms in args.windows]
-        else:
-            modes = [("main", build(args.baseline, folder, True), None), ("change", change, None)]
+        modes = [("main", build(args.baseline, folder, True)), ("change", change)]
         samples = {}
         with args.output.open("x", newline="") as f:
             writer = csv.writer(f, lineterminator="\n")
@@ -104,16 +99,21 @@ def main():
                 # Rotate order to distribute cold starts and load across revisions.
                 offset = i % len(modes)
                 for clip in clips:
-                    for label, binary, ms in modes[offset:] + modes[:offset]:
-                        row = measure(binary, clip, ms)
+                    for label, binary in modes[offset:] + modes[:offset]:
+                        row = measure(binary, clip)
                         writer.writerow([label, i + 1, *row])
                         f.flush()
                         samples.setdefault((clip[0], label), []).append(row)
                 print("Completed round", i + 1, flush=True)
         for (name, label), rows in samples.items():
-            times = sorted(row[3] for row in rows)
-            print(name, label, "median", round(statistics.median(times), 2), "p90", times[(9 * len(times) - 1) // 10],
-                  "intact", sum(row[5] for row in rows), "/", len(times))
+            # A cut-off sentence can finish before the fixture's last word.
+            # Report signed offsets separately from latency for intact turns.
+            intact = [row for row in rows if row[5]]
+            print(name, label, "intact", len(intact), "/", len(rows))
+            for metric, group in [("signed offset", rows), ("intact latency", intact)]:
+                times = sorted(row[3] for row in group)
+                print(" ", metric, "median", round(statistics.median(times), 2) if times else "n/a",
+                      "p90", times[(9 * len(times) - 1) // 10] if times else "n/a")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,20 @@
 // Compiled in the same file as each revision's Speech.swift to exercise its
-// private AudioTapBridge without changing access control in the app.
+// private bridge and recognition callback without changing app access control.
+private extension AppleSpeechTranscriber {
+    static func startTrial(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        bridge: AudioTapBridge,
+        onEvent: @escaping @Sendable (String?, Bool, String?) -> Void
+    ) -> SFSpeechRecognitionTask {
+        #if BASELINE
+        startRecognitionTask(recognizer: recognizer, request: request, onEvent: onEvent)
+        #else
+        startRecognitionTask(recognizer: recognizer, request: request, bridge: bridge, onEvent: onEvent)
+        #endif
+    }
+}
+
 @main @MainActor
 private final class Trial {
     private let file: AVAudioFile
@@ -28,36 +43,36 @@ private final class Trial {
         precondition(recognizer.isAvailable && recognizer.supportsOnDeviceRecognition)
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = true
+        let onEndpoint: @Sendable () -> Void = {
+            MainActor.assumeIsolated { self.endpoint = self.elapsed }
+        }
         #if BASELINE
-        bridge = AudioTapBridge(request: request, endOnSilence: true) {
-            MainActor.assumeIsolated { self.endpoint = self.elapsed }
-        }
+        bridge = AudioTapBridge(request: request, endOnSilence: true, onEndpoint: onEndpoint)
         #else
-        bridge = AudioTapBridge(request: request, endOnSilence: true) { bridge in
-            MainActor.assumeIsolated { self.endpoint = self.elapsed }
-            Task { @MainActor in
-                if let early = bridge.earlyTranscript { self.finish(early, source: "partial") }
-            }
-        }
+        // Inject the app's unset on-device default, independent of host preferences.
+        let detector = AppleSpeechTranscriber.speechEndpoint(onDevice: true, setting: nil)
+        bridge = AudioTapBridge(request: request, endOnSilence: true, endpoint: detector, onEndpoint: onEndpoint)
         #endif
-        recognizer.queue = .main
-        task = recognizer.recognitionTask(with: request) { result, error in
-            guard !self.finished else { return }
-            if let error { fatalError(error.localizedDescription) }
-            guard let result else { return }
-            let text = result.bestTranscription.formattedString
-            if result.isFinal { self.finish(text, source: "apple"); return }
-            if text != self.lastPartial {
-                self.lastChange = self.elapsed
-                self.lastPartial = text
+        task = AppleSpeechTranscriber.startTrial(
+            recognizer: recognizer, request: request, bridge: bridge
+        ) { text, isFinal, error in
+            Task { @MainActor in
+                guard !self.finished else { return }
+                if let error { fatalError(error) }
+                guard let text else { return }
+                if isFinal { self.finish(text); return }
+                #if BASELINE
+                // Main forwards partials after the actor hop. The new production
+                // callback already delivered the cue on its recognition queue.
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.bridge.receivedTranscript()
+                }
+                #endif
+                if text != self.lastPartial {
+                    self.lastChange = self.elapsed
+                    self.lastPartial = text
+                }
             }
-            #if BASELINE
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                self.bridge.receivedTranscript()
-            }
-            #else
-            self.bridge.receivedTranscript(text)
-            #endif
         }
 
         // Deliver complete 20 ms mic buffers against absolute deadlines.
@@ -77,12 +92,12 @@ private final class Trial {
         bridge = nil
     }
 
-    private func finish(_ text: String, source: String) {
+    private func finish(_ text: String) {
         guard !finished else { return }
         let finish = elapsed
         finished = true
         let result: [String: Any] = [
-            "endpoint": endpoint as Any, "finish": finish, "source": source, "text": text,
+            "endpoint": endpoint as Any, "finish": finish, "source": "apple", "text": text,
             "lastChange": lastChange as Any, "partial": lastPartial
         ]
         print(String(decoding: try! JSONSerialization.data(withJSONObject: result), as: UTF8.self))
