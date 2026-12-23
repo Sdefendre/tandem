@@ -4,14 +4,37 @@ import AVFoundation
 /// Measure microphone time, not gaps between recognition callbacks. A slow
 /// recognition service must not turn a mid-sentence pause in updates into Run.
 struct SpeechEndpoint {
+    private static let fallback = 0.7
+
     private var quietDuration: TimeInterval = 0
     private var peak: Float = 0
     private var floor: Float = .infinity
+    private let window: TimeInterval
     private var hasTranscript = false
+    private var incomplete = false
     private var ended = false
 
-    mutating func receivedTranscript() {
-        hasTranscript = true
+    init(silenceMilliseconds: Int = 400) {
+        window = Double(min(700, max(350, silenceMilliseconds))) / 1000
+    }
+
+    mutating func receivedTranscript(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !words.isEmpty { hasTranscript = true }
+        incomplete = words.isEmpty || Self.needsContinuation(words)
+    }
+
+    private static func needsContinuation(_ text: String) -> Bool {
+        guard let last = text.last else { return false }
+        if ",:;–—-…".contains(last) || text.hasSuffix("...") { return true }
+        let word = text.split(whereSeparator: { $0.isWhitespace }).last?.lowercased()
+            .trimmingCharacters(in: .punctuationCharacters)
+        switch word {
+        case "and", "or", "but", "so", "um", "uh", "the", "to", "a", "an", "with", "for", "of", "in":
+            return true
+        default:
+            return false
+        }
     }
 
     mutating func append(_ buffer: AVAudioPCMBuffer) -> Bool {
@@ -36,10 +59,10 @@ struct SpeechEndpoint {
         let threshold = min(0.025, max(0.0015, peak * 0.08, background))
         if rms >= threshold {
             quietDuration = 0
-        } else {
-            quietDuration += duration
+            return false
         }
-        guard hasTranscript, quietDuration >= 0.7 else { return false }
+        quietDuration += duration
+        guard hasTranscript, quietDuration >= (incomplete ? Self.fallback : window) else { return false }
         ended = true
         return true
     }
