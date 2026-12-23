@@ -68,6 +68,7 @@ enum AgentLoop {
                         corrections?.applied(onEvent: onEvent)
                     }
                     try check()
+                    let proposed = action
                     if !(planner is LocalFastPathPlanner), let mac = executor as? MacExecutor,
                        settings.permits(action.name) {
                         action = try await mac.resolvePress(action)
@@ -135,6 +136,13 @@ enum AgentLoop {
                     }
                     if let change = result.change, !(reviewed && disclosure != nil) {
                         result = ActionResult(change.withheld.summary, failed: result.failed, change: change.withheld)
+                    }
+                    // The planner recorded its original tool call. Explain any override
+                    // in that call's result, after applying the disclosure policy.
+                    if case .press(let original) = proposed, case .press(let selected) = action,
+                       original != selected {
+                        let note = "User selected \(selected) instead of \(original) for this press."
+                        result = ActionResult(note + "\n" + result.text, failed: result.failed, change: result.change)
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))
                     if Self.isDesktopAction(action) {

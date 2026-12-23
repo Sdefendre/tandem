@@ -104,6 +104,15 @@ private final class FormDesktop: Desktop {
 
 @MainActor
 struct ChangeCheckTests {
+    @Test func plannerSeesUserSelectedPressTarget() async {
+        let loop = Loop([.getUITree, .press("e2")])
+        loop.desktop.windows[1] = [button("Send"), button("Send")]
+        loop.executor.chooseTarget = { $0.last?.id }
+        #expect(await loop.run())
+        #expect(loop.desktop.dispatched == [.press("e3")])
+        #expect(loop.observed.last?.hasPrefix("User selected e3 instead of e2 for this press.") == true)
+    }
+
     @Test func annotationsUseOnlyCurrentInspectedBoundsAndNeverDispatchInput() async throws {
         let desktop = FormDesktop()
         let executor = MacExecutor(desktop: desktop, ownPID: 999)
