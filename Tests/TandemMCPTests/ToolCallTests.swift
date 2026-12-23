@@ -46,7 +46,10 @@ struct ToolCallTests {
             (.screenshot, [:]),
             (.runAppleScript("return 1"), ["script": "return 1"])
         ]
+        let tools = try TandemMCPServer.tools(for: settings)
         for (action, args) in cases {
+            let tool = try #require(tools.first { $0.name == action.name })
+            #expect(tool.annotations.readOnlyHint == (action == .getUITree || action == .screenshot))
             let result = try await TandemMCPServer.call(.init(name: action.name, arguments: args), host: host)
             #expect(result == .error("Approval declined."), "\(action.name)")
         }
@@ -54,7 +57,17 @@ struct ToolCallTests {
         #expect(executor.executed.isEmpty)
     }
 
-    @Test func readOnlyCallsSkipReview() async throws {
+    @Test func missingAnnotationsIdentifyTheTool() {
+        do {
+            _ = try TandemMCPServer.annotations(for: "new_tool")
+            Issue.record("Expected a missing annotations error")
+        } catch {
+            #expect(error.localizedDescription == "Missing MCP annotations for new_tool.")
+        }
+    }
+
+    @Test func appListingWaitAndOverlayCallsSkipReview() async throws {
+        let tools = try TandemMCPServer.tools(for: Settings())
         let executor = Recorder()
         let host = ToolHost(settings: Settings(), executor: executor) { _, _, _ in
             Issue.record("Unexpected review")
@@ -66,6 +79,8 @@ struct ToolCallTests {
             .init(name: "annotate", arguments: ["marks": [["kind": "circle", "id": "e2"]]]),
             .init(name: "clear_annotations")
         ] {
+            let tool = try #require(tools.first { $0.name == request.name })
+            #expect(tool.annotations.readOnlyHint == (request.name == "list_apps" || request.name == "wait"))
             let result = try await TandemMCPServer.call(request, host: host)
             #expect(result == .text("OK"))
         }

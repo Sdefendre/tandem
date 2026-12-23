@@ -102,6 +102,49 @@ private final class StdioProcess {
 }
 
 struct StdioTests {
+    @Test(arguments: [false, true])
+    func toolAnnotations(restricted: Bool) throws {
+        func hints(_ title: String, _ readOnly: Bool, _ destructive: Bool,
+                   _ idempotent: Bool, _ openWorld: Bool) -> Value {
+            ["title": .string(title), "readOnlyHint": .bool(readOnly), "destructiveHint": .bool(destructive),
+             "idempotentHint": .bool(idempotent), "openWorldHint": .bool(openWorld)]
+        }
+        let expected: [String: Value] = [
+            "open_folder": hints("Open Folder", false, false, false, true),
+            "create_note": hints("Create Note", false, false, false, true),
+            "open_url": hints("Open URL", false, false, false, true),
+            "list_apps": hints("List Apps", true, false, true, true),
+            "open_app": hints("Open App", false, false, false, true),
+            "get_ui_tree": hints("Get UI Tree", true, false, true, true),
+            "press": hints("Press Element", false, true, false, true),
+            "set_value": hints("Set Value", false, true, false, true),
+            "type_text": hints("Type Text", false, true, false, true),
+            "key_combo": hints("Send Key Combination", false, true, false, true),
+            "click_at": hints("Click at Position", false, true, false, true),
+            "highlight": hints("Highlight Element", false, false, false, true),
+            "annotate": hints("Annotate Screen", false, true, false, true),
+            "clear_annotations": hints("Clear Annotations", false, true, true, false),
+            "scroll": hints("Scroll", false, false, false, true),
+            "screenshot": hints("Take Screenshot", true, false, true, true),
+            "run_applescript": hints("Run AppleScript", false, true, false, true),
+            "wait": hints("Wait", true, false, true, false),
+        ]
+        let subset = ["get_ui_tree", "screenshot", "annotate", "wait"]
+        let server = try StdioProcess(["--vision"] + (restricted ? ["--tools", subset.joined(separator: ",")] : []))
+        try server.initialize()
+        try server.send("tools/list", id: 2)
+        let tools = try #require(server.receive(2)["tools"]?.arrayValue)
+        var remaining = restricted ? Set(subset) : Set(expected.keys)
+        for tool in tools {
+            let name = try #require(tool.objectValue?["name"]?.stringValue)
+            try #require(remaining.remove(name) != nil, "Unexpected or duplicate tool: \(name)")
+            let annotations = try #require(tool.objectValue?["annotations"], "Missing annotations for \(name)")
+            #expect(annotations == expected[name], "\(name)")
+        }
+        #expect(remaining.isEmpty)
+        _ = try server.finish()
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_HIGHLIGHT_E2E"] == "1"))
     @MainActor func clearRemovesTheActualMCPWindows() async throws {
         let server = try StdioProcess(["--tools", "annotate,clear_annotations"])
