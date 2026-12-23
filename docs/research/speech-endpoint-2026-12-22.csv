@@ -1,0 +1,81 @@
+revision,run,fixture,eos_ms,endpoint_ms,commit_ms,source,intact,text,last_change_ms,partial
+main,1,short,1021.25,679.66,725.47,apple,True,Open the calendar,106.22,Open the calendar
+change,1,short,1021.25,383.6,383.63,partial,True,Open the calendar,81.63,Open the calendar
+main,1,long,1941.0625,681.31,732.51,apple,True,Show me the weather in Boston tomorrow,133.5,Show me the weather in Boston tomorrow
+change,1,long,1941.0625,385.18,385.2,partial,True,Show me the weather in Boston tomorrow,110.82,Show me the weather in Boston tomorrow
+main,1,pause300,2579.125,685.36,700.9,apple,True,Open the calendar and show me tomorrow,187.52,Open the calendar and show me tomorrow
+change,1,pause300,2579.125,386.96,387.06,partial,True,Open the calendar and show me tomorrow,208.06,Open the calendar and show me tomorrow
+main,1,pause500,2779.125,682.31,711.83,apple,True,Open the calendar and show me tomorrow,247.66,Open the calendar and show me tomorrow
+change,1,pause500,2779.125,402.86,402.88,partial,True,Open the calendar and show me tomorrow,228.55,Open the calendar and show me tomorrow
+change,2,short,1021.25,385.06,385.11,partial,True,Open the calendar,69.31,Open the calendar
+main,2,short,1021.25,679.56,704.28,apple,True,Open the calendar,69.95,Open the calendar
+change,2,long,1941.0625,388.11,388.15,partial,True,Show me the weather in Boston tomorrow,119.37,Show me the weather in Boston tomorrow
+main,2,long,1941.0625,680.4,716.18,apple,True,Show me the weather in Boston tomorrow,111.15,Show me the weather in Boston tomorrow
+change,2,pause300,2579.125,384.2,384.28,partial,True,Open the calendar and show me tomorrow,198.86,Open the calendar and show me tomorrow
+main,2,pause300,2579.125,688.09,717.32,apple,True,Open the calendar and show me tomorrow,208.75,Open the calendar and show me tomorrow
+change,2,pause500,2779.125,406.42,406.52,partial,True,Open the calendar and show me tomorrow,243.34,Open the calendar and show me tomorrow
+main,2,pause500,2779.125,685.55,715.58,apple,True,Open the calendar and show me tomorrow,232.36,Open the calendar and show me tomorrow
+main,3,short,1021.25,679.22,703.46,apple,True,Open the calendar,69.73,Open the calendar
+change,3,short,1021.25,382.88,382.94,partial,True,Open the calendar,73.91,Open the calendar
+main,3,long,1941.0625,685.3,704.6,apple,True,Show me the weather in Boston tomorrow,115.31,Show me the weather in Boston tomorrow
+change,3,long,1941.0625,384.84,384.91,partial,True,Show me the weather in Boston tomorrow,118.87,Show me the weather in Boston tomorrow
+main,3,pause300,2579.125,682.78,698.45,apple,True,Open the calendar and show me tomorrow,191.79,Open the calendar and show me tomorrow
+change,3,pause300,2579.125,386.03,386.06,partial,True,Open the calendar and show me tomorrow,200.75,Open the calendar and show me tomorrow
+main,3,pause500,2779.125,687.66,717.3,apple,True,Open the calendar and show me tomorrow,237.58,Open the calendar and show me tomorrow
+change,3,pause500,2779.125,401.71,401.74,partial,True,Open the calendar and show me tomorrow,231.7,Open the calendar and show me tomorrow
+change,4,short,1021.25,381.43,381.49,partial,True,Open the calendar,73.31,Open the calendar
+main,4,short,1021.25,683.6,707.58,apple,True,Open the calendar,77.28,Open the calendar
+change,4,long,1941.0625,383.2,383.27,partial,True,Show me the weather in Boston tomorrow,115.44,Show me the weather in Boston tomorrow
+main,4,long,1941.0625,682.17,716.36,apple,True,Show me the weather in Boston tomorrow,115.48,Show me the weather in Boston tomorrow
+change,4,pause300,2579.125,382.38,382.46,partial,True,Open the calendar and show me tomorrow,202.93,Open the calendar and show me tomorrow
+main,4,pause300,2579.125,680.98,710.88,apple,True,Open the calendar and show me tomorrow,200.4,Open the calendar and show me tomorrow
+change,4,pause500,2779.125,421.96,422.04,partial,True,Open the calendar and show me tomorrow,244.57,Open the calendar and show me tomorrow
+main,4,pause500,2779.125,685.48,696.46,apple,True,Open the calendar and show me tomorrow,229.53,Open the calendar and show me tomorrow
+main,5,short,1021.25,684.48,709.7,apple,True,Open the calendar,69.4,Open the calendar
+change,5,short,1021.25,387.41,387.48,partial,True,Open the calendar,74.56,Open the calendar
+main,5,long,1941.0625,686.35,720.68,apple,True,Show me the weather in Boston tomorrow,119.69,Show me the weather in Boston tomorrow
+change,5,long,1941.0625,386.92,386.97,partial,True,Show me the weather in Boston tomorrow,120.34,Show me the weather in Boston tomorrow
+main,5,pause300,2579.125,688.91,718.13,apple,True,Open the calendar and show me tomorrow,201.99,Open the calendar and show me tomorrow
+change,5,pause300,2579.125,382.35,382.41,partial,True,Open the calendar and show me tomorrow,203.97,Open the calendar and show me tomorrow
+main,5,pause500,2779.125,689.11,718.31,apple,True,Open the calendar and show me tomorrow,238.25,Open the calendar and show me tomorrow
+change,5,pause500,2779.125,428.59,428.65,partial,True,Open the calendar and show me tomorrow,244.18,Open the calendar and show me tomorrow
+change,6,short,1021.25,383.24,383.31,partial,True,Open the calendar,73.91,Open the calendar
+main,6,short,1021.25,683.95,707.82,apple,True,Open the calendar,76.24,Open the calendar
+change,6,long,1941.0625,387.85,387.91,partial,True,Show me the weather in Boston tomorrow,115.5,Show me the weather in Boston tomorrow
+main,6,long,1941.0625,680.68,714.99,apple,True,Show me the weather in Boston tomorrow,122.27,Show me the weather in Boston tomorrow
+change,6,pause300,2579.125,387.9,387.98,partial,True,Open the calendar and show me tomorrow,195.01,Open the calendar and show me tomorrow
+main,6,pause300,2579.125,685.96,714.25,apple,True,Open the calendar and show me tomorrow,200.68,Open the calendar and show me tomorrow
+change,6,pause500,2779.125,404.82,404.9,partial,True,Open the calendar and show me tomorrow,239.64,Open the calendar and show me tomorrow
+main,6,pause500,2779.125,682.69,711.56,apple,True,Open the calendar and show me tomorrow,240.09,Open the calendar and show me tomorrow
+main,7,short,1021.25,685.05,709.43,apple,True,Open the calendar,80.94,Open the calendar
+change,7,short,1021.25,378.98,379.05,partial,True,Open the calendar,72.73,Open the calendar
+main,7,long,1941.0625,680.22,714.58,apple,True,Show me the weather in Boston tomorrow,121.73,Show me the weather in Boston tomorrow
+change,7,long,1941.0625,386.73,386.79,partial,True,Show me the weather in Boston tomorrow,115.48,Show me the weather in Boston tomorrow
+main,7,pause300,2579.125,684.9,715.33,apple,True,Open the calendar and show me tomorrow,189.58,Open the calendar and show me tomorrow
+change,7,pause300,2579.125,386.7,386.75,partial,True,Open the calendar and show me tomorrow,205.47,Open the calendar and show me tomorrow
+main,7,pause500,2779.125,684.93,707.89,apple,True,Open the calendar and show me tomorrow,242.3,Open the calendar and show me tomorrow
+change,7,pause500,2779.125,405.32,405.38,partial,True,Open the calendar and show me tomorrow,234.19,Open the calendar and show me tomorrow
+change,8,short,1021.25,380.62,380.64,partial,True,Open the calendar,72.65,Open the calendar
+main,8,short,1021.25,687.45,712.08,apple,True,Open the calendar,72.97,Open the calendar
+change,8,long,1941.0625,380.89,380.96,partial,True,Show me the weather in Boston tomorrow,116.02,Show me the weather in Boston tomorrow
+main,8,long,1941.0625,682.78,719.74,apple,True,Show me the weather in Boston tomorrow,115.38,Show me the weather in Boston tomorrow
+change,8,pause300,2579.125,386.94,386.99,partial,True,Open the calendar and show me tomorrow,197.39,Open the calendar and show me tomorrow
+main,8,pause300,2579.125,686.38,715.22,apple,True,Open the calendar and show me tomorrow,203.47,Open the calendar and show me tomorrow
+change,8,pause500,2779.125,427.54,427.58,partial,True,Open the calendar and show me tomorrow,244.63,Open the calendar and show me tomorrow
+main,8,pause500,2779.125,688.89,722.45,apple,True,Open the calendar and show me tomorrow,241.25,Open the calendar and show me tomorrow
+main,9,short,1021.25,681.62,710.31,apple,True,Open the calendar,74.17,Open the calendar
+change,9,short,1021.25,381.86,381.93,partial,True,Open the calendar,81.51,Open the calendar
+main,9,long,1941.0625,682.76,694.14,apple,True,Show me the weather in Boston tomorrow,116.8,Show me the weather in Boston tomorrow
+change,9,long,1941.0625,380.11,380.2,partial,True,Show me the weather in Boston tomorrow,125.5,Show me the weather in Boston tomorrow
+main,9,pause300,2579.125,681.53,698.96,apple,True,Open the calendar and show me tomorrow,191.71,Open the calendar and show me tomorrow
+change,9,pause300,2579.125,388.94,389.01,partial,True,Open the calendar and show me tomorrow,202.18,Open the calendar and show me tomorrow
+main,9,pause500,2779.125,685.33,719.55,apple,True,Open the calendar and show me tomorrow,234.96,Open the calendar and show me tomorrow
+change,9,pause500,2779.125,430.16,430.25,partial,True,Open the calendar and show me tomorrow,249.68,Open the calendar and show me tomorrow
+change,10,short,1021.25,379.94,380.02,partial,True,Open the calendar,78.12,Open the calendar
+main,10,short,1021.25,683.62,712.63,apple,True,Open the calendar,79.34,Open the calendar
+change,10,long,1941.0625,387.05,387.07,partial,True,Show me the weather in Boston tomorrow,108.84,Show me the weather in Boston tomorrow
+main,10,long,1941.0625,683.67,721.98,apple,True,Show me the weather in Boston tomorrow,124.31,Show me the weather in Boston tomorrow
+change,10,pause300,2579.125,387.08,387.17,partial,True,Open the calendar and show me tomorrow,209.22,Open the calendar and show me tomorrow
+main,10,pause300,2579.125,681.14,692.83,apple,True,Open the calendar and show me tomorrow,195.05,Open the calendar and show me tomorrow
+change,10,pause500,2779.125,404.78,404.82,partial,True,Open the calendar and show me tomorrow,229.31,Open the calendar and show me tomorrow
+main,10,pause500,2779.125,685.67,697.15,apple,True,Open the calendar and show me tomorrow,227.62,Open the calendar and show me tomorrow
