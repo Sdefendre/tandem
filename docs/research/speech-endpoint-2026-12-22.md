@@ -1,47 +1,71 @@
-# Speech endpoint latency on the Mac mini, December 22, 2026
+# Time to Apple’s final transcript on the Mac mini, December 22, 2026
 
-The 400 ms prototype reduced median time from the last word to a committed transcript by 308–330 ms across these four fixtures. [Raw measurements](speech-endpoint-2026-12-22.csv) compare main `8d74d73` against the implementation in `008c4a9` using the driver in `540b05b`. Each revision ran ten times per fixture. Times below are milliseconds.
+**The 400 ms window cut off all ten requests with a 500 ms pause after “calendar”.** Each final contained only “Open the calendar”. All ten requests survived the same pause after “and”. With the branch’s 700 ms override, all ten repeats after “calendar” were intact.
 
-| Fixture | Main median | Main p90 | Prototype median | Prototype p90 | Intact, main / prototype |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Short | 709.6 | 712.6 | 382.4 | 385.1 | 10/10 · 10/10 |
-| Long | 716.3 | 722.0 | 386.0 | 387.9 | 10/10 · 10/10 |
-| 300 ms pause | 712.6 | 717.3 | 386.9 | 388.0 | 10/10 · 10/10 |
-| 500 ms pause | 713.7 | 719.6 | 406.0 | 428.7 | 10/10 · 10/10 |
+Both revisions waited for Apple’s final result. The five fixtures with all words preserved on both revisions finished 288–304 ms sooner at the median on the branch. [All 120 trials](speech-endpoint-2026-12-22.csv) compare main `8d74d736` with the code at `ce4d68c`. Times below are milliseconds from the end of the intended utterance to the committed final for intact turns only.
 
-The short request was “Open the calendar” and the long one was “Show me the weather in Boston tomorrow”. Both pause cases used “Open the calendar and [pause] show me tomorrow”. Neither revision cut off a pause or lost words.
+| Fixture | Main median | Main p90 | Main intact | Branch median | Branch p90 | Branch intact |
+|---|---:|---:|---:|---:|---:|---:|
+| Short | 695.7 | 706.7 | 10/10 | 404.1 | 413.1 | 10/10 |
+| Long | 706.8 | 719.6 | 10/10 | 410.0 | 421.5 | 10/10 |
+| After “and”, 300 ms | 699.6 | 714.2 | 10/10 | 411.1 | 416.7 | 10/10 |
+| After “and”, 500 ms | 701.6 | 715.5 | 10/10 | 397.9 | 416.7 | 10/10 |
+| After “calendar”, 300 ms | 702.5 | 716.3 | 10/10 | 404.6 | 412.4 | 10/10 |
+| After “calendar”, 500 ms | 701.1 | 713.5 | 10/10 | — | — | 0/10 |
 
-Main used Apple’s final in all 40 trials. The prototype committed a stabilized on-device partial in all 40. Most of the improvement came from closing audio earlier. The measured improvement includes using different sources for the committed text. Apple’s time to finalize the prototype requests remains unknown. A partial can still omit words or differ from a later Apple final. The English guard can miss pauses after apparently complete phrases. The benchmark excludes physical microphone input, ambient noise, network recognition, app teardown, UI and downstream actions.
+The dashes indicate zero intact turns. For those ten failed turns, the signed commit offsets were −1,198.5 ms median and −1,192.7 ms p90. Audio input had already closed before the second part began. These negative offsets measure premature submission.
 
-## Selecting the window
+The short command and the content-word pause have identical audio through “Open the calendar”. At 400 ms of quiet the recognizer has no evidence that more words will follow. Waiting for Apple’s final cannot recover words spoken after `endAudio()`. A longer window gives speakers more time to continue after a complete phrase.
 
-Pilot times in milliseconds, both trials per cell. All 24 prompts matched and the endpoint followed the last word. The pilot timed the candidate directly at the bridge callback. The comparison above includes the main-actor hop.
+## Fallback check
 
-| Fixture | 350 ms | 400 ms | 450 ms |
-| --- | ---: | ---: | ---: |
-| short | 338.93, 339.58 | 383.66, 383.83 | 438.82, 443.28 |
-| long | 341.08, 341.57 | 381.69, 379.55 | 447.94, 440.03 |
-| pause300 | 368.51, 365.97 | 384.75, 383.98 | 443.57, 446.63 |
-| pause500 | 426.54, 421.62 | 406.41, 425.49 | 448.44, 446.03 |
+After the alternating comparison, I repeated only `content500` ten times on the same branch, injecting 700 ms into the driver in a scratch directory. This separate check uses the app’s setting parser without changing system preferences. All ten finals were “Open the calendar and show me tomorrow”, with a median of 695.8 ms and p90 of 698.7 ms.
 
-Late revisions extended the 350 ms wait on the 500 ms pause fixture to a median of 424 ms. At 400 ms the median was 416 ms, with 50 ms more room for a pause that lacks a trailing cue. A 450 ms window took 447 ms and preserved the same words. This motivated the 400 ms default. Two trials per cell cannot identify a universal optimum.
+Raw fallback latencies in run order (ms) were 695.23, 695.99, 694.33, 698.67, 696.41, 697.46, 700.78, 695.69, 693.18, 694.41.
+
+## Method
+
+I used an M4 Mac mini (Mac16,10), macOS 27.3 (26C5056a) and Apple Swift 6.4.2. The test uses on-device en-US recognition with one live `SFSpeechAudioBufferRecognitionRequest` per trial. It does not use a microphone, a URL recognition request or a simulated transcript.
+
+- `say -v Samantha -r 180` writes each phrase to a file. `afconvert` produces 16 kHz mono 16-bit PCM. The generator trims padding at an absolute amplitude of 52 (about −56 dBFS) and joins the parts with 4,800 or 8,000 zero samples. Each fixture ends with another two seconds of zeros. The reference time is the end of the last non-silent sample, before this padding.
+- The short prompt is “Open the calendar”. The long prompt is “Show me the weather in Boston tomorrow”. The four pause fixtures all say “Open the calendar and show me tomorrow”. `pause300` and `pause500` break after “and”. `content300` and `content500` break after “calendar” and share their entire first part with the short fixture.
+- The runner compiles each revision’s actual `Speech.swift` and `SpeechEndpoint.swift` with Swift 6 and `-O`. Appending the driver to a temporary copy of the first file lets it use the private bridge and recognition callback. The branch injects the unset on-device default. The driver delivers 20 ms audio buffers on real-time deadlines and records the final on the main actor. The order of the two revisions alternates across ten rounds, with a fresh process per trial.
+- In the CSV, `eos_ms` is the reference time on the fixture clock. Other times are signed offsets from that point. `endpoint_ms` records the callback after `endAudio()`, `commit_ms` the Apple final and `last_change_ms` the last change to the partial seen by the main actor. Buffer boundaries, scheduling and the RMS threshold can shift the measured delay relative to the configured window.
+- An intact turn requires an endpoint at or after the reference time and the complete expected words after normalizing punctuation, case and whitespace. The median averages the middle two of ten values. Nearest-rank p90 is the ninth ordered value. The driver also prints signed offsets for all trials, including failures.
 
 ## Reproduce
 
-I ran the comparison on an M4 Mac mini (Mac16,10) with macOS 27.3 (26C5056a) and Apple Swift 6.4.2. Run from the branch root with Python 3 and on-device en-US recognition available. The checked-in driver includes the main-actor hop for both the pilot sweep and the comparison.
+Run from the branch root on a Mac with Python 3, Samantha and on-device en-US recognition available. The runner requires a new output path.
 
 ```sh
-tmp=$(mktemp -d /tmp/tandem-speech.XXXXXXXX)
+tmp=$(mktemp -d /tmp/tandem-final.XXXXXXXX)
 git worktree add --detach "$tmp/main" 8d74d736e6f1bdd32e281e2d69d9f4dea85b26c2
 (cd "$tmp/main" && swift build -j 1)
-swift build -j 1
-python3 scripts/speech/benchmark.py "$tmp/main" pilot.csv --windows 350 400 450 --runs 2
-python3 scripts/speech/benchmark.py "$tmp/main" results.csv
+swift test -j 1
+python3 scripts/speech/benchmark.py "$tmp/main" results.csv --runs 10
 git worktree remove "$tmp/main"
 rmdir "$tmp"
 ```
 
-- `say -v Samantha -r 180` writes files. `afconvert` produces mono 16 kHz, 16-bit PCM. Each part is trimmed to samples of absolute amplitude ≥52 (about −56 dBFS) to exclude padding and conversion noise. The two pauses insert 4,800 or 8,000 zero samples between the same trimmed parts. The clock for each latency starts at the end of the last non-silent sample, before two seconds of added zeros.
-- The runner compiles each checkout’s actual `SpeechEndpoint.swift` and `Speech.swift` with Swift 6 and `-O`. Appending the driver to the latter in a temporary file gives it access to the private `AudioTapBridge`. Each trial uses one new process and one live, on-device `SFSpeechAudioBufferRecognitionRequest`. The driver delivers 20 ms buffers on real-time deadlines and forwards Apple partials to the bridge. It uses neither a URL recognizer nor an injected transcript.
-- `eos_ms` is the end of speech on the fixture clock. The other times are milliseconds relative to that point. `endpoint_ms` records the bridge callback after `endAudio()`. `commit_ms` records when a transcript is available to submit, from Apple’s `isFinal` or the bridge’s candidate on the main actor. `last_change_ms` tracks changes to the partial. Block scheduling and the RMS detector can shift the measured latency relative to the nominal window.
-- A trial is intact only if the endpoint is at or after the end of speech and the committed words match the whole prompt, ignoring capitalization, spacing and punctuation. Order alternates each round. Median averages the middle two values. Nearest-rank p90 is the ninth ordered value of ten.
+A single synthetic voice, a fixed set of words and two pause positions provide limited evidence. These trials exclude ambient noise, server recognition, physical microphone input, app teardown and downstream actions. The harness uses production callback routing but does not simulate a busy UI.
+
+To reproduce the separate fallback check from the same root, run this after the comparison. Only the temporary driver’s injected preference changes.
+
+```sh
+python3 -B - <<'PY'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from scripts.speech import benchmark as bench
+
+with TemporaryDirectory() as temp:
+    folder = Path(temp)
+    source = (bench.HERE / "Trial.swift").read_text()
+    assert source.count("setting: nil") == 1
+    (folder / "Trial.swift").write_text(source.replace("setting: nil", "setting: 700"))
+    bench.HERE = folder
+    binary = bench.build(Path.cwd(), folder, False)
+    clip = next(c for c in bench.fixtures(folder) if c[0] == "content500")
+    for _ in range(10):
+        print(bench.measure(binary, clip))
+PY
+```
