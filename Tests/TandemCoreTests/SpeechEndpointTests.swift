@@ -19,22 +19,32 @@ struct SpeechEndpointTests {
     }
 
     @Test func defaultAndConfiguredSilenceWindows() {
-        for (milliseconds, frame) in [(0, 20), (350, 18), (450, 23), (600, 30), (-1, 20), (701, 20)] {
-            var end = SpeechEndpoint(silenceMilliseconds: milliseconds)
+        var standard = SpeechEndpoint()
+        standard.receivedTranscript("Show tomorrow")
+        #expect(feed(&standard, frames: 50, rms: 0) == [20])
+
+        for (milliseconds, frame) in [(-1, 18), (0, 18), (350, 18), (450, 23), (600, 30), (700, 35), (701, 35)] {
+            var end = AppleSpeechTranscriber.speechEndpoint(onDevice: true, setting: milliseconds)
             end.receivedTranscript("Show tomorrow")
             #expect(feed(&end, frames: 50, rms: 0) == [frame])
-            #expect(end.earlyTranscript == nil)
         }
     }
 
-    @Test func fallbackAlwaysWaitsForAppleFinal() {
-        var end = SpeechEndpoint(silenceMilliseconds: 700)
-        #expect(feed(&end, frames: 5, rms: 0).isEmpty)
-        end.receivedTranscript("Open Calendar")
-        #expect(feed(&end, frames: 29, rms: 0).isEmpty)
-        #expect(end.earlyTranscript == nil)
-        #expect(feed(&end, frames: 5, rms: 0) == [1])
-        #expect(end.earlyTranscript == nil)
+    @Test func missingAndInvalidSettingsUseFourHundredMilliseconds() {
+        let invalid: [Any?] = [nil, "invalid", true, false, 500.5]
+        for setting in invalid {
+            var end = AppleSpeechTranscriber.speechEndpoint(onDevice: true, setting: setting)
+            end.receivedTranscript("Open Calendar")
+            #expect(feed(&end, frames: 50, rms: 0) == [20])
+        }
+    }
+
+    @Test func serverKeepsSevenHundredMillisecondsRegardlessOfSetting() {
+        for setting in [nil, 350, 400, 500, 700] as [Int?] {
+            var end = AppleSpeechTranscriber.speechEndpoint(onDevice: false, setting: setting)
+            end.receivedTranscript("Open Calendar")
+            #expect(feed(&end, frames: 50, rms: 0) == [35])
+        }
     }
 
     @Test func incompleteClauseKeepsListeningAcrossHalfSecondPause() {
@@ -42,63 +52,37 @@ struct SpeechEndpointTests {
             var end = SpeechEndpoint()
             end.receivedTranscript("Show me " + tail)
             #expect(feed(&end, frames: 25, rms: 0).isEmpty)
-            #expect(end.earlyTranscript == nil)
             #expect(feed(&end, frames: 5, rms: 0.08).isEmpty)
             end.receivedTranscript("Show me tomorrow")
             #expect(feed(&end, frames: 40, rms: 0) == [20])
         }
     }
 
-    @Test func incompleteAndChangingPartialsAreBounded() {
+    @Test func latePauseCueExtendsOnlyToSevenHundredMilliseconds() {
+        var end = SpeechEndpoint()
+        end.receivedTranscript("Open the calendar")
+        #expect(feed(&end, frames: 19, rms: 0).isEmpty)
+        end.receivedTranscript("Open the calendar and")
+        #expect(feed(&end, frames: 30, rms: 0) == [16])
+    }
+
+    @Test func revisedCompletePhraseReleasesPauseGuard() {
         var end = SpeechEndpoint()
         end.receivedTranscript("Open the")
-        #expect(feed(&end, frames: 30, rms: 0).isEmpty)
+        #expect(feed(&end, frames: 15, rms: 0).isEmpty)
         end.receivedTranscript("Open the calendar")
-        #expect(feed(&end, frames: 10, rms: 0) == [5])
-        #expect(end.earlyTranscript == nil)
+        #expect(feed(&end, frames: 30, rms: 0) == [5])
     }
 
-    @Test func revisionReplacesCandidateAndExtendsQuietWindow() {
+    @Test func withdrawnPartialWaitsForFallback() {
         var end = SpeechEndpoint()
-        #expect(feed(&end, frames: 5, rms: 0).isEmpty)
-        end.receivedTranscript("Open Calendar")
-        #expect(feed(&end, frames: 12, rms: 0).isEmpty)
-        #expect(end.earlyTranscript == "Open Calendar")
-        end.receivedTranscript("Open Calculator")
-        #expect(end.earlyTranscript == nil)
-        #expect(feed(&end, frames: 6, rms: 0).isEmpty)
-        end.receivedTranscript(" Open Calculator ")
-        #expect(feed(&end, frames: 10, rms: 0) == [3])
-        #expect(end.earlyTranscript == "Open Calculator")
-        // A revision queued ahead of the main-actor commit must also invalidate it.
-        end.receivedTranscript("Open Calculator instead")
-        #expect(end.earlyTranscript == nil)
-    }
-
-    @Test func withdrawnPartialCannotBeCommitted() {
-        var end = SpeechEndpoint()
-        #expect(feed(&end, frames: 5, rms: 0).isEmpty)
-        end.receivedTranscript("Open Calendar")
-        #expect(feed(&end, frames: 10, rms: 0).isEmpty)
-        #expect(end.earlyTranscript != nil)
         end.receivedTranscript("  ")
-        // Still close the request at the fallback so Apple can finalize it.
+        #expect(feed(&end, frames: 40, rms: 0).isEmpty)
+        #expect(feed(&end, frames: 5, rms: 0.08).isEmpty)
+        end.receivedTranscript("Open Calendar")
+        #expect(feed(&end, frames: 15, rms: 0).isEmpty)
+        end.receivedTranscript("  ")
         #expect(feed(&end, frames: 30, rms: 0) == [20])
-        #expect(end.earlyTranscript == nil)
-    }
-
-    @Test func resumedSpeechDiscardsCandidateEvenIfOldTextRepeats() {
-        var end = SpeechEndpoint()
-        #expect(feed(&end, frames: 5, rms: 0).isEmpty)
-        end.receivedTranscript("Open Calendar")
-        #expect(feed(&end, frames: 10, rms: 0).isEmpty)
-        #expect(end.earlyTranscript == "Open Calendar")
-        #expect(feed(&end, frames: 2, rms: 0.08).isEmpty)
-        #expect(end.earlyTranscript == nil)
-        #expect(feed(&end, frames: 5, rms: 0).isEmpty)
-        end.receivedTranscript("Open Calendar")
-        #expect(feed(&end, frames: 30, rms: 0) == [15])
-        #expect(end.earlyTranscript == nil)
     }
 
     @Test func realAudioActivityResetsPauseDespiteNoTranscriptChanges() {

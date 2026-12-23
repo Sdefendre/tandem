@@ -5,31 +5,22 @@ import AVFoundation
 /// recognition service must not turn a mid-sentence pause in updates into Run.
 struct SpeechEndpoint {
     private static let fallback = 0.7
-    private static let stabilization = 0.18
 
     private var quietDuration: TimeInterval = 0
     private var peak: Float = 0
     private var floor: Float = .infinity
     private let window: TimeInterval
     private var hasTranscript = false
-    private var transcript = ""
     private var incomplete = false
-    /// Position of the last text change within this pause, in audio seconds.
-    private var revisedAt: TimeInterval = 0
-    private(set) var earlyTranscript: String?
     private var ended = false
 
-    init(silenceMilliseconds: Int = UserDefaults.standard.integer(forKey: "SpeechSilenceMilliseconds")) {
-        window = (350...700).contains(silenceMilliseconds) ? Double(silenceMilliseconds) / 1000 : 0.4
+    init(silenceMilliseconds: Int = 400) {
+        window = Double(min(700, max(350, silenceMilliseconds))) / 1000
     }
 
     mutating func receivedTranscript(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard words != transcript else { return }
         if !words.isEmpty { hasTranscript = true }
-        transcript = words
-        revisedAt = quietDuration
-        earlyTranscript = nil
         incomplete = words.isEmpty || Self.needsContinuation(words)
     }
 
@@ -68,24 +59,10 @@ struct SpeechEndpoint {
         let threshold = min(0.025, max(0.0015, peak * 0.08, background))
         if rms >= threshold {
             quietDuration = 0
-            revisedAt = 0
-            earlyTranscript = nil
             return false
         }
         quietDuration += duration
-        guard hasTranscript else { return false }
-
-        // Only speculate on new words received during this stretch of quiet.
-        // A pre-pause prefix cannot become fresh just by waiting longer.
-        if window < Self.fallback, !incomplete, revisedAt > 0, quietDuration >= Self.stabilization {
-            earlyTranscript = transcript
-        }
-        if quietDuration < Self.fallback {
-            guard quietDuration >= window, !incomplete, quietDuration - revisedAt >= Self.stabilization else { return false }
-        } else {
-            // Even continuous revisions must eventually flush to Apple's final.
-            earlyTranscript = nil
-        }
+        guard hasTranscript, quietDuration >= (incomplete ? Self.fallback : window) else { return false }
         ended = true
         return true
     }
