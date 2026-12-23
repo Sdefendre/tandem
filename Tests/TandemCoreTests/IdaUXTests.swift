@@ -2,6 +2,16 @@ import Testing
 @testable import TandemCore
 
 struct IdaUXTests {
+    @Test func compactReviewKeepsEveryArgumentAndEscape() {
+        let review = Action.setValue(id: "e7", value: "Project update").reviewText(compact: true)
+        #expect(review == "action: set_value\nelement (2 characters): e7\nvalue (14 characters): Project update")
+        let value = String(repeating: "word ", count: 120) + "end\t\u{200B}\nlast"
+        let long = Action.typeText(value).reviewText(compact: true)
+        #expect(long.contains(Action.reveal(value)))
+        #expect(long.contains("end⇥⟨U+200B⟩⏎\nlast"))
+        #expect(long.hasSuffix("focused control"))
+    }
+
     @Test func preserveNumbersAndOrdinaryPhrases() {
         let nearby = NearbySpelling("sam2@example.com PR_1234 saveFile userID openWindow")
         for text in ["sam1@example.com", "PR_1235", "save file", "user id", "open window"] {

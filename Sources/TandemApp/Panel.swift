@@ -267,16 +267,22 @@ private struct ApprovalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             let reason = Action.reveal(request.reason)
-            let compact = reason.count <= 100 && !reason.contains(where: \.isNewline)
+            let arguments = request.action.reviewText(compact: true)
+            let lines = reason.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            // Repeat the reason in the scrollable area only if it may exceed the three-line summary.
+            let fits = lines.count <= 3 && lines.allSatisfy {
+                $0.count <= 100 && (String($0) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 14)]).width <= 460
+            }
             Text(reason).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             ScrollView {
-                Text(compact ? request.action.reviewText : request.action.reviewText + "\n\n" + reason)
+                Text(fits ? arguments : arguments + "\n\n" + reason)
+                    .fixedSize(horizontal: false, vertical: true)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
             }
-            .frame(minHeight: request.disclosure != nil || model.notice != nil || !model.corrections.pending.isEmpty ? 70 : 150, maxHeight: 160)
+            .frame(minHeight: 76, maxHeight: 160)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                 let unlocked = ProcessInfo.processInfo.systemUptime >= request.unlocksAt

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Usage: render.sh SOURCE_ROOT approval|choice|crowded OUT.png [CHOICE.png [CROWDED.png]]
+# Usage: render.sh SOURCE_ROOT approval|choice|crowded OUT.png [CHOICE.png [CROWDED.png [LONG_END.png]]]
 set -eu
-[ $# -ge 3 ] && [ $# -le 5 ] || { echo "usage: $0 SOURCE_ROOT LABEL OUT.png" >&2; exit 2; }
+[ $# -ge 3 ] && [ $# -le 6 ] || { echo "usage: $0 SOURCE_ROOT LABEL OUT.png" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
 label=$2
@@ -25,6 +25,9 @@ echo "Wrote $out"
 if [ $# -ge 4 ]; then
     "$work/render" choice "$4"
 fi
-if [ $# -eq 5 ]; then
+if [ $# -ge 5 ]; then
     "$work/render" crowded "$5"
+fi
+if [ $# -eq 6 ]; then
+    "$work/render" long "$6"
 fi

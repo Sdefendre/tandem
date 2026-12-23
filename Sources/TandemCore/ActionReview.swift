@@ -41,7 +41,10 @@ public extension Action {
     }
 
     /// Every argument in full, with line breaks and invisible characters made visible.
-    var reviewText: String {
+    var reviewText: String { reviewText(compact: false) }
+
+    /// One line per argument in the panel. Keep the same counts and visible escapes.
+    package func reviewText(compact: Bool) -> String {
         let arguments: [(String, String)] = switch self {
         case .listApps, .getUITree, .screenshot, .clearAnnotations: []
         case .annotate(let marks, let replace): [("marks", String(describing: marks)), ("replace", String(replace))]
@@ -61,9 +64,9 @@ public extension Action {
         case .done(let summary): [("summary", summary)]
         }
         let body = arguments.map { label, value in
-            "\(label) (\(value.count) characters):\n\(Self.reveal(value))"
+            "\(label) (\(value.count) characters):" + (compact ? " " : "\n") + Self.reveal(value)
         }
-        return (["action: \(name)"] + body).joined(separator: "\n\n")
+        return (["action: \(name)"] + body).joined(separator: compact ? "\n" : "\n\n")
     }
 
     static func reveal(_ text: String) -> String {
