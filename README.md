@@ -61,6 +61,8 @@ To compare latency, run the same command twice. Add `--timings` before the goal 
 
 Press **Control–Option–Space** to show or hide the panel. During a run, the same shortcut starts a spoken correction instead. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
 
+To try speculative decoding in `llama-server`, see the [experimental LFM3-1.7B and DFlash2 setup](docs/experimental/lfm3-dflash2.md).
+
 #### Locals (optional)
 
 On a Mac with Apple silicon, install [Locals](https://github.com/Generated-Computers/Locals) and start one of these models.
