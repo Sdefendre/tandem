@@ -209,13 +209,20 @@ struct LoopTests {
         #expect(fixture.reason == "Target changed during approval.")
     }
 
-    @Test @MainActor func testTimeout() async {
-        let fixture = Fixture([.wait(milliseconds: 5000), .done("late")])
-        fixture.settings.timeoutSeconds = 1
-        _ = await fixture.run()
-        #expect(fixture.reason == "Timed out.")
-        #expect(fixture.statuses == [.interrupted])
-        #expect(fixture.calls.count == 1)
+    @Test func testTimeout() async {
+        // AgentLoop sets its deadline before queuing work on the main actor.
+        // Give it a main actor other tests can't block before the first call.
+        await #expect(processExitsWith: .success) { @MainActor in
+            let wait = Action.wait(milliseconds: 5000)
+            let fixture = Fixture([wait, .done("late")])
+            fixture.settings.timeoutSeconds = 1
+            let finished = await fixture.run()
+            try #require(!finished)
+            try #require(fixture.reason == "Timed out.")
+            try #require(fixture.calls == [wait])
+            try #require(fixture.actions == [wait])
+            try #require(fixture.statuses == [.interrupted])
+        }
     }
 
     @Test @MainActor func testDoneAndDisabledVision() async {
