@@ -247,7 +247,7 @@ struct CLI {
                 return await VisionBenchmark.run(settings: config, apiKey: key, maxEdges: maxEdges, frames: frames,
                                                   confirm: approve, report: log)
             }
-            return await Agent.run(goal: goal, settings: config, providerKey: { key }, highlight: { point, _ in
+            return await Agent.run(goal: goal, settings: config, providerKey: { [key] in key }, highlight: { point, _ in
                 if state.highlighting { state.marker = DesktopFeedback.showMarker(at: point) }
             }, choose: choose, onEvent: { event in
                 if case .call(let action) = event { state.highlighting = action.name == "highlight" }
