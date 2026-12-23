@@ -23,6 +23,9 @@ struct NearbySpelling {
             let stem = word.dropLast(suffix.count)
             if dictionary.contains(stem) || dictionary.contains((stem + "e")[...]) { return true }
         }
+        for suffix in ["ies", "ied"] where word.hasSuffix(suffix) {
+            if dictionary.contains((word.dropLast(suffix.count) + "y")[...]) { return true }
+        }
         return false
     }
 
@@ -68,14 +71,14 @@ struct NearbySpelling {
                 let key = Self.key(phrase)
                 guard key.count >= 4, length > 1 || !Self.ordinary(phrase.lowercased()) else { continue }
                 // Preserve every numeric component, including leading zeroes and boundaries.
+                // A multiword phrase needs evidence of a compound identifier, even on exact matches.
                 let digits = phrase.split { !$0.isNumber }
-                let eligible = tokens.filter { $0.split(whereSeparator: { !$0.isNumber }) == digits }
+                let eligible = tokens.filter { token in
+                    guard token.split(whereSeparator: { !$0.isNumber }) == digits else { return false }
+                    return length == 1 || token.contains("_") || token.dropFirst().contains(where: \.isUppercase)
+                }
                 let exact = eligible.filter { Self.key($0) == key }
                 let hits = exact.isEmpty && key.count >= 6 ? eligible.filter { token in
-                    // A multiword phrase needs evidence of a compound identifier.
-                    if length > 1 && !token.contains("_") && !token.dropFirst().contains(where: \.isUppercase) {
-                        return false
-                    }
                     let candidate = Self.key(token)
                     if key.contains("@") || candidate.contains("@") {
                         guard key.contains("@"), key.split(separator: "@").last == candidate.split(separator: "@").last
