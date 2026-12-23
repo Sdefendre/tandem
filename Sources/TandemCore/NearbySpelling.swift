@@ -23,6 +23,9 @@ struct NearbySpelling {
             let stem = word.dropLast(suffix.count)
             if dictionary.contains(stem) || dictionary.contains((stem + "e")[...]) { return true }
         }
+        for suffix in ["ies", "ied"] where word.hasSuffix(suffix) {
+            if dictionary.contains((word.dropLast(suffix.count) + "y")[...]) { return true }
+        }
         return false
     }
 
@@ -71,11 +74,11 @@ struct NearbySpelling {
                 let digits = phrase.split { !$0.isNumber }
                 let eligible = tokens.filter { $0.split(whereSeparator: { !$0.isNumber }) == digits }
                 let exact = eligible.filter { Self.key($0) == key }
+                let compound: (String) -> Bool = { $0.contains("_") || $0.dropFirst().contains(where: \.isUppercase) }
+                // An exact match to a plain Title-Case label prevents falling through to a
+                // fuzzy compound identifier, while still staying unchanged itself.
                 let hits = exact.isEmpty && key.count >= 6 ? eligible.filter { token in
-                    // A multiword phrase needs evidence of a compound identifier.
-                    if length > 1 && !token.contains("_") && !token.dropFirst().contains(where: \.isUppercase) {
-                        return false
-                    }
+                    guard length == 1 || compound(token) else { return false }
                     let candidate = Self.key(token)
                     if key.contains("@") || candidate.contains("@") {
                         guard key.contains("@"), key.split(separator: "@").last == candidate.split(separator: "@").last
@@ -83,7 +86,8 @@ struct NearbySpelling {
                     }
                     return Self.near(key, candidate)
                 } : exact
-                guard hits.count == 1, let replacement = hits.first else { continue }
+                guard hits.count == 1, let replacement = hits.first,
+                      length == 1 || compound(replacement) else { continue }
                 result += text[start..<word.range.lowerBound] + replacement
                 start = end
                 break

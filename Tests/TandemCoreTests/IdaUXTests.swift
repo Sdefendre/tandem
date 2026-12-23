@@ -51,8 +51,10 @@ struct IdaUXTests {
     }
 
     @Test func ordinaryEnglishSurvivesSimilarLabels() {
-        let nearby = NearbySpelling("Shoulder Shroud Letter Change Changes")
+        let nearby = NearbySpelling("Shoulder Shroud Letter Change Changes Replies Copied Verified Inbox Forward ForWards")
         #expect(nearby.correct("should latter changed") == "should latter changed")
+        #expect(nearby.correct("she replied with two copies and verifies it in box for ward")
+                == "she replied with two copies and verifies it in box for ward")
         #expect(NearbySpelling("Shold").correct("should") == "should")
     }
 
