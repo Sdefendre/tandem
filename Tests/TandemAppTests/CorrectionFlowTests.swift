@@ -61,12 +61,61 @@ struct CorrectionFlowTests {
         try await until { provider.requests.count == 1 }
     }
 
-    @Test func paddedSpokenCancelDismissesChoice() async throws {
-        try await startRun()
-        let items = ["e2", "e3"].map {
+    private var choices: [TargetChoice] {
+        ["e2", "e3"].map {
             TargetChoice(id: $0, label: "Send", role: "AXButton", app: "Mail", hint: $0)
         }
-        let answer = Task { await app.choice.ask(items) {} }
+    }
+
+    @Test func correctionStartedBeforeChoiceStaysACorrection() async throws {
+        try await startRun()
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        source.onFinish?("Actually, use the other window")
+        #expect(app.corrections.pending == ["Actually, use the other window"])
+        #expect(app.choice.active)
+        answer.cancel()
+        _ = await answer.value
+        try await finishStopped()
+    }
+
+    @Test(arguments: ["two", "Cancel."])
+    func lateAnswerCannotResolveReplacementChoice(_ words: String) async throws {
+        try await startRun()
+        let first = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        first.cancel()
+        _ = await first.value
+        let second = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        source.onFinish?(words)
+        #expect(app.choice.active)
+        #expect(app.corrections.pending.isEmpty)
+        second.cancel()
+        _ = await second.value
+        try await finishStopped()
+    }
+
+    @Test func clickDoesNotDiscardAnEarlierCorrection() async throws {
+        try await startRun()
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        app.resolveChoice("e3", request: app.choice.id)
+        #expect(await answer.value == "e3")
+        source.onFinish?("Use the second draft")
+        #expect(app.corrections.pending == ["Use the second draft"])
+        try await finishStopped()
+    }
+
+    @Test func paddedSpokenCancelDismissesChoice() async throws {
+        try await startRun()
+        let answer = Task { await app.choice.ask(choices) {} }
         try await until { app.choice.active }
         speak("  Cancel. \n")
         #expect(!app.choice.active)

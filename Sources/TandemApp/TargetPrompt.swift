@@ -45,8 +45,7 @@ struct TargetPromptView: View {
                 Text("Which one?").font(.headline)
                 Spacer()
                 Button("Cancel") {
-                    model.stopListening()
-                    prompt.resolve(nil, request: request)
+                    model.resolveChoice(nil, request: request)
                 }
             }
             Text("Click an item or use the microphone and say its number.")
@@ -55,8 +54,7 @@ struct TargetPromptView: View {
                 LazyVStack {
                     ForEach(Array(prompt.items.enumerated()), id: \.element.id) { index, item in
                         Button {
-                            model.stopListening()
-                            prompt.resolve(item.id, request: request)
+                            model.resolveChoice(item.id, request: request)
                         } label: {
                             HStack {
                                 Text("\(index + 1)").font(.headline.monospacedDigit()).frame(width: 30)

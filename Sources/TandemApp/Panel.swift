@@ -100,7 +100,7 @@ struct PanelView: View {
                                 Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
                                     .lineLimit(1).truncationMode(.head)
                             }
-                            Text(model.choice.active ? "Say a number or Cancel" : model.isCorrecting ? "Joins the task at its next step"
+                            Text(model.listeningChoiceID != nil ? "Say a number or Cancel" : model.isCorrecting ? "Joins the task at its next step"
                                  : model.runAfterSpeaking ? "Runs when you pause" : "Review before running")
                                 .font(.caption).foregroundStyle(.mint)
                                 .lineLimit(1)

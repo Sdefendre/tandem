@@ -69,6 +69,8 @@ final class AppModel {
     /// Spoken corrections the running task has not reached yet. Stop discards them.
     let corrections = Corrections()
     let choice = TargetPrompt()
+    /// A prompt arriving mid-utterance must not take ownership of an ongoing correction.
+    private(set) var listeningChoiceID: UUID?
     /// Revise stays on screen for the whole run, including while a correction is spoken.
     var showsRevise: Bool { isRunning }
     private(set) var isRecordingHotKey = false
@@ -299,14 +301,24 @@ final class AppModel {
         stop()
     }
 
+    func resolveChoice(_ target: String?, request: UUID) {
+        if listeningChoiceID == request { stopListening() }
+        choice.resolve(target, request: request)
+    }
+
     /// The arrow explicitly accepts the current partial without waiting for a pause.
     func submitDictation() {
         guard isListening else { return }
         if isCorrecting {
-            if choice.active {
-                let number = TargetChoice.number(correctionDraft, count: choice.items.count)
+            if let request = listeningChoiceID {
+                let words = correctionDraft
                 stopListening()
-                if let number { choice.resolve(choice.items[number - 1].id, request: choice.id) }
+                guard choice.active, choice.id == request else { return }
+                if let number = TargetChoice.number(words, count: choice.items.count) {
+                    choice.resolve(choice.items[number - 1].id, request: request)
+                } else if words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
+                    choice.resolve(nil, request: request)
+                }
                 return
             }
             let text = correctionDraft
@@ -334,6 +346,7 @@ final class AppModel {
 
     private func runEnded(succeeded: Bool) {
         resolveApproval(false)
+        if listeningChoiceID != nil { stopListening() }
         // An unfinished correction can become a follow-up draft, never a pointer to this run.
         if isCorrecting { preload?.finish(.cancelled) }
         // Failures and declined reviews can end a run without going through stop().
@@ -613,13 +626,13 @@ final class AppModel {
         transcriber = source
         isListening = true
         isCorrecting = correcting
+        listeningChoiceID = correcting && choice.active ? choice.id : nil
         if !correcting { notice = nil }
         source.onFinish = { [weak self, weak source] final in
             guard let self, let source, self.transcriber === source, self.preload === session else { return }
-            if self.choice.active, final.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
-                self.stopListening()
-                self.choice.resolve(nil, request: self.choice.id)
-                return
+            if self.listeningChoiceID != nil {
+                self.correctionDraft = final
+                return self.submitDictation()
             }
             guard let spoken = Self.dictatedWords(final) else {
                 self.stopListening()
@@ -649,7 +662,7 @@ final class AppModel {
                     },
                     onError: { [weak self, weak source] message in
                         guard let self, let source, self.transcriber === source, self.preload === session else { return }
-                        let partial = self.correctionDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let partial = self.listeningChoiceID == nil ? self.correctionDraft.trimmingCharacters(in: .whitespacesAndNewlines) : ""
                         self.stopListening()
                         self.notice = message
                         // Keep what was heard as a draft. It never joins the run or starts one.
@@ -678,6 +691,7 @@ final class AppModel {
         preload = nil
         isListening = false
         isCorrecting = false
+        listeningChoiceID = nil
         correctionDraft = ""
         source?.onFinish = nil
         source?.stop()
