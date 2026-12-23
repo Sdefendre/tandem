@@ -8,6 +8,24 @@ struct NearbySpelling {
     return right save search select send set she show stop text that the their then there this to
     type up use user was we what when where who will window with word would yes you your
     """.split(whereSeparator: \.isWhitespace).map(String.init))
+    // The system word list is local and requires no spell-check service.
+    // Keep lowercase entries only, so proper names remain eligible for correction.
+    private static let dictionary: Set<Substring>? = {
+        guard let words = try? String(contentsOfFile: "/usr/share/dict/words", encoding: .utf8) else { return nil }
+        return Set(words.split(separator: "\n").filter { $0.first?.isLowercase == true })
+    }()
+
+    private static func ordinary(_ word: String) -> Bool {
+        guard word.allSatisfy(\.isLetter) else { return false }
+        guard let dictionary else { return true }
+        if dictionary.contains(word[...]) { return true }
+        for suffix in ["s", "es", "ed", "ing", "ly"] where word.hasSuffix(suffix) {
+            let stem = word.dropLast(suffix.count)
+            if dictionary.contains(stem) || dictionary.contains((stem + "e")[...]) { return true }
+        }
+        return false
+    }
+
     private let tokens: Set<String>
 
     init(_ text: String) {
@@ -47,9 +65,13 @@ struct NearbySpelling {
                       length == 1 || phrase.allSatisfy({ $0.isLetter || $0 == " " }),
                       !Self.common.contains(phrase.lowercased()), phrase.lowercased() != "user id" else { continue }
                 let key = Self.key(phrase)
-                guard key.count >= 4 else { continue }
+                guard key.count >= 4, length > 1 || !Self.ordinary(phrase.lowercased()) else { continue }
                 let exact = tokens.filter { Self.key($0) == key }
                 let hits = exact.isEmpty && key.count >= 6 ? tokens.filter { token in
+                    // A multiword phrase needs evidence of a compound identifier.
+                    if length > 1 && !token.contains("_") && !token.dropFirst().contains(where: \.isUppercase) {
+                        return false
+                    }
                     let candidate = Self.key(token)
                     if key.contains("@") || candidate.contains("@") {
                         guard key.contains("@"), key.split(separator: "@").last == candidate.split(separator: "@").last

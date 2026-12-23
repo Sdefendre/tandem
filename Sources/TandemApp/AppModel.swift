@@ -616,7 +616,7 @@ final class AppModel {
         if !correcting { notice = nil }
         source.onFinish = { [weak self, weak source] final in
             guard let self, let source, self.transcriber === source, self.preload === session else { return }
-            if self.choice.active, final.lowercased().trimmingCharacters(in: .punctuationCharacters) == "cancel" {
+            if self.choice.active, final.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
                 self.stopListening()
                 self.choice.resolve(nil, request: self.choice.id)
                 return

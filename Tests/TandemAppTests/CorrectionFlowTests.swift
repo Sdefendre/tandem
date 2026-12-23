@@ -61,6 +61,20 @@ struct CorrectionFlowTests {
         try await until { provider.requests.count == 1 }
     }
 
+    @Test func paddedSpokenCancelDismissesChoice() async throws {
+        try await startRun()
+        let items = ["e2", "e3"].map {
+            TargetChoice(id: $0, label: "Send", role: "AXButton", app: "Mail", hint: $0)
+        }
+        let answer = Task { await app.choice.ask(items) {} }
+        try await until { app.choice.active }
+        speak("  Cancel. \n")
+        #expect(!app.choice.active)
+        answer.cancel()
+        #expect(await answer.value == nil)
+        try await finishStopped()
+    }
+
     private func finishStopped() async throws {
         app.stop()
         try await until { !app.isRunning }

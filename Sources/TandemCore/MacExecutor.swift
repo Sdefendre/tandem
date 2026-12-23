@@ -26,6 +26,8 @@ struct WindowSnapshot {
     /// Reads `window`, which belongs to `pid`, whatever is frontmost meanwhile. With `keep`, the element
     /// references replace those `dispatch` can act on.
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot?
+    /// Look up the live focus among the controls retained for the inspected window.
+    func focusedID(of pid: pid_t) -> String?
     /// Drops kept element references.
     func forget()
     /// Only read geometry if the retained control still matches the approved inspection.
@@ -107,6 +109,7 @@ final class MacExecutor: Executor {
     /// Windows named in approval contexts, in first-seen order. Their position is the window's label.
     private var seen = [WindowID]()
     /// The app and window the latest context named. A step runs only against them.
+    private var reviewedFocus: String?
     private var bound: (pid: pid_t?, window: WindowID?)?
 
     init(desktop: Desktop = LiveDesktop(), ownPID: pid_t = ProcessInfo.processInfo.processIdentifier) {
@@ -151,6 +154,7 @@ final class MacExecutor: Executor {
     }
 
     func context(for action: Action) -> String {
+        reviewedFocus = nil
         guard let app = desktop.front else {
             // Approved with no app in front: an app that appears later was never approved.
             if action.requiresForeground { bound = (nil, nil) }
@@ -173,9 +177,10 @@ final class MacExecutor: Executor {
             guard let info = descriptions?[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
         case .typeText, .keyCombo:
-            if owner == app.pid, window == bound?.window,
-               let field = descriptions?.first(where: { $0.value.focused }) {
-                return target + " " + field.value.role + " " + field.value.title + " (" + field.key + ")"
+            if owner == app.pid, window == bound?.window, let id = desktop.focusedID(of: app.pid),
+               let field = descriptions?[id] {
+                reviewedFocus = id
+                return target + " " + field.role + " " + field.title + " (" + id + ")"
             }
             return target
         default: return target
@@ -347,6 +352,10 @@ final class MacExecutor: Executor {
         guard desktop.front?.pid == pid else { return failure("Focus changed.") }
         guard desktop.window(of: pid) == approved else { return failure("Front window changed. Inspect the UI again.") }
         // AgentLoop and ToolHost have already reviewed the action and bound its target.
+        // The baseline read can suspend after approval, even within the same window.
+        if let reviewedFocus, desktop.focusedID(of: pid) != reviewedFocus {
+            return failure("Focused control changed after approval.")
+        }
         if attempt?.refuses == true {
             loopGuard = previous
             return failure("This action left the screen unchanged twice in a row. Try a different approach.")
@@ -465,6 +474,14 @@ private final class LiveDesktop: Desktop {
         let snapshot = await AXReader.snapshot(WindowReference(element: element), includeSelection: !keep)
         if keep { elements = snapshot.tree.elements }
         return WindowSnapshot(snapshot.tree, app: pid, window: window, selection: snapshot.selection)
+    }
+
+    func focusedID(of pid: pid_t) -> String? {
+        guard !elements.isEmpty else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        guard let node = AXReader.element(app, kAXFocusedUIElementAttribute) else { return nil }
+        return elements.first { CFEqual($0.value, node) }?.key
     }
 
     func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }

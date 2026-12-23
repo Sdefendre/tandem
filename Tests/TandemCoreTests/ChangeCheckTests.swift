@@ -68,6 +68,11 @@ private final class FormDesktop: Desktop {
         return WindowSnapshot(tree, app: pid, window: window, selection: focused)
     }
 
+    func focusedID(of pid: pid_t) -> String? {
+        guard let index = windows[frontWindow]?.firstIndex(where: \.focused) else { return nil }
+        return "e" + String(index + 2)
+    }
+
     func forget() {}
     var controlFrame = CGRect(x: 140, y: 60, width: 80, height: 30)
     func frame(of id: String, matching info: UIAttributes) -> CGRect? {
@@ -104,6 +109,24 @@ private final class FormDesktop: Desktop {
 
 @MainActor
 struct ChangeCheckTests {
+    @Test func focusChangesInvalidateNamedInputReview() async throws {
+        for action: Action in [.typeText("hello"), .keyCombo("return")] {
+            let desktop = FormDesktop()
+            let executor = MacExecutor(desktop: desktop)
+            _ = try await executor.execute(.getUITree)
+            let before = executor.context(for: action)
+            #expect(before.contains("Name"))
+            desktop.windows[1] = [field(""), button("OK", focused: true)]
+            let after = executor.context(for: action)
+            #expect(!after.contains("Name"))
+            #expect(after != before)
+            desktop.duringRead[2] = { $0.windows[1] = [field("", focused: true), button()] }
+            let result = try await executor.execute(action)
+            #expect(result.failed)
+            #expect(desktop.dispatched.isEmpty)
+        }
+    }
+
     @Test func plannerSeesUserSelectedPressTarget() async {
         let loop = Loop([.getUITree, .press("e2")])
         loop.desktop.windows[1] = [button("Send"), button("Send")]

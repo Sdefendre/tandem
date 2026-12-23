@@ -80,9 +80,14 @@ final class LocalCommandRouter {
     private func press(_ label: String, choose: ChooseTarget) async throws -> Route? {
         guard let window = await frontWindow() else { return nil }
         let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? "App \(window.pid)"
-        let hits = Self.candidates(label, in: window.tree.descriptions, app: app) { id in
-            window.tree.elements[id].flatMap { AXReader.frame($0)?.origin }
+        func matches(_ name: String) -> [TargetChoice] {
+            Self.candidates(name, in: window.tree.descriptions, app: app) { id in
+                window.tree.elements[id].flatMap { AXReader.frame($0)?.origin }
+            }
         }
+        // "button" may be part of the actual title. Only infer a role on a miss.
+        var hits = matches(label)
+        if hits.isEmpty, label.hasSuffix(" button") { hits = matches(String(label.dropLast(7))) }
         guard let first = hits.first else { return nil }
         let id: String
         if hits.count == 1 {
@@ -136,7 +141,7 @@ final class LocalCommandRouter {
             default: return nil
             }
         }
-        if let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (?:on )?(?:the )?(.+?)(?: button)?/) {
+        if let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (?:on )?(?:the )?(.+)/) {
             return .press(String(match.1))
         }
         let verbs: [(String, (String) -> Command)] = [("open ", Command.open), ("launch ", Command.open),

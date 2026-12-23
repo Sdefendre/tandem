@@ -2,6 +2,22 @@ import Testing
 @testable import TandemCore
 
 struct IdaUXTests {
+    @Test func ordinaryEnglishSurvivesSimilarLabels() {
+        let nearby = NearbySpelling("Shoulder Shroud Letter Change Changes")
+        #expect(nearby.correct("should latter changed") == "should latter changed")
+        #expect(NearbySpelling("Shold").correct("should") == "should")
+    }
+
+    @MainActor @Test func literalButtonSuffixWinsBeforeRoleFallback() async {
+        let local = LocalCommandRouter(frontWindow: {
+            snapshot([UIAttributes(role: "AXButton", title: "Save button"),
+                      UIAttributes(role: "AXButton", title: "Save"),
+                      UIAttributes(role: "AXButton", title: "Send")])
+        })
+        #expect(await local.route("click save button")?.action == .press("e2"))
+        #expect(await local.route("tap the send button")?.action == .press("e4"))
+    }
+
     @Test func actionTitlesKeepFullReview() {
         #expect(Action.typeText("Hello").confirmTitle == "Type")
         #expect(Action.press("e3").confirmTitle(control: "Send") == "Press Send")
