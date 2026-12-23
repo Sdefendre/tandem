@@ -139,10 +139,12 @@ enum AgentLoop {
                     }
                     // The planner recorded its original tool call. Explain any override
                     // in that call's result, after applying the disclosure policy.
-                    if case .press(let original) = proposed, case .press(let selected) = action,
-                       original != selected {
-                        let note = "User selected \(selected) instead of \(original) for this press."
+                    switch (proposed, action) {
+                    case (.press(let original), .press(let selected)) where original != selected,
+                         (.setValue(let original, _), .setValue(let selected, _)) where original != selected:
+                        let note = "User selected \(selected) instead of \(original) for this \(action.name)."
                         result = ActionResult(note + "\n" + result.text, failed: result.failed, change: result.change)
+                    default: break
                     }
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))
                     if Self.isDesktopAction(action) {

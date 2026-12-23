@@ -183,9 +183,20 @@ package final class DictationPreload {
     package func spelled(_ text: String) -> String {
         guard let warmup, !finished else { return text }
         let nearby = cache.spellingContext(warmup).filter { !$0.secure }.map {
-            String($0.title.prefix(128)) + " " + String($0.value.suffix(512))
+            let title = $0.originalTitle == nil ? String($0.title.prefix(128)) : ""
+            let value = $0.originalValue == nil ? String($0.value.suffix(512)) : ""
+            return title + " " + value
         }
         return NearbySpelling(nearby.joined(separator: " ")).correct(text)
+    }
+
+    /// Keep only the corrected words and a window recheck after releasing the draft tree.
+    package func draftSpelling(_ text: String, prefix: String) -> (@MainActor () -> String?)? {
+        guard let warmup else { return nil }
+        let corrected = spelled(text)
+        guard corrected != text else { return nil }
+        let draft = prefix.isEmpty ? corrected : prefix + " " + corrected
+        return { [cache] in cache.current(warmup) ? draft : nil }
     }
 
     package func heard(_ text: String) {

@@ -13,7 +13,9 @@ public extension Action {
         switch self {
         case .typeText: return "Type"
         case .setValue: return "Set value"
-        case .press(let id): return named("Press", control ?? id)
+        case .press(let id):
+            let title = control?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return named("Press", title.isEmpty ? id : title)
         case .keyCombo(let keys): return named("Press", keys.lowercased() == "return" ? "Return" : keys)
         case .openApp(let name): return named("Open", name)
         case .clickAt: return "Click"

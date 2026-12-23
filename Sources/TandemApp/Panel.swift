@@ -94,7 +94,7 @@ struct PanelView: View {
                     if model.isListening {
                         VStack(alignment: .leading, spacing: 3) {
                             if model.isCorrecting {
-                                Text(model.correctionDraft.isEmpty ? "Speak a correction…" : model.correctionDraft)
+                                Text(model.correctionDraft.isEmpty ? (model.listeningChoiceID != nil ? "Say a number…" : "Speak a correction…") : model.correctionDraft)
                                     .lineLimit(1).truncationMode(.head)
                             } else {
                                 Text(model.goal.isEmpty ? "Speak your task…" : model.goal)
@@ -113,8 +113,8 @@ struct PanelView: View {
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut("d", modifiers: .command)
-                        .accessibilityLabel(model.isCorrecting ? "Cancel correction" : "Switch to typing")
-                        .help(model.isCorrecting ? "Discard this correction. The task keeps running." : "Switch to typing (Command-D)")
+                        .accessibilityLabel(model.listeningChoiceID != nil ? "Stop listening for a number" : model.isCorrecting ? "Cancel correction" : "Switch to typing")
+                        .help(model.listeningChoiceID != nil ? "Stop listening and keep the choices open" : model.isCorrecting ? "Discard this correction. The task keeps running." : "Switch to typing (Command-D)")
                         Button { model.submitDictation() } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.title2)
@@ -122,8 +122,8 @@ struct PanelView: View {
                                 .frame(width: 30, height: 30)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(model.isCorrecting ? "Send correction" : "Submit spoken task")
-                        .help(model.isCorrecting ? "Add these words to the running task" : "Stop dictation and submit this task")
+                        .accessibilityLabel(model.listeningChoiceID != nil ? "Choose this number" : model.isCorrecting ? "Send correction" : "Submit spoken task")
+                        .help(model.listeningChoiceID != nil ? "Choose the spoken number" : model.isCorrecting ? "Add these words to the running task" : "Stop dictation and submit this task")
                         .disabled((model.isCorrecting ? model.correctionDraft : model.goal)
                             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -268,7 +268,7 @@ private struct ApprovalCard: View {
             }
             let reason = Action.reveal(request.reason)
             let compact = reason.count <= 100 && !reason.contains(where: \.isNewline)
-            Text(reason).font(.callout).lineLimit(3)
+            Text(reason).font(.callout).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 Text(compact ? request.action.reviewText : request.action.reviewText + "\n\n" + reason)
                     .font(.system(.callout, design: .monospaced))
@@ -276,7 +276,7 @@ private struct ApprovalCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(8)
             }
-            .frame(minHeight: 150, maxHeight: 160)
+            .frame(minHeight: request.disclosure != nil || model.notice != nil || !model.corrections.pending.isEmpty ? 70 : 150, maxHeight: 160)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                 let unlocked = ProcessInfo.processInfo.systemUptime >= request.unlocksAt

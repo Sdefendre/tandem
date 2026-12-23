@@ -2,6 +2,44 @@ import Testing
 @testable import TandemCore
 
 struct IdaUXTests {
+    @Test func preserveNumbersAndOrdinaryPhrases() {
+        let nearby = NearbySpelling("sam2@example.com PR_1234 saveFile userID openWindow")
+        for text in ["sam1@example.com", "PR_1235", "save file", "user id", "open window"] {
+            #expect(nearby.correct(text) == text)
+        }
+        #expect(Action.press("e3").confirmTitle(control: "   ") == "Press e3")
+        #expect(TargetChoice.number("number 2", count: 2) == 2)
+        #expect(TargetChoice.number("2 please", count: 2) == 2)
+    }
+
+    @MainActor @Test func ordinalAndExactNamesAvoidRedundantChoices() async throws {
+        let local = LocalCommandRouter(frontWindow: {
+            snapshot(["Save", "Save As…", "Send", "Send", "Send Later"].map { UIAttributes(role: "AXButton", title: $0) })
+        })
+        #expect(await local.route("click save")?.action == .press("e2"))
+        #expect(await local.route("click the second Send button")?.action == .press("e5"))
+    }
+
+    @MainActor @Test func changedWindowCannotReceiveLocalChoice() async throws {
+        let button = UIAttributes(role: "AXButton", title: "Send")
+        var current = snapshot([button, button])
+        let local = LocalCommandRouter(frontWindow: { current })
+        await #expect(throws: AgentError.windowChanged) {
+            _ = try await local.route("press send", settings: Settings()) { _ in
+                current = snapshot(pid: 77, [button, button])
+                return "e3"
+            }
+        }
+    }
+
+    @MainActor @Test func noChooserFallsBackToPlanner() async throws {
+        let button = UIAttributes(role: "AXButton", title: "Send")
+        let local = LocalCommandRouter(frontWindow: { snapshot([button, button]) })
+        let (planner, _) = try await Agent.prepare(goal: "press send", settings: Settings(), providerKey: { "" },
+            context: [], highlight: { _, _ in }, onEvent: { _ in }, local: local, decision: DecisionRouter(apiKey: nil))
+        #expect(planner is ChatPlanner)
+    }
+
     @Test func ordinaryEnglishSurvivesSimilarLabels() {
         let nearby = NearbySpelling("Shoulder Shroud Letter Change Changes")
         #expect(nearby.correct("should latter changed") == "should latter changed")
@@ -52,12 +90,19 @@ struct IdaUXTests {
                 providerKey: { Issue.record("Unexpected fallback"); return nil }, context: [],
                 highlight: { _, _ in }, onEvent: { _ in }, local: local, choose: { _ in nil })
             Issue.record("Cancel must stop preparation")
-        } catch AgentError.declined {}
+        } catch is CancellationError {}
+    }
+
+    @MainActor @Test func unsupportedRowRolesDoNotBecomeLocalPresses() async {
+        for role in ["AXRow", "AXListItem", "AXOutlineRow", "AXCell"] {
+            let local = LocalCommandRouter(frontWindow: { snapshot([UIAttributes(role: role, title: "Project")]) })
+            #expect(await local.route("select project") == nil)
+        }
     }
 
     @MainActor @Test func numberedListChoices() async throws {
         let local = LocalCommandRouter(frontWindow: {
-            snapshot(["Project A", "Project B", "Project C"].map { UIAttributes(role: "AXRow", title: $0) })
+            snapshot(["Project A", "Project B", "Project C"].map { UIAttributes(role: "AXLink", title: $0) })
         })
         let route = try await local.route("select project", settings: Settings()) { options in
             #expect(options.count == 3)
@@ -103,6 +148,20 @@ extension IdaUXTests {
             #expect(queue.drain() == ["get hub"])
         }
         #expect(planner.heard == ["get hub", "GitHub"])
+    }
+
+    @MainActor @Test func spellingExcludesSecureAndMaskedFields() async {
+        let tree = snapshot([UIAttributes(role: "AXTextField", value: "Katelyn", secure: true),
+                             UIAttributes(role: "AXStaticText", value: "GitHub sk-" + String(repeating: "x", count: 32))])
+        #expect(tree.tree.masked.last?.originalValue != nil)
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (tree.pid, WindowID(tree.window)) },
+                                read: { _ in tree })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        session.start()
+        defer { session.finish(.cancelled) }
+        for _ in 0..<100 where cache.cached(tree.pid) == nil { await Task.yield() }
+        #expect(cache.cached(tree.pid) != nil)
+        #expect(session.spelled("kaitlin get hub") == "kaitlin get hub")
     }
 
     @MainActor @Test func spellingRequiresCurrentWindow() async throws {

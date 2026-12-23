@@ -1,7 +1,7 @@
 #!/bin/sh
-# Usage: render.sh SOURCE_ROOT approval|choice OUT.png [CHOICE.png]
+# Usage: render.sh SOURCE_ROOT approval|choice|crowded OUT.png [CHOICE.png [CROWDED.png]]
 set -eu
-[ $# -eq 3 ] || [ $# -eq 4 ] || { echo "usage: $0 SOURCE_ROOT LABEL OUT.png" >&2; exit 2; }
+[ $# -ge 3 ] && [ $# -le 5 ] || { echo "usage: $0 SOURCE_ROOT LABEL OUT.png" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$1" && pwd)
 label=$2
@@ -22,6 +22,9 @@ swiftc -package-name Tandem -swift-version 6 -parse-as-library -module-name Tand
     "$work"/app/*.swift "$here/PanelEvidence.swift" $flags -o "$work/render"
 "$work/render" "$label" "$out"
 echo "Wrote $out"
-if [ $# -eq 4 ]; then
+if [ $# -ge 4 ]; then
     "$work/render" choice "$4"
+fi
+if [ $# -eq 5 ]; then
+    "$work/render" crowded "$5"
 fi

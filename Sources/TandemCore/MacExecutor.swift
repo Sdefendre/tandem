@@ -129,28 +129,40 @@ final class MacExecutor: Executor {
     var chooseTarget: ChooseTarget?
 
     func reviewTitle(for action: Action) -> String? {
-        guard case .press(let id) = action, let title = descriptions?[id]?.title,
-              !title.isEmpty else { return nil }
-        return SecretRedactor.redact(title)
+        guard case .press(let id) = action, let app = desktop.front, owner == app.pid,
+              let window, desktop.window(of: app.pid) == window, let info = descriptions?[id] else { return nil }
+        let title = info.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SecretRedactor.redact(title.isEmpty ? info.value : title)
     }
 
     /// A planner can propose a specific ID even when the user's label wasn't unique.
     func resolvePress(_ action: Action) async throws -> Action {
-        guard let chooseTarget, case .press(let id) = action, let descriptions,
+        let id: String
+        let value: String?
+        switch action {
+        case .press(let key): id = key; value = nil
+        case .setValue(let key, let text): id = key; value = text
+        default: return action
+        }
+        guard let chooseTarget, let descriptions,
               let info = descriptions[id], let app = desktop.front, app.pid == owner,
               let window, desktop.window(of: app.pid) == window else { return action }
+        // A field's current contents are not its name. Preserve the proposed
+        // value and only offer equally named controls of the same role.
+        if value != nil && info.title.isEmpty { return action }
         let choices = LocalCommandRouter.candidates(info.title.isEmpty ? info.value : info.title,
-                                                     in: descriptions, app: app.name) { key in
+            in: descriptions, app: app.name, exactRole: value == nil ? nil : info.role, allowPrefix: false) { key in
             guard let item = descriptions[key] else { return nil }
             return desktop.frame(of: key, matching: item)?.origin
         }
         guard choices.count > 1, choices.contains(where: { $0.id == id }) else { return action }
         guard let chosen = await chooseTarget(choices), choices.contains(where: { $0.id == chosen })
-        else { throw AgentError.declined }
+        else { throw CancellationError() }
+        try Task.checkCancellation()
         guard desktop.front?.pid == app.pid, desktop.window(of: app.pid) == window else {
             throw AgentError.windowChanged
         }
-        return .press(chosen)
+        return value.map { .setValue(id: chosen, value: $0) } ?? .press(chosen)
     }
 
     func context(for action: Action) -> String {
@@ -174,7 +186,8 @@ final class MacExecutor: Executor {
         }
         switch action {
         case .press(let id), .setValue(let id, _), .highlight(let id):
-            guard let info = descriptions?[id] else { return target + " unknown control" }
+            guard owner == app.pid, let window, window == bound?.window,
+                  let info = descriptions?[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
         case .typeText, .keyCombo:
             if owner == app.pid, window == bound?.window, let id = desktop.focusedID(of: app.pid),
@@ -481,7 +494,7 @@ private final class LiveDesktop: Desktop {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.4)
         guard let node = AXReader.element(app, kAXFocusedUIElementAttribute) else { return nil }
-        return elements.first { CFEqual($0.value, node) }?.key
+        return elements.compactMap { CFEqual($0.value, node) ? $0.key : nil }.min()
     }
 
     func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
@@ -606,15 +619,14 @@ public enum Agent {
                             context: [ConversationTurn] = [], corrections: Corrections? = nil, pointer: PointerContext? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                             overlay: AnnotationOverlay = AnnotationOverlay(),
-                            localGoal: String? = nil, choose: @escaping ChooseTarget = { _ in nil },
+                            localGoal: String? = nil, choose: ChooseTarget? = nil,
                             onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let executor = MacExecutor()
         executor.renderAnnotations = overlay.render
         executor.chooseTarget = choose
-        let original = goal
-        let goal = ProviderEndpoint(settings.baseURL)?.isLoopback == true ? localGoal ?? original : original
         defer { overlay.clear() }
         if settings.liveVision {
+            let goal = ProviderEndpoint(settings.baseURL)?.isLoopback == true ? localGoal ?? goal : goal
             do {
                 guard let apiKey = providerKey() else { throw AgentError.providerSetup }
                 let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
@@ -629,7 +641,7 @@ public enum Agent {
         }
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, providerKey: providerKey,
-                              context: context, executor: executor, highlight: highlight, onEvent: onEvent, allowDecision: goal == original, choose: choose)
+                              context: context, executor: executor, highlight: highlight, onEvent: onEvent, localGoal: localGoal, choose: choose)
         }, settings: settings, corrections: corrections, pointer: pointer,
            onEvent: onEvent, confirm: confirm)
     }
@@ -638,14 +650,15 @@ public enum Agent {
                         context: [ConversationTurn], executor: MacExecutor = MacExecutor(),
                         highlight: @escaping @MainActor (CGPoint, String) -> Void,
                         onEvent: @escaping Trail, local: LocalCommandRouter = .shared,
-                        decision: DecisionRouter? = nil, allowDecision: Bool = true, choose: ChooseTarget = { _ in nil }) async throws -> (any Planner, any Executor) {
+                        decision: DecisionRouter? = nil, localGoal: String? = nil, choose: ChooseTarget? = nil) async throws -> (any Planner, any Executor) {
         executor.highlight = highlight
-        if let action = local.routeLaunch(goal, settings: settings) {
+        let localText = localGoal ?? goal
+        if let action = local.routeLaunch(localText, settings: settings) {
             return (LocalFastPathPlanner(action), executor)
         }
-        var route = try await local.route(goal, settings: settings, choose: choose)
+        var route = try await local.route(localText, settings: settings, choose: choose)
         let matchedLocally = route != nil
-        if allowDecision, !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
+        if localText == goal, !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
            let phrase = await (decision ?? DecisionRouter()).phrase(for: goal) {
             route = try await local.route(phrase, settings: settings, choose: choose)
         }
@@ -655,8 +668,9 @@ public enum Agent {
         }
         try Task.checkCancellation()
         guard let apiKey = providerKey() else { throw AgentError.providerSetup }
+        let providerText = ProviderEndpoint(settings.baseURL)?.isLoopback == true ? localText : goal
         do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
+            let planner = try ChatPlanner(goal: providerText, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
             return (planner, executor)
         } catch {
             throw AgentError.invalidEndpoint

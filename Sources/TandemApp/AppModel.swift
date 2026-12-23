@@ -54,7 +54,8 @@ final class AppModel {
             if draftPointer?.matches(goal) == false { draftPointer = nil }
         }
     }
-    private var localSpelling: String?
+    private var localSpelling: (@MainActor () -> String?)?
+    var currentSpelling: String? { localSpelling?() }
     var notice: String?
     var hotKeyError: String?
     private(set) var trail: [TrailEntry] = []
@@ -229,7 +230,7 @@ final class AppModel {
         annotations.clear()
         notice = nil
         revisionContext = nil
-        let spelled = localSpelling ?? preload?.spelled(text)
+        let spelled = currentSpelling ?? preload?.spelled(text)
         var pointer = finishListening(.submitted)
         if let draftPointer, draftPointer.matches(text), draftPointer.isCurrent() {
             pointer = draftPointer
@@ -282,8 +283,9 @@ final class AppModel {
         isStopping = true
         discardCorrections()
         append(.info, "Stop requested")
-        resolveApproval(false)
         runTask?.cancel()
+        choice.cancel()
+        resolveApproval(false)
     }
 
     /// Ends any spoken correction and drops queued ones, so a late transcript is ignored.
@@ -318,7 +320,7 @@ final class AppModel {
                     choice.resolve(choice.items[number - 1].id, request: request)
                 } else if words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
                     choice.resolve(nil, request: request)
-                }
+                } else { choice.retry = true }
                 return
             }
             let text = correctionDraft
@@ -345,6 +347,7 @@ final class AppModel {
     }
 
     private func runEnded(succeeded: Bool) {
+        choice.cancel()
         resolveApproval(false)
         if listeningChoiceID != nil { stopListening() }
         // An unfinished correction can become a follow-up draft, never a pointer to this run.
@@ -533,7 +536,7 @@ final class AppModel {
             guard !isAgentSynthetic(event), !isUserEscape(event) else { return }
             if event.type == .keyDown && event.keyCode == escapeKeyCode { return }
             MainActor.assumeIsolated {
-                guard let self, self.isRunning, !self.isStopping, self.pending == nil else { return }
+                guard let self, self.isRunning, !self.isStopping, self.pending == nil, !self.choice.active else { return }
                 self.notice = AgentEvent.takeoverReason
                 self.stop()
             }
@@ -645,8 +648,7 @@ final class AppModel {
                 return self.submitDictation()
             }
             self.goal = prefix.isEmpty ? spoken : prefix + " " + spoken
-            let spelled = session.spelled(spoken)
-            self.localSpelling = prefix.isEmpty ? spelled : prefix + " " + spelled
+            self.localSpelling = session.draftSpelling(spoken, prefix: prefix)
             if automatic { self.submit() }
             else { self.draftPointer = self.finishListening(.draft) }
         }

@@ -109,6 +109,49 @@ private final class FormDesktop: Desktop {
 
 @MainActor
 struct ChangeCheckTests {
+    @Test func duplicateFieldsPreserveTheProposedValue() async throws {
+        let loop = Loop([.getUITree, .setValue(id: "e2", value: "Ada")])
+        loop.desktop.windows[1] = [field(""), field(""), button("Name"), untitled("Name")]
+        loop.executor.chooseTarget = { items in
+            #expect(items.map(\.id) == ["e2", "e3"])
+            return items.last?.id
+        }
+        #expect(await loop.run())
+        #expect(loop.desktop.dispatched == [.setValue(id: "e3", value: "Ada")])
+        #expect(loop.observed.last?.contains("selected e3 instead of e2") == true)
+    }
+
+    @Test func plannerPressChecksExactLabelsAndWindow() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        desktop.windows[1] = [button("Save"), button("Save As…"), untitled("Send", role: "AXButton"), button("Send")]
+        _ = try await executor.execute(.getUITree)
+        #expect(executor.reviewTitle(for: .press("e4")) == "Send")
+        #expect(try await executor.resolvePress(.press("e4")) == .press("e4"))
+        var prompts = 0
+        executor.chooseTarget = { items in prompts += 1; return items.last?.id }
+        #expect(try await executor.resolvePress(.press("e2")) == .press("e2"))
+        #expect(prompts == 0)
+        #expect(try await executor.resolvePress(.press("e4")) == .press("e5"))
+        #expect(prompts == 1)
+        executor.chooseTarget = { _ in desktop.frontWindow = 2; return "e5" }
+        await #expect(throws: AgentError.windowChanged) { _ = try await executor.resolvePress(.press("e4")) }
+        #expect(executor.reviewTitle(for: .press("e2")) == nil)
+        #expect(!executor.context(for: .press("e2")).contains("Save"))
+    }
+
+    @Test func unreadableReviewedFocusStopsBeforeInput() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        _ = try await executor.execute(.getUITree)
+        let action = Action.typeText("hello")
+        #expect(executor.context(for: action).contains("Name"))
+        desktop.duringRead[2] = { $0.windows[1] = [field(""), button()] }
+        let result = try await executor.execute(action)
+        #expect(result.failed)
+        #expect(desktop.dispatched.isEmpty)
+    }
+
     @Test func focusChangesInvalidateNamedInputReview() async throws {
         for action: Action in [.typeText("hello"), .keyCombo("return")] {
             let desktop = FormDesktop()

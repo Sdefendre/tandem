@@ -97,7 +97,9 @@ public final class AXLiveCache {
 
     func frontmost() async -> Snapshot? {
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return nil }
-        return await snapshot(for: pid)
+        guard let snapshot = await snapshot(for: pid), let (current, window) = focused(),
+              current == pid, window == WindowID(snapshot.window) else { return nil }
+        return snapshot
     }
 
     public struct Warmup {

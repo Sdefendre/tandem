@@ -23,6 +23,13 @@ struct PanelEvidence {
                 reason: "Allow changes in Mail (4242) window 1 AXTextField Subject ?", disclosure: nil)
         }
         #if CHOICE
+        if label == "crowded" {
+            model.notice = "Review the pending change before continuing."
+            model.corrections.add("Use the other draft")
+            model.pending = PendingApproval(action: .setValue(id: "e7", value: "Project update"),
+                reason: "Allow changes in Mail (4242) window 1?\nAXTextField Subject\nDraft message",
+                disclosure: Policy.changeNotice)
+        }
         if label == "choice" {
             model.trail = [TrailEntry(kind: .goal, title: "Press Send", detail: "In Mail")]
             model.choice.present([

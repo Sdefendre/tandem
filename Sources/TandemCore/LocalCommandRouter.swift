@@ -51,10 +51,10 @@ final class LocalCommandRouter {
     }
 
     func route(_ goal: String, settings: Settings = Settings()) async -> Route? {
-        try? await route(goal, settings: settings, choose: { _ in nil })
+        try? await route(goal, settings: settings, choose: nil)
     }
 
-    func route(_ goal: String, settings: Settings, choose: ChooseTarget) async throws -> Route? {
+    func route(_ goal: String, settings: Settings, choose: ChooseTarget?) async throws -> Route? {
         guard var command = Self.parse(goal) else { return nil }
         switch command {
         case .again:
@@ -77,7 +77,7 @@ final class LocalCommandRouter {
         return route
     }
 
-    private func press(_ label: String, choose: ChooseTarget) async throws -> Route? {
+    private func press(_ label: String, choose: ChooseTarget?) async throws -> Route? {
         guard let window = await frontWindow() else { return nil }
         let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? "App \(window.pid)"
         func matches(_ name: String) -> [TargetChoice] {
@@ -88,13 +88,28 @@ final class LocalCommandRouter {
         // "button" may be part of the actual title. Only infer a role on a miss.
         var hits = matches(label)
         if hits.isEmpty, label.hasSuffix(" button") { hits = matches(String(label.dropLast(7))) }
+        // Resolve explicit ordinals in the same order as the numbered prompt.
+        if hits.isEmpty, let split = label.firstIndex(of: " "),
+           let ordinal = ["first", "second", "third", "fourth", "fifth"].firstIndex(of: String(label[..<split])) {
+            var title = String(label[label.index(after: split)...])
+            if title.hasSuffix(" button") { title.removeLast(7) }
+            hits = matches(title)
+            if hits.indices.contains(ordinal), Self.normalized(hits[ordinal].label) == Self.normalized(title) {
+                return Route(action: .press(hits[ordinal].id), window: window)
+            }
+            return nil
+        }
         guard let first = hits.first else { return nil }
         let id: String
         if hits.count == 1 {
             id = first.id
         } else {
-            guard let choice = await choose(hits), hits.contains(where: { $0.id == choice }),
-                  !Task.isCancelled else { throw AgentError.declined }
+            guard let choose else { return nil }
+            guard let choice = await choose(hits), hits.contains(where: { $0.id == choice })
+            else { throw CancellationError() }
+            try Task.checkCancellation()
+            guard let current = await frontWindow(), current.pid == window.pid,
+                  CFEqual(current.window, window.window) else { throw AgentError.windowChanged }
             id = choice
         }
         return Route(action: .press(id), window: window)
