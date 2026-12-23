@@ -88,14 +88,21 @@ package struct TandemMCPServer: Sendable {
                       idempotentHint: true, openWorldHint: false),
     ]
 
-    private struct MissingAnnotations: Error {
+    private struct MissingAnnotations: LocalizedError {
         let name: String
+
+        var errorDescription: String? { "Missing MCP annotations for \(name)." }
+    }
+
+    static func annotations(for name: String) throws -> MCP.Tool.Annotations {
+        guard let hints = annotations[name] else { throw MissingAnnotations(name: name) }
+        return hints
     }
 
     static func tools(for settings: Settings) throws -> [MCP.Tool] {
         try ToolHost.specs(for: settings).map { spec in
             let schema = try JSONDecoder().decode(Value.self, from: spec.inputSchema)
-            guard let hints = annotations[spec.name] else { throw MissingAnnotations(name: spec.name) }
+            let hints = try annotations(for: spec.name)
             return MCP.Tool(name: spec.name, description: spec.description, inputSchema: schema,
                             annotations: hints)
         }
