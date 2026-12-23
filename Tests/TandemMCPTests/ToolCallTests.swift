@@ -46,7 +46,10 @@ struct ToolCallTests {
             (.screenshot, [:]),
             (.runAppleScript("return 1"), ["script": "return 1"])
         ]
+        let tools = try TandemMCPServer.tools(for: settings)
         for (action, args) in cases {
+            let tool = try #require(tools.first { $0.name == action.name })
+            #expect(tool.annotations.readOnlyHint == (action == .getUITree || action == .screenshot))
             let result = try await TandemMCPServer.call(.init(name: action.name, arguments: args), host: host)
             #expect(result == .error("Approval declined."), "\(action.name)")
         }
@@ -54,7 +57,7 @@ struct ToolCallTests {
         #expect(executor.executed.isEmpty)
     }
 
-    @Test func readOnlyCallsSkipReview() async throws {
+    @Test func appListingWaitAndOverlayCallsSkipReview() async throws {
         let executor = Recorder()
         let host = ToolHost(settings: Settings(), executor: executor) { _, _, _ in
             Issue.record("Unexpected review")

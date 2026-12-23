@@ -47,10 +47,57 @@ package struct TandemMCPServer: Sendable {
     private let server: Server
     private let calls: DispatchGroup
 
+    // Describe desktop effects independently of approval. Session bookkeeping (such as
+    // retaining inspected elements) doesn't change the app, but visible overlays do.
+    private static let annotations: [String: MCP.Tool.Annotations] = [
+        "open_folder": .init(title: "Open Folder", readOnlyHint: false, destructiveHint: false,
+                             idempotentHint: false, openWorldHint: true),
+        "create_note": .init(title: "Create Note", readOnlyHint: false, destructiveHint: false,
+                             idempotentHint: false, openWorldHint: true),
+        "open_url": .init(title: "Open URL", readOnlyHint: false, destructiveHint: false,
+                          idempotentHint: false, openWorldHint: true),
+        "list_apps": .init(title: "List Apps", readOnlyHint: true, destructiveHint: false,
+                           idempotentHint: true, openWorldHint: true),
+        "open_app": .init(title: "Open App", readOnlyHint: false, destructiveHint: false,
+                          idempotentHint: false, openWorldHint: true),
+        "get_ui_tree": .init(title: "Get UI Tree", readOnlyHint: true, destructiveHint: false,
+                             idempotentHint: true, openWorldHint: true),
+        "press": .init(title: "Press Element", readOnlyHint: false, destructiveHint: true,
+                       idempotentHint: false, openWorldHint: true),
+        "set_value": .init(title: "Set Value", readOnlyHint: false, destructiveHint: true,
+                           idempotentHint: false, openWorldHint: true),
+        "type_text": .init(title: "Type Text", readOnlyHint: false, destructiveHint: true,
+                           idempotentHint: false, openWorldHint: true),
+        "key_combo": .init(title: "Send Key Combination", readOnlyHint: false, destructiveHint: true,
+                           idempotentHint: false, openWorldHint: true),
+        "click_at": .init(title: "Click at Position", readOnlyHint: false, destructiveHint: true,
+                          idempotentHint: false, openWorldHint: true),
+        "highlight": .init(title: "Highlight Element", readOnlyHint: false, destructiveHint: false,
+                           idempotentHint: false, openWorldHint: true),
+        "annotate": .init(title: "Annotate Screen", readOnlyHint: false, destructiveHint: true,
+                          idempotentHint: false, openWorldHint: true),
+        "clear_annotations": .init(title: "Clear Annotations", readOnlyHint: false, destructiveHint: true,
+                                   idempotentHint: true, openWorldHint: false),
+        "scroll": .init(title: "Scroll", readOnlyHint: false, destructiveHint: false,
+                        idempotentHint: false, openWorldHint: true),
+        "screenshot": .init(title: "Take Screenshot", readOnlyHint: true, destructiveHint: false,
+                            idempotentHint: true, openWorldHint: true),
+        "run_applescript": .init(title: "Run AppleScript", readOnlyHint: false, destructiveHint: true,
+                                 idempotentHint: false, openWorldHint: true),
+        "wait": .init(title: "Wait", readOnlyHint: true, destructiveHint: false,
+                      idempotentHint: true, openWorldHint: false),
+    ]
+
+    private struct MissingAnnotations: Error {
+        let name: String
+    }
+
     static func tools(for settings: Settings) throws -> [MCP.Tool] {
         try ToolHost.specs(for: settings).map { spec in
             let schema = try JSONDecoder().decode(Value.self, from: spec.inputSchema)
-            return MCP.Tool(name: spec.name, description: spec.description, inputSchema: schema)
+            guard let hints = annotations[spec.name] else { throw MissingAnnotations(name: spec.name) }
+            return MCP.Tool(name: spec.name, description: spec.description, inputSchema: schema,
+                            annotations: hints)
         }
     }
 
