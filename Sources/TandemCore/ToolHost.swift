@@ -107,7 +107,10 @@ package final class ToolHost {
             default: Policy.reason(for: action, context: target)
                 ?? (action.requiresForeground ? "Allow this action in \(target)?" : "Allow this action on this Mac?")
             }
-            let approved = await approve(action, reason, disclosure)
+            let title = (executor as? MacExecutor)?.reviewTitle(for: action)
+            let approved = await ReviewTarget.$title.withValue(title) {
+                await approve(action, reason, disclosure)
+            }
             try Task.checkCancellation()
             guard approved else { return Output(AgentError.declined.localizedDescription, failed: true) }
             guard !action.requiresForeground || executor.context(for: action) == target else {

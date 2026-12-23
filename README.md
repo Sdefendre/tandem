@@ -61,6 +61,8 @@ To compare latency, run the same command twice. Add `--timings` before the goal 
 
 Press **Control–Option–Space** to show or hide the panel. During a run, the same shortcut starts a spoken correction instead. Type a goal and press Return, or use the microphone and pause. Review sensitive actions before approving them. Use **Stop** or press **Escape twice within one second** to cancel a run.
 
+To try speculative decoding in `llama-server`, see the [experimental LFM3-1.7B and DFlash2 setup](docs/experimental/lfm3-dflash2.md).
+
 #### Locals (optional)
 
 On a Mac with Apple silicon, install [Locals](https://github.com/Generated-Computers/Locals) and start one of these models.
@@ -72,7 +74,9 @@ In **Settings → Provider → Locals preset**, choose the model you started, th
 
 ### Using the panel
 
-Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem requests a final transcript after roughly 700 ms of quiet and runs it once. Each microphone activation handles one request. Normal approval prompts still apply.
+Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem waits for about 400 ms of quiet on device. A trailing word like “and” or an unfinished clause can extend the wait to 700 ms. Server recognition always waits 700 ms. Each microphone activation uses one request. Automatic runs and spoken corrections wait for Apple’s final transcript. Normal approval prompts still apply.
+
+A pause after a complete phrase can end your turn. To give yourself more time, run `defaults write com.sdefendre.Tandem SpeechSilenceMilliseconds -int 700` and restart Tandem. On-device waits are clamped to 350–700 ms. Missing or invalid settings use 400 ms. To restore the default, run `defaults delete com.sdefendre.Tandem SpeechSilenceMilliseconds` and restart.
 
 Turn on **Speak replies** in **Settings → Agent** to hear final replies and run status messages in the macOS voice. It’s off by default. Starting dictation to speak a new request or correction, submitting a prompt, or stopping a run immediately silences playback. Tandem doesn’t listen in the background for interruptions.
 

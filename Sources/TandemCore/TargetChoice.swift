@@ -1,0 +1,57 @@
+import AppKit
+
+package struct TargetChoice: Identifiable, Sendable {
+    package let id: String
+    package let label: String
+    package let role: String
+    package let app: String
+    package let hint: String
+
+    package static func number(_ text: String, count: Int) -> Int? {
+        var words = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if words.hasPrefix("number ") { words.removeFirst(7) }
+        if words.hasSuffix(" please") { words.removeLast(7) }
+        words = words.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        guard count > 0 else { return nil }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .spellOut
+        return (1...count).first {
+            String($0) == words || formatter.string(from: NSNumber(value: $0)) == words
+        }
+    }
+}
+
+package typealias ChooseTarget = @MainActor ([TargetChoice]) async -> String?
+
+extension LocalCommandRouter {
+    static func candidates(_ label: String, in descriptions: [String: UIAttributes],
+                           app: String, exactRole: String? = nil, allowPrefix: Bool = true,
+                           position: (String) -> CGPoint?) -> [TargetChoice] {
+        let target = normalized(label)
+        guard !target.isEmpty else { return [] }
+        // An exact title wins over longer labels. Prefixes only group similar
+        // items for an explicit choice, never for an automatic press.
+        let eligible = descriptions.filter { _, info in
+            let supported = exactRole.map { $0 == info.role } ?? pressable.contains(info.role)
+            return supported && !info.secure && info.enabled && (exactRole == nil || !info.title.isEmpty)
+        }
+        func name(_ info: UIAttributes) -> String {
+            normalized(info.title.isEmpty ? info.value : info.title)
+        }
+        var matches = eligible.filter { name($0.value) == target }
+        if matches.isEmpty, allowPrefix {
+            matches = eligible.filter { name($0.value).hasPrefix(target + " ") }
+            if matches.count < 2 { return [] }
+        }
+        let hits = matches.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+        return hits.enumerated().map { index, hit in
+            let info = hit.value
+            let hint = hits.count > 1 ? position(hit.key).map {
+                "x \($0.x.rounded().formatted()), y \($0.y.rounded().formatted())"
+            } : nil
+            return TargetChoice(id: hit.key, label: SecretRedactor.redact(info.title.isEmpty ? info.value : info.title),
+                                role: info.role, app: app, hint: hint ?? "Item \(index + 1)")
+        }
+    }
+}

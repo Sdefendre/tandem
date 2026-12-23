@@ -61,6 +61,157 @@ struct CorrectionFlowTests {
         try await until { provider.requests.count == 1 }
     }
 
+    private var choices: [TargetChoice] {
+        ["e2", "e3"].map {
+            TargetChoice(id: $0, label: "Send", role: "AXButton", app: "Mail", hint: $0)
+        }
+    }
+
+    @Test func correctionStartedBeforeChoiceStaysACorrection() async throws {
+        try await startRun()
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        source.onFinish?("Actually, use the other window")
+        #expect(app.corrections.pending == ["Actually, use the other window"])
+        #expect(app.choice.active)
+        answer.cancel()
+        _ = await answer.value
+        try await finishStopped()
+    }
+
+    @Test(arguments: ["two", "Cancel."])
+    func lateAnswerCannotResolveReplacementChoice(_ words: String) async throws {
+        try await startRun()
+        let first = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        first.cancel()
+        _ = await first.value
+        let second = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        source.onFinish?(words)
+        #expect(app.choice.active)
+        #expect(app.corrections.pending.isEmpty)
+        second.cancel()
+        _ = await second.value
+        try await finishStopped()
+    }
+
+    @Test func clickDoesNotDiscardAnEarlierCorrection() async throws {
+        try await startRun()
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        app.resolveChoice("e3", request: app.choice.id)
+        #expect(await answer.value == "e3")
+        source.onFinish?("Use the second draft")
+        #expect(app.corrections.pending == ["Use the second draft"])
+        try await finishStopped()
+    }
+
+    @Test func numberedChoiceRetriesAndAcceptsVoice() async throws {
+        try await startRun()
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        speak("ninety")
+        #expect(app.choice.retry && app.choice.active)
+        speak("number two")
+        if app.choice.active { answer.cancel() }
+        #expect(await answer.value == "e3")
+        #expect(app.corrections.pending.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func promptRejectsEmptyAndCancelledRequests() async {
+        let prompt = TargetPrompt()
+        #expect(await prompt.ask([]) { Issue.record("Empty prompt"); prompt.cancel() } == nil)
+        let task = Task { await prompt.ask(choices) { Issue.record("Cancelled prompt"); prompt.cancel() } }
+        task.cancel()
+        #expect(await task.value == nil)
+        #expect(!prompt.active)
+        provider.stop()
+    }
+
+    @Test func stopCancelsChoiceAndDiscardsPartialNumber() async throws {
+        try await startRun()
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.text != nil }
+        source.text?("two")
+        source.error?("Try again")
+        #expect(app.notice == "Try again")
+        app.stop()
+        #expect(!app.choice.active)
+        answer.cancel()
+        #expect(await answer.value == nil)
+        try await until { !app.isRunning }
+        #expect(app.goal.isEmpty)
+        provider.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func typedPrefixSurvivesDictation(automatic: Bool) async throws {
+        let node = AXUIElementCreateApplication(60_001)
+        let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
+                          children: { _ in [] })
+        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree, menu: [])
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(node)) }, read: { _ in snapshot })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        let source = SpokenCorrection()
+        app.runAfterSpeaking = automatic
+        app.goal = "ask kaitlin"
+        app.beginListening(with: source, session: session)
+        try await until { cache.cached(42) != nil && source.text != nil }
+        if automatic { source.onFinish?("about the release") }
+        else {
+            source.text?("about the release")
+            app.submitDictation()
+        }
+        try await until { provider.requests.count == 1 }
+        #expect(provider.requests[0].contains("ask kaitlin about the release"))
+        #expect(!provider.requests[0].contains("Katelyn"))
+        try await finishStopped()
+    }
+
+    @Test func draftSpellingExpiresOnWindowSwitch() async throws {
+        defer { provider.stop() }
+        let node = AXUIElementCreateApplication(60_001)
+        let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
+                          children: { _ in [] })
+        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree, menu: [])
+        @MainActor final class Focus { var window = WindowID(tag: 2) }
+        let focus = Focus()
+        focus.window = WindowID(node)
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, focus.window) }, read: { _ in snapshot })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        let source = SpokenCorrection()
+        app.runAfterSpeaking = false
+        app.beginListening(with: source, session: session)
+        try await until { cache.cached(42) != nil }
+        source.onFinish?("ask kaitlin")
+        #expect(app.currentSpelling == "ask Katelyn")
+        focus.window = WindowID(tag: 2)
+        #expect(app.currentSpelling == nil)
+        #expect(app.goal == "ask kaitlin")
+    }
+
+    @Test func paddedSpokenCancelDismissesChoice() async throws {
+        try await startRun()
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        speak("  Cancel. \n")
+        #expect(!app.choice.active)
+        answer.cancel()
+        #expect(await answer.value == nil)
+        try await finishStopped()
+    }
+
     private func finishStopped() async throws {
         app.stop()
         try await until { !app.isRunning }

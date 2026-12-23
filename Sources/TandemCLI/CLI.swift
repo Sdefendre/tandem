@@ -123,17 +123,37 @@ struct CLI {
         if action.requiresForeground && target == nil { return false }
         // The notice is fixed text on its own line, next to the question, after any untrusted text.
         say("\(Action.reveal(reason))\n\(action.reviewText)\n" + (disclosure.map { "Note: \($0)\n" } ?? "") + "Approve? [y/N]")
-        // Only a response entered after this prompt can approve this specific call.
-        guard tcflush(STDIN_FILENO, TCIFLUSH) == 0 else { return false }
+        return await response(restoring: target) { $0.lowercased() == "y" } != nil
+    }
+
+    @MainActor static func choose(_ items: [TargetChoice]) async -> String? {
+        guard isatty(STDIN_FILENO) == 1, isatty(STDERR_FILENO) == 1,
+              let target = NSWorkspace.shared.frontmostApplication else { return nil }
+        for (index, item) in items.enumerated() {
+            let detail = "\(item.label) · \(item.role) · \(item.app) · \(item.hint) · \(item.id)"
+            say("\(index + 1). " + Action.reveal(detail).replacingOccurrences(of: "\n", with: " "))
+        }
+        say("Which one? Enter a number or press Return to cancel.")
+        guard let answer = await response(restoring: target, valid: { input in
+            items.indices.contains { String($0 + 1) == input }
+        }), let number = Int(answer) else { return nil }
+        return items[number - 1].id
+    }
+
+    // Flush separately for each question. Choosing a control never approves a press.
+    @MainActor private static func response(restoring target: NSRunningApplication?,
+                                            valid: (String) -> Bool) async -> String? {
+        guard tcflush(STDIN_FILENO, TCIFLUSH) == 0 else { return nil }
         var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
         while !Task.isCancelled {
             let ready = poll(&input, 1, 0)
-            if ready < 0 { return false }
+            if ready < 0 { return nil }
             if ready > 0 {
                 var bytes = [UInt8](repeating: 0, count: 8)
-                guard Darwin.read(STDIN_FILENO, &bytes, 8) == 2,
-                      String(decoding: bytes.prefix(2), as: UTF8.self).lowercased() == "y\n",
-                      !Task.isCancelled else { return false }
+                let count = Darwin.read(STDIN_FILENO, &bytes, 8)
+                guard count >= 2, bytes[count - 1] == 10, !Task.isCancelled else { return nil }
+                let answer = String(decoding: bytes.prefix(count - 1), as: UTF8.self)
+                guard valid(answer) else { return nil }
                 // The operator may have brought Terminal forward to answer. Restore
                 // the reviewed process only. AgentLoop rechecks it before dispatch.
                 if let target, !target.isTerminated, !target.isActive {
@@ -143,11 +163,11 @@ struct CLI {
                         try? await Task.sleep(for: .milliseconds(50))
                     }
                 }
-                return !Task.isCancelled
+                return Task.isCancelled ? nil : answer
             }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        return false
+        return nil
     }
 
     @MainActor private final class RunState {
@@ -227,9 +247,9 @@ struct CLI {
                 return await VisionBenchmark.run(settings: config, apiKey: key, maxEdges: maxEdges, frames: frames,
                                                   confirm: approve, report: log)
             }
-            return await Agent.run(goal: goal, settings: config, apiKey: key, highlight: { point, _ in
+            return await Agent.run(goal: goal, settings: config, providerKey: { [key] in key }, highlight: { point, _ in
                 if state.highlighting { state.marker = DesktopFeedback.showMarker(at: point) }
-            }, onEvent: { event in
+            }, choose: choose, onEvent: { event in
                 if case .call(let action) = event { state.highlighting = action.name == "highlight" }
                 if case .firstToolDispatch(let elapsed, let streaming) = event {
                     state.milliseconds = milliseconds(elapsed)

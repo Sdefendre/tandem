@@ -16,6 +16,12 @@ struct WindowSnapshot {
     }
 }
 
+enum FocusLookup {
+    case retained(String)
+    case other
+    case unavailable
+}
+
 /// MacExecutor's boundary with macOS: the front app and window, Accessibility reads, and input events.
 /// Tests substitute a desktop that reacts to the dispatched action.
 @MainActor protocol Desktop: AnyObject {
@@ -26,17 +32,34 @@ struct WindowSnapshot {
     /// Reads `window`, which belongs to `pid`, whatever is frontmost meanwhile. With `keep`, the element
     /// references replace those `dispatch` can act on.
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot?
+    /// Look up the live focus among the controls retained for the inspected window.
+    func focus(of pid: pid_t) -> FocusLookup
+    func reportsFocus(_ id: String, in window: WindowID) -> Bool
     /// Drops kept element references.
     func forget()
     /// Only read geometry if the retained control still matches the approved inspection.
     func frame(of id: String, matching info: UIAttributes) -> CGRect?
     /// Sends the action to `pid`. Returns a failure message, or nil once the action is dispatched.
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
-                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
+                  reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String?
     /// Position of the element verified under the pointer for the last scroll.
     var scrollFrame: CGRect? { get }
     var now: ContinuousClock.Instant { get }
     func sleep(until deadline: ContinuousClock.Instant) async throws
+}
+
+private extension Desktop {
+    func focusedID(of pid: pid_t, in window: WindowID, rechecking reviewed: String?) -> String? {
+        switch focus(of: pid) {
+        case .retained(let id): return id
+        case .other: return nil
+        case .unavailable:
+            // Only the original AX object can corroborate a failed app lookup.
+            // Never override a conflicting focus result or match a lookalike.
+            guard let reviewed, reportsFocus(reviewed, in: window) else { return nil }
+            return reviewed
+        }
+    }
 }
 
 /// Retain a fingerprint of the window contents and numeric selection, never the window tree.
@@ -107,6 +130,7 @@ final class MacExecutor: Executor {
     /// Windows named in approval contexts, in first-seen order. Their position is the window's label.
     private var seen = [WindowID]()
     /// The app and window the latest context named. A step runs only against them.
+    private var reviewedFocus: String?
     private var bound: (pid: pid_t?, window: WindowID?)?
 
     init(desktop: Desktop = LiveDesktop(), ownPID: pid_t = ProcessInfo.processInfo.processIdentifier) {
@@ -119,11 +143,53 @@ final class MacExecutor: Executor {
     func resetLoopGuard() { loopGuard = nil }
 
     private func forget() {
+        reviewedFocus = nil
         descriptions = nil
         desktop.forget()
     }
 
+    var chooseTarget: ChooseTarget?
+
+    func reviewTitle(for action: Action) -> String? {
+        guard case .press(let id) = action, let app = desktop.front, owner == app.pid,
+              let window, desktop.window(of: app.pid) == window, let info = descriptions?[id] else { return nil }
+        let title = info.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SecretRedactor.redact(title.isEmpty ? info.value : title)
+    }
+
+    /// A planner can propose a specific ID even when the user's label wasn't unique.
+    func resolvePress(_ action: Action) async throws -> Action {
+        let id: String
+        let value: String?
+        switch action {
+        case .press(let key): id = key; value = nil
+        case .setValue(let key, let text): id = key; value = text
+        default: return action
+        }
+        guard let chooseTarget, let descriptions,
+              let info = descriptions[id], let app = desktop.front, app.pid == owner,
+              let window, desktop.window(of: app.pid) == window else { return action }
+        // A field's current contents are not its name. Preserve the proposed
+        // value and only offer equally named controls of the same role.
+        if value != nil && info.title.isEmpty { return action }
+        let choices = LocalCommandRouter.candidates(info.title.isEmpty ? info.value : info.title,
+            in: descriptions, app: app.name, exactRole: value == nil ? nil : info.role, allowPrefix: false) { key in
+            guard let item = descriptions[key] else { return nil }
+            return desktop.frame(of: key, matching: item)?.origin
+        }
+        guard choices.count > 1, choices.contains(where: { $0.id == id }) else { return action }
+        guard let chosen = await chooseTarget(choices), choices.contains(where: { $0.id == chosen })
+        else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard desktop.front?.pid == app.pid, desktop.window(of: app.pid) == window else {
+            throw AgentError.windowChanged
+        }
+        return value.map { .setValue(id: chosen, value: $0) } ?? .press(chosen)
+    }
+
     func context(for action: Action) -> String {
+        let previousFocus = reviewedFocus
+        reviewedFocus = nil
         guard let app = desktop.front else {
             // Approved with no app in front: an app that appears later was never approved.
             if action.requiresForeground { bound = (nil, nil) }
@@ -143,8 +209,17 @@ final class MacExecutor: Executor {
         }
         switch action {
         case .press(let id), .setValue(let id, _), .highlight(let id):
-            guard let info = descriptions?[id] else { return target + " unknown control" }
+            guard owner == app.pid, let window, window == bound?.window,
+                  let info = descriptions?[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
+        case .typeText, .keyCombo:
+            if owner == app.pid, let window, window == bound?.window,
+               let id = desktop.focusedID(of: app.pid, in: window, rechecking: previousFocus),
+               let field = descriptions?[id] {
+                reviewedFocus = id
+                return target + " " + field.role + " " + field.title + " (" + id + ")"
+            }
+            return target
         default: return target
         }
     }
@@ -281,7 +356,7 @@ final class MacExecutor: Executor {
                 return failure("Element changed. Inspect the UI again.")
             }
             if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
-                                                        inspected: descriptions, highlight: highlight) {
+                                                        inspected: descriptions, reviewedFocus: nil, highlight: highlight) {
                 return failure(problem)
             }
             return ActionResult("Highlighted \(id). No click or other change was made.")
@@ -289,7 +364,7 @@ final class MacExecutor: Executor {
         if case .scroll = action {
             defer { forget() }
             if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
-                                                         inspected: nil, highlight: highlight) {
+                                                         inspected: nil, reviewedFocus: nil, highlight: highlight) {
                 return failure(problem)
             }
             let frame = desktop.scrollFrame
@@ -314,12 +389,17 @@ final class MacExecutor: Executor {
         guard desktop.front?.pid == pid else { return failure("Focus changed.") }
         guard desktop.window(of: pid) == approved else { return failure("Front window changed. Inspect the UI again.") }
         // AgentLoop and ToolHost have already reviewed the action and bound its target.
+        // The baseline read can suspend after approval, even within the same window.
+        if let reviewedFocus {
+            guard let approved, desktop.focusedID(of: pid, in: approved, rechecking: reviewedFocus) == reviewedFocus
+            else { return failure("Could not verify the approved control still has focus.") }
+        }
         if attempt?.refuses == true {
             loopGuard = previous
             return failure("This action left the screen unchanged twice in a row. Try a different approach.")
         }
         if let problem = try await desktop.dispatch(action, pid: pid, window: approved, inspected: descriptions,
-                                                    highlight: highlight) {
+                                                    reviewedFocus: reviewedFocus, highlight: highlight) {
             return failure(problem)
         }
         // Reuse the first changed read or the last read within budget for the report.
@@ -434,6 +514,24 @@ private final class LiveDesktop: Desktop {
         return WindowSnapshot(snapshot.tree, app: pid, window: window, selection: snapshot.selection)
     }
 
+    func focus(of pid: pid_t) -> FocusLookup {
+        guard !elements.isEmpty else { return .other }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.4)
+        let read = AXReader.readStatus(app, kAXFocusedUIElementAttribute)
+        guard read.ok else { return .unavailable }
+        guard let node = read.value, CFGetTypeID(node) == AXUIElementGetTypeID(),
+              let id = elements.compactMap({ CFEqual($0.value, node) ? $0.key : nil }).min()
+        else { return .other }
+        return .retained(id)
+    }
+
+    func reportsFocus(_ id: String, in window: WindowID) -> Bool {
+        guard let node = elements[id], let parent = AXReader.element(node, kAXWindowAttribute),
+              WindowID(parent) == window else { return false }
+        return AXReader.read(node, kAXFocusedAttribute) as? Bool == true
+    }
+
     func adopt(_ nodes: [String: AXUIElement]) { elements = nodes }
     func forget() {
         elements.removeAll()
@@ -457,7 +555,7 @@ private final class LiveDesktop: Desktop {
     }
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
-                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+                  reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
         switch action {
         case .highlight(let id):
             guard let node = elements[id], let info = inspected?[id], info == AXReader.attributes(node),
@@ -489,14 +587,21 @@ private final class LiveDesktop: Desktop {
             }
             return error == .success ? nil : "AX error \(error.rawValue)."
         case .typeText(let text):
-            for scalar in text.unicodeScalars {
+            for (index, scalar) in text.unicodeScalars.enumerated() {
                 try Task.checkCancellation()
+                // The first scalar was checked immediately before dispatch. Each
+                // subsequent scalar follows a suspension where focus can move.
+                if index > 0, let reviewedFocus {
+                    guard let window, focusedID(of: pid, in: window, rechecking: reviewedFocus) == reviewedFocus
+                    else { return "Typing interrupted." }
+                }
                 guard unchanged(pid, window),
                       Input.post(0, units: Array(String(scalar).utf16)) else { return "Typing interrupted." }
                 try await Task.sleep(for: .milliseconds(5))
             }
             return nil
         case .keyCombo(let keys):
+            guard unchanged(pid, window) else { return "Shortcut interrupted." }
             return Input.shortcut(keys) ? nil : "Unsupported shortcut."
         case .scroll(let direction, let amount):
             guard let current = window?.element else { return "No accessible scroll target." }
@@ -556,11 +661,14 @@ public enum Agent {
                             context: [ConversationTurn] = [], corrections: Corrections? = nil, pointer: PointerContext? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                             overlay: AnnotationOverlay = AnnotationOverlay(),
+                            localGoal: String? = nil, choose: ChooseTarget? = nil,
                             onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let executor = MacExecutor()
         executor.renderAnnotations = overlay.render
+        executor.chooseTarget = choose
         defer { overlay.clear() }
         if settings.liveVision {
+            let goal = ProviderEndpoint(settings.baseURL)?.isLoopback == true ? localGoal ?? goal : goal
             do {
                 guard let apiKey = providerKey() else { throw AgentError.providerSetup }
                 let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
@@ -575,7 +683,7 @@ public enum Agent {
         }
         return await AgentLoop.run(prepare: {
             try await prepare(goal: goal, settings: settings, providerKey: providerKey,
-                              context: context, executor: executor, highlight: highlight, onEvent: onEvent)
+                              context: context, executor: executor, highlight: highlight, onEvent: onEvent, localGoal: localGoal, choose: choose)
         }, settings: settings, corrections: corrections, pointer: pointer,
            onEvent: onEvent, confirm: confirm)
     }
@@ -584,16 +692,17 @@ public enum Agent {
                         context: [ConversationTurn], executor: MacExecutor = MacExecutor(),
                         highlight: @escaping @MainActor (CGPoint, String) -> Void,
                         onEvent: @escaping Trail, local: LocalCommandRouter = .shared,
-                        decision: DecisionRouter? = nil) async throws -> (any Planner, any Executor) {
+                        decision: DecisionRouter? = nil, localGoal: String? = nil, choose: ChooseTarget? = nil) async throws -> (any Planner, any Executor) {
         executor.highlight = highlight
-        if let action = local.routeLaunch(goal, settings: settings) {
+        let localText = localGoal ?? goal
+        if let action = local.routeLaunch(localText, settings: settings) {
             return (LocalFastPathPlanner(action), executor)
         }
-        var route = await local.route(goal, settings: settings)
+        var route = try await local.route(localText, settings: settings, choose: choose)
         let matchedLocally = route != nil
-        if !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
+        if localText == goal, !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
            let phrase = await (decision ?? DecisionRouter()).phrase(for: goal) {
-            route = await local.route(phrase, settings: settings)
+            route = try await local.route(phrase, settings: settings, choose: choose)
         }
         if let route {
             if let window = route.window { executor.adopt(window) }
@@ -601,8 +710,9 @@ public enum Agent {
         }
         try Task.checkCancellation()
         guard let apiKey = providerKey() else { throw AgentError.providerSetup }
+        let providerText = ProviderEndpoint(settings.baseURL)?.isLoopback == true ? localText : goal
         do {
-            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
+            let planner = try ChatPlanner(goal: providerText, settings: settings, apiKey: apiKey, context: context, onEvent: onEvent)
             return (planner, executor)
         } catch {
             throw AgentError.invalidEndpoint

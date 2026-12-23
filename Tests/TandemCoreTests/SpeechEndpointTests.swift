@@ -18,9 +18,76 @@ struct SpeechEndpointTests {
         #expect(feed(&end, frames: 60, rms: 0).isEmpty)
     }
 
-    @Test func realAudioActivityResetsPauseDespiteNoTranscriptChanges() {
+    @Test func defaultAndConfiguredSilenceWindows() {
+        var standard = SpeechEndpoint()
+        standard.receivedTranscript("Show tomorrow")
+        #expect(feed(&standard, frames: 50, rms: 0) == [20])
+
+        for (milliseconds, frame) in [(-1, 18), (0, 18), (350, 18), (450, 23), (600, 30), (700, 35), (701, 35)] {
+            var end = AppleSpeechTranscriber.speechEndpoint(onDevice: true, setting: milliseconds)
+            end.receivedTranscript("Show tomorrow")
+            #expect(feed(&end, frames: 50, rms: 0) == [frame])
+        }
+    }
+
+    @Test func missingAndInvalidSettingsUseFourHundredMilliseconds() {
+        let invalid: [Any?] = [nil, "invalid", true, false, 500.5]
+        for setting in invalid {
+            var end = AppleSpeechTranscriber.speechEndpoint(onDevice: true, setting: setting)
+            end.receivedTranscript("Open Calendar")
+            #expect(feed(&end, frames: 50, rms: 0) == [20])
+        }
+    }
+
+    @Test func serverKeepsSevenHundredMillisecondsRegardlessOfSetting() {
+        for setting in [nil, 350, 400, 500, 700] as [Int?] {
+            var end = AppleSpeechTranscriber.speechEndpoint(onDevice: false, setting: setting)
+            end.receivedTranscript("Open Calendar")
+            #expect(feed(&end, frames: 50, rms: 0) == [35])
+        }
+    }
+
+    @Test func incompleteClauseKeepsListeningAcrossHalfSecondPause() {
+        for tail in ["AND.", "or", "but", "so", "um", "Uh", "the", "to", "Monday,", "next…", "next..."] {
+            var end = SpeechEndpoint()
+            end.receivedTranscript("Show me " + tail)
+            #expect(feed(&end, frames: 25, rms: 0).isEmpty)
+            #expect(feed(&end, frames: 5, rms: 0.08).isEmpty)
+            end.receivedTranscript("Show me tomorrow")
+            #expect(feed(&end, frames: 40, rms: 0) == [20])
+        }
+    }
+
+    @Test func latePauseCueExtendsOnlyToSevenHundredMilliseconds() {
         var end = SpeechEndpoint()
-        end.receivedTranscript()
+        end.receivedTranscript("Open the calendar")
+        #expect(feed(&end, frames: 19, rms: 0).isEmpty)
+        end.receivedTranscript("Open the calendar and")
+        #expect(feed(&end, frames: 30, rms: 0) == [16])
+    }
+
+    @Test func revisedCompletePhraseReleasesPauseGuard() {
+        var end = SpeechEndpoint()
+        end.receivedTranscript("Open the")
+        #expect(feed(&end, frames: 15, rms: 0).isEmpty)
+        end.receivedTranscript("Open the calendar")
+        #expect(feed(&end, frames: 30, rms: 0) == [5])
+    }
+
+    @Test func withdrawnPartialWaitsForFallback() {
+        var end = SpeechEndpoint()
+        end.receivedTranscript("  ")
+        #expect(feed(&end, frames: 40, rms: 0).isEmpty)
+        #expect(feed(&end, frames: 5, rms: 0.08).isEmpty)
+        end.receivedTranscript("Open Calendar")
+        #expect(feed(&end, frames: 15, rms: 0).isEmpty)
+        end.receivedTranscript("  ")
+        #expect(feed(&end, frames: 30, rms: 0) == [20])
+    }
+
+    @Test func realAudioActivityResetsPauseDespiteNoTranscriptChanges() {
+        var end = SpeechEndpoint(silenceMilliseconds: 700)
+        end.receivedTranscript("Open Calendar")
         #expect(feed(&end, frames: 100, rms: 0.08).isEmpty)
         #expect(feed(&end, frames: 30, rms: 0.001).isEmpty)
         #expect(feed(&end, frames: 4, rms: 0.025).isEmpty)
@@ -33,7 +100,7 @@ struct SpeechEndpointTests {
         buffer.frameLength = 960
         let channels = try #require(buffer.floatChannelData)
         var endpoint = SpeechEndpoint()
-        endpoint.receivedTranscript()
+        endpoint.receivedTranscript("Spoken request")
         for i in 0..<960 { channels[0][i] = 0; channels[1][i] = 0.06 }
         for _ in 0..<60 {
             let ended = endpoint.append(buffer)
@@ -42,7 +109,7 @@ struct SpeechEndpointTests {
         for i in 0..<960 { channels[1][i] = 0.008 }
         var boundaries = [Int]()
         for frame in 1...80 where endpoint.append(buffer) { boundaries.append(frame) }
-        #expect(boundaries == [35])
+        #expect(boundaries == [20])
     }
 
     /// Run on generated speech with one second of appended digital silence.
@@ -66,7 +133,7 @@ struct SpeechEndpointTests {
             for channel in 0..<Int(format.channelCount) {
                 let values = UnsafeBufferPointer(start: samples[channel], count: Int(buffer.frameLength))
                 if values.contains(where: { abs($0) > 0.01 }) {
-                    endpoint.receivedTranscript()
+                    endpoint.receivedTranscript("Spoken request")
                     lastSound = elapsed
                 }
             }
@@ -85,6 +152,6 @@ struct SpeechEndpointTests {
         #expect(boundaries.count == 1)
         let delay = try #require(boundaries.first) - lastSound
         print("Endpoint after last audible fixture block", delay, "seconds")
-        #expect((0.60...0.80).contains(delay))
+        #expect((0.30...0.50).contains(delay))
     }
 }
