@@ -170,12 +170,13 @@ final class MacExecutor: Executor {
         // A field's current contents are not its name. Preserve the proposed
         // value and only offer equally named controls of the same role.
         if value != nil && info.title.isEmpty { return action }
-        let choices = LocalCommandRouter.candidates(info.title.isEmpty ? info.value : info.title,
-            in: descriptions, app: app.name, exactRole: value == nil ? nil : info.role, allowPrefix: false) { key in
+        let hits = LocalCommandRouter.candidates(info.title.isEmpty ? info.value : info.title,
+            in: descriptions, exactRole: value == nil ? nil : info.role, allowPrefix: false)
+        guard hits.count > 1, hits.contains(where: { $0.id == id }) else { return action }
+        let choices = LocalCommandRouter.choices(for: hits, app: app.name) { key in
             guard let item = descriptions[key] else { return nil }
             return desktop.frame(of: key, matching: item)?.origin
         }
-        guard choices.count > 1, choices.contains(where: { $0.id == id }) else { return action }
         guard let chosen = await chooseTarget(choices), choices.contains(where: { $0.id == chosen })
         else { throw CancellationError() }
         try Task.checkCancellation()

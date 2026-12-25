@@ -80,11 +80,8 @@ final class LocalCommandRouter {
 
     private func press(_ label: String, choose: ChooseTarget?) async throws -> Route? {
         guard let window = await frontWindow() else { return nil }
-        let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? "App \(window.pid)"
-        func matches(_ name: String, allowPrefix: Bool = false) -> [TargetChoice] {
-            Self.candidates(name, in: window.tree.descriptions, app: app, allowPrefix: allowPrefix) { id in
-                window.tree.elements[id].flatMap { AXReader.frame($0)?.origin }
-            }
+        func matches(_ name: String, allowPrefix: Bool = false) -> [Control] {
+            Self.candidates(name, in: window.tree.descriptions, allowPrefix: allowPrefix)
         }
         // Try every literal title before interpreting "button" as a role.
         // A bare "button" after removing padding has no role-free target.
@@ -117,7 +114,11 @@ final class LocalCommandRouter {
             id = first.id
         } else {
             guard let choose else { return nil }
-            guard let choice = await choose(hits), hits.contains(where: { $0.id == choice })
+            let app = NSRunningApplication(processIdentifier: window.pid)?.localizedName ?? "App \(window.pid)"
+            let choices = Self.choices(for: hits, app: app) { id in
+                window.tree.elements[id].flatMap { AXReader.frame($0)?.origin }
+            }
+            guard let choice = await choose(choices), choices.contains(where: { $0.id == choice })
             else { throw CancellationError() }
             try Task.checkCancellation()
             guard let current = await frontWindow(), current.pid == window.pid,
