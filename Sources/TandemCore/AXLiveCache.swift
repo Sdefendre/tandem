@@ -35,6 +35,7 @@ public final class AXLiveCache {
     private let now: @MainActor () -> ContinuousClock.Instant
     private let focused: @MainActor () -> (pid_t, WindowID)?
     private let read: @MainActor (pid_t) async -> Snapshot?
+    private let customAttach: (@MainActor (pid_t) -> AXObservation?)?
     private var entries = [pid_t: Entry]()
     private var order = [pid_t]() // least recently used first
     private var dirty = Set<pid_t>()
@@ -50,7 +51,8 @@ public final class AXLiveCache {
                    pid != getpid(), let window = AXReader.window(of: pid) else { return nil }
              return (pid, WindowID(window))
          },
-         read: @escaping @MainActor (pid_t) async -> Snapshot? = { await AXLiveCache.live($0) }) {
+         read: @escaping @MainActor (pid_t) async -> Snapshot? = { await AXLiveCache.live($0) },
+         attach: (@MainActor (pid_t) -> AXObservation?)? = nil) {
         self.ttl = ttl
         self.debounce = debounce
         self.capacity = capacity
@@ -58,6 +60,7 @@ public final class AXLiveCache {
         self.now = now
         self.focused = focused
         self.read = read
+        self.customAttach = attach
     }
 
     deinit {
@@ -72,6 +75,7 @@ public final class AXLiveCache {
     // MARK: Cache
 
     var cachedPIDs: Set<pid_t> { Set(entries.keys) }
+    var observedPIDs: Set<pid_t> { Set(observations.keys) }
 
     func cached(_ pid: pid_t) -> Snapshot? {
         guard let entry = entries[pid], let snapshot = entry.snapshot, now() - entry.stamp < ttl else { return nil }
@@ -173,7 +177,9 @@ public final class AXLiveCache {
             order.removeAll { $0 == pid }
         }
         order.append(pid)
-        if activation != nil, observations[pid] == nil { observations[pid] = attachObserver(pid) }
+        if activation != nil, observations[pid] == nil {
+            observations[pid] = customAttach?(pid) ?? (customAttach == nil ? attachObserver(pid) : nil)
+        }
         while order.count > capacity {
             let evicted = order.removeFirst()
             entries[evicted] = nil
@@ -183,6 +189,12 @@ public final class AXLiveCache {
 
     // MARK: Observing
 
+    /// App activation invalidates any existing cache entry without proactively attaching an AX observer.
+    /// Observers attach lazily on first demand (`snapshot(for:)` or `warmFrontmost()`).
+    func handleActivation(_ pid: pid_t) {
+        invalidate(pid)
+    }
+
     public func startObserving() {
         guard activation == nil else { return }
         let token = NSWorkspace.shared.notificationCenter.addObserver(
@@ -191,12 +203,10 @@ public final class AXLiveCache {
             guard let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
                 .processIdentifier, pid != getpid() else { return }
             MainActor.assumeIsolated {
-                self?.invalidate(pid)
-                self?.touch(pid)
+                self?.handleActivation(pid)
             }
         }
         activation = Activation(token: token)
-        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() { touch(pid) }
     }
 
     public func stopObserving() {
@@ -249,17 +259,25 @@ final class Refcon {
 
 /// AX and CF references here are only used on the main thread; `detach` must run there.
 struct AXObservation: @unchecked Sendable {
-    let observer: AXObserver
-    let app: AXUIElement
-    let refcon: Unmanaged<Refcon>
+    private let onDetach: () -> Void
+
+    init(observer: AXObserver, app: AXUIElement, refcon: Unmanaged<Refcon>) {
+        onDetach = {
+            dispatchPrecondition(condition: .onQueue(.main))
+            for name in AXLiveCache.immediate + AXLiveCache.debounced {
+                AXObserverRemoveNotification(observer, app, name as CFString)
+            }
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            refcon.release()
+        }
+    }
+
+    init(onDetach: @escaping () -> Void) {
+        self.onDetach = onDetach
+    }
 
     func detach() {
-        dispatchPrecondition(condition: .onQueue(.main))
-        for name in AXLiveCache.immediate + AXLiveCache.debounced {
-            AXObserverRemoveNotification(observer, app, name as CFString)
-        }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        refcon.release()
+        onDetach()
     }
 }
 

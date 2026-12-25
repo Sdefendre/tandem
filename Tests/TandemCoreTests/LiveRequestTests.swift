@@ -138,4 +138,69 @@ struct LiveRequestTests {
         #expect(try screenshotURLs(in: planner.requestBody(liveImage: nil)) == ["data:image/jpeg;base64,AQID"])
         #expect(throws: AgentError.invalidVision) { try planner.requestBody(liveImage: Data([9])) }
     }
+
+    @Test func ordinaryScreenshotExpiresAfterOneTurnWhileKeepingCorrections() throws {
+        var settings = Settings()
+        settings.vision = true
+        let planner = try ChatPlanner(goal: "Inspect the dialog", settings: settings, apiKey: "")
+        let shotCall = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"s1","type":"function","function":{"name":"screenshot","arguments":"{}"}}]}}]}"#
+        let waitCall = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"w1","type":"function","function":{"name":"wait","arguments":"{\"milliseconds\":1000}"}}]}}]}"#
+        _ = try planner.consume(Data(shotCall.utf8))
+        planner.observe(ActionResult("display", image: Data([1, 2, 3])))
+        _ = planner.correct("check the bottom button")
+        #expect(try screenshotURLs(in: planner.requestBody(liveImage: nil)) == ["data:image/jpeg;base64,AQID"])
+
+        _ = try planner.consume(Data(waitCall.utf8))
+        let afterTurn = try planner.requestBody(liveImage: nil)
+        #expect(try screenshotURLs(in: afterTurn).isEmpty)
+        let messages = try #require(afterTurn["messages"] as? [[String: Any]])
+        let userTurn = try #require(messages.first {
+            ($0["content"] as? [[String: Any]])?.contains { ($0["text"] as? String)?.contains("Screenshot shown") == true } == true
+        })
+        let texts = try #require((userTurn["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String })
+        #expect(texts.first == "Screenshot shown at turn 2.")
+        #expect(texts.last == "User correction while running: check the bottom button")
+    }
+
+    @Test func activeHistoryCompactsOlderToolOutputsWhilePreservingRecentTurnsAndRedaction() throws {
+        let planner = try ChatPlanner(goal: "Inspect a large window", settings: Settings(), apiKey: "")
+        let secret = Fake.openAI
+        for step in 1...10 {
+            let call = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c\#(step)","type":"function","function":{"name":"get_ui_tree","arguments":"{}"}}]}}]}"#
+            _ = try planner.consume(Data(call.utf8))
+            let payload = "Turn \(step) prefix \(secret) " + String(repeating: "x", count: 7_000) + " tail-\(step)"
+            planner.observe(ActionResult(payload))
+        }
+        let body = try planner.requestBody(liveImage: nil)
+        let encoded = try ChatTransport.encode(body)
+        #expect(String(decoding: encoded, as: UTF8.self).contains(secret) == false)
+        let messages = try #require(body["messages"] as? [[String: Any]])
+        let tools = messages.filter { $0["role"] as? String == "tool" }
+        #expect(tools.count == 10)
+        #expect(tools.compactMap { $0["tool_call_id"] as? String } == (1...10).map { "c\($0)" })
+        // Older tool outputs are compacted while the most recent four remain intact.
+        for old in tools.prefix(6) {
+            let text = try #require(old["content"] as? String)
+            #expect(text.contains("[Earlier tool output omitted to stay within history budget]"))
+            #expect(text.contains("[REDACTED_API_KEY]"))
+            #expect(text.count < 500)
+        }
+        for (offset, recent) in tools.suffix(4).enumerated() {
+            let step = offset + 7
+            let text = try #require(recent["content"] as? String)
+            #expect(text.hasSuffix("tail-\(step)"))
+            #expect(text.contains("[REDACTED_API_KEY]"))
+        }
+        let totalToolChars = tools.reduce(0) { $0 + (($1["content"] as? String)?.count ?? 0) }
+        #expect(totalToolChars <= ChatPlanner.activeToolBudget)
+    }
+
+    @Test func cachedMessageRedactionStillMasksSplitSecretsAcrossCorrections() throws {
+        let lines = Fake.pem.split(separator: "\n", maxSplits: 1).map(String.init)
+        let planner = try ChatPlanner(goal: lines[0], settings: Settings(), apiKey: "")
+        _ = planner.correct(lines[1])
+        let encoded = String(decoding: try planner.body(), as: UTF8.self)
+        #expect(!encoded.contains("NOTAREALKEY"))
+        #expect(encoded.contains("[REDACTED_PRIVATE_KEY]"))
+    }
 }
