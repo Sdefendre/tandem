@@ -65,6 +65,10 @@ final class AppModel {
     private(set) var isStopping = false
     private(set) var pending: PendingApproval?
     private(set) var isListening = false
+    private(set) var arrowApp: String?
+    private(set) var arrowFeedback = ""
+    @ObservationIgnored private var arrowSequence: Task<Void, Never>?
+    @ObservationIgnored private var arrowMonitor: Task<Void, Never>?
     /// Dictation started during a run. Its final transcript joins the running task instead of starting one.
     private(set) var isCorrecting = false
     private(set) var correctionDraft = ""
@@ -150,7 +154,7 @@ final class AppModel {
 
     func showPanel() {
         if !panel.isVisible { positionPanel() }
-        if isRunning {
+        if isRunning || arrowApp != nil {
             panel.orderFrontRegardless() // never take keyboard focus from the target mid-task
         } else {
             captureTarget()
@@ -219,7 +223,7 @@ final class AppModel {
 
     func submit() {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isRunning else { return }
+        guard !text.isEmpty, !isRunning, arrowApp == nil else { return }
         replies.interrupt()
         annotations.clear()
         notice = nil
@@ -510,6 +514,7 @@ final class AppModel {
             guard !isAgentSynthetic(event) else { return }
             if event.type == .keyDown && event.keyCode == escapeKeyCode { return }
             MainActor.assumeIsolated {
+                if self?.arrowApp != nil { self?.stopListening(); return }
                 guard let self, self.isRunning, !self.isStopping, self.pending == nil, !self.choice.active else { return }
                 self.notice = AgentEvent.takeoverReason
                 self.stop()
@@ -539,6 +544,10 @@ final class AppModel {
             escapePressed(at: time)
             return true
         }
+        if arrowApp != nil {
+            stopListening()
+            return true
+        }
         guard let panel = panelStorage, panel.isVisible, window == panel.windowNumber, pending == nil else { return false }
         hidePanel()
         return true
@@ -546,7 +555,7 @@ final class AppModel {
 
     func escapePressed(at time: TimeInterval) {
         // A spoken correction is cancelled by the first press, which still counts toward stopping the run.
-        if isListening || draftPointer != nil { stopListening() }
+        if isListening || arrowApp != nil || draftPointer != nil { stopListening() }
         // The final reply can still be playing after the run has ended.
         guard isRunning || settings.speakReplies else { return }
         if time - lastEscape <= 1 {
@@ -557,11 +566,125 @@ final class AppModel {
         }
     }
 
+    // MARK: Voice Arrows
+
+    func startVoiceArrows() {
+        guard !isRunning, !isListening, !isStopping, arrowApp == nil, runSettings.permits("key_combo") else { return }
+        guard Permission.microphone.status == .granted, Permission.speech.status == .granted,
+              Permission.accessibility.status == .granted else {
+            notice = "Voice Arrows needs Accessibility, Microphone and Speech Recognition."
+            showPermissions()
+            return
+        }
+        guard let destination = ArrowTarget() else {
+            notice = "Focus a window in another app first."
+            showPanel()
+            return
+        }
+        if !panel.isVisible { positionPanel() }
+        panel.allowsKey = false
+        if panel.isKeyWindow { panel.orderOut(nil) }
+        panel.orderFrontRegardless()
+        beginArrows(name: destination.name, current: { destination.current }, send: destination.send) {
+            let source = AppleSpeechTranscriber(endOnSilence: true)
+            source.arrowMode = true
+            return source
+        }
+    }
+
+    func beginArrows(name: String, current: @escaping @MainActor () -> Bool,
+                     send: @escaping @MainActor (VoiceArrow) -> Bool,
+                     makeSource: @escaping @MainActor () -> any SpeechTranscriber) {
+        guard !isRunning, !isListening, !isStopping, arrowApp == nil, runSettings.permits("key_combo") else { return }
+        replies.interrupt()
+        annotations.clear()
+        draftPointer = nil
+        arrowApp = name
+        arrowFeedback = "Say left, right, up or down"
+        notice = nil
+        append(.info, "Voice Arrows · " + name)
+        arrowMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, self.arrowApp != nil else { return }
+                if !current() {
+                    self.notice = "Voice Arrows stopped because focus changed."
+                    self.stopListening()
+                    return
+                }
+            }
+        }
+        listenForArrows(send: send, makeSource: makeSource)
+    }
+
+    private func listenForArrows(send: @escaping @MainActor (VoiceArrow) -> Bool,
+                                 makeSource: @escaping @MainActor () -> any SpeechTranscriber) {
+        let source = makeSource()
+        source.onFinish = { [weak self, weak source] final in
+            guard let self, let source, self.transcriber === source else { return }
+            self.transcriber = nil
+            source.onFinish = nil
+            source.stop()
+            let command = final.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            guard !["", "cancel", "stop", "never mind", "nevermind"].contains(command) else {
+                self.stopListening()
+                return
+            }
+            guard let arrows = VoiceArrow.parse(command) else {
+                self.arrowFeedback = "Ignored · Say only directions"
+                self.listenForArrows(send: send, makeSource: makeSource)
+                return
+            }
+            self.arrowSequence = Task { [weak self] in
+                var sent = ""
+                for arrow in arrows {
+                    if !sent.isEmpty {
+                        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    }
+                    guard !Task.isCancelled, let self, let app = self.arrowApp else { return }
+                    guard self.runSettings.permits("key_combo"), send(arrow) else {
+                        self.notice = "Voice Arrows stopped. Check the target window and permissions."
+                        self.stopListening()
+                        return
+                    }
+                    sent += arrow.symbol + " "
+                    self.arrowFeedback = sent
+                    self.append(.success, "Sent " + arrow.symbol, app)
+                }
+                guard !Task.isCancelled, let self, self.arrowApp != nil else { return }
+                self.arrowSequence = nil
+                self.listenForArrows(send: send, makeSource: makeSource)
+            }
+        }
+        transcriber = source
+        isListening = true
+        Task { [weak self, weak source] in
+            guard let self, let source, self.transcriber === source else { return }
+            do {
+                try await source.start(
+                    onText: { [weak self, weak source] text in
+                        guard let self, let source, self.transcriber === source else { return }
+                        self.arrowFeedback = text
+                    },
+                    onError: { [weak self, weak source] message in
+                        guard let self, let source, self.transcriber === source else { return }
+                        self.stopListening()
+                        self.notice = message
+                    })
+                if self.transcriber !== source { source.stop() }
+            } catch {
+                guard self.transcriber === source else { return }
+                self.notice = (error as? SpeechError)?.errorDescription ?? "Couldn't start dictation."
+                self.stopListening()
+            }
+        }
+    }
+
     // MARK: Dictation
 
     func toggleListening() {
         guard !isStopping else { return }
-        if isListening { return stopListening() }
+        if isListening || arrowApp != nil { return stopListening() }
         guard dictationAllowed() else {
             notice = "Dictation needs Microphone and Speech Recognition access."
             // An activating window would take focus from the app the task is using.
@@ -658,6 +781,16 @@ final class AppModel {
     }
 
     func stopListening() {
+        if arrowApp != nil {
+            arrowSequence?.cancel()
+            arrowSequence = nil
+            arrowMonitor?.cancel()
+            arrowMonitor = nil
+            arrowApp = nil
+            arrowFeedback = ""
+            panelStorage?.allowsKey = true
+            append(.stopped, "Voice Arrows stopped")
+        }
         draftPointer = nil
         _ = finishListening(.cancelled)
     }

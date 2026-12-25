@@ -41,6 +41,7 @@ struct PanelView: View {
     @FocusState private var fieldFocused: Bool
 
     private var state: String {
+        if model.arrowApp != nil { return "Arrows" }
         if model.isListening { return "Listening" }
         if model.isStopping { return "Stopping" }
         if model.choice.active { return "Choose" }
@@ -49,7 +50,7 @@ struct PanelView: View {
     }
 
     private var height: CGFloat {
-        if model.isListening && !model.isCorrecting { return 76 }
+        if (model.isListening && !model.isCorrecting) || model.arrowApp != nil { return 76 }
         if model.pending != nil || model.choice.active { return 544 }
         return 76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
     }
@@ -57,12 +58,15 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
-                Signal(animated: model.isListening || model.isRunning)
-                if !model.isRunning && !model.isListening {
+                Signal(animated: model.isListening || model.isRunning || model.arrowApp != nil)
+                if !model.isRunning && !model.isListening && model.arrowApp == nil {
                     Menu {
                         Button("Guide • point and explain") { model.guideOnly = true }
                         Button("Act • perform tasks") { model.guideOnly = false }
                             .disabled(model.settings.liveVision)
+                        Divider()
+                        Button("Start Voice Arrows") { model.startVoiceArrows() }
+                            .disabled(!model.runSettings.permits("key_combo"))
                         Divider()
                         Text(model.settings.model)
                         Text(ProviderEndpoint(model.settings.baseURL)?.base.host ?? "Check provider")
@@ -76,7 +80,7 @@ struct PanelView: View {
                 } else {
                     Text(state).font(.system(size: 15, weight: .semibold, design: .rounded))
                 }
-                if model.isRunning || model.isListening {
+                if model.isRunning || model.isListening || model.arrowApp != nil {
                     Spacer()
                     if model.isRunning && !model.isListening {
                         Text("Esc twice to stop").font(.caption).foregroundStyle(.secondary)
@@ -88,7 +92,14 @@ struct PanelView: View {
                         .accessibilityLabel(model.choice.active ? "Speak a number" : "Speak a correction")
                         .help(model.choice.active ? "Say a number or Cancel" : "Speak a correction. It joins the running task at its next step.")
                     }
-                    if model.isListening {
+                    if let app = model.arrowApp {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.arrowFeedback).font(.headline).lineLimit(1)
+                            Text("Arrows · " + app + " · Esc to stop")
+                                .font(.caption).foregroundStyle(.mint).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if model.isListening {
                         VStack(alignment: .leading, spacing: 3) {
                             if model.isCorrecting {
                                 Text(model.correctionDraft.isEmpty ? (model.listeningChoiceID != nil ? "Say a number…" : "Speak a correction…") : model.correctionDraft)
@@ -157,7 +168,7 @@ struct PanelView: View {
             .overlay(Capsule().stroke(.white.opacity(0.14)))
             .environment(\.colorScheme, .dark)
             .foregroundStyle(.white)
-            if (!model.isListening || model.isCorrecting) && (!model.trail.isEmpty || model.notice != nil) {
+            if ((!model.isListening && model.arrowApp == nil) || model.isCorrecting) && (!model.trail.isEmpty || model.notice != nil) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(model.trail.last?.kind == .finished ? "Result" : "Activity")

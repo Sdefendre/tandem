@@ -100,6 +100,12 @@ During on-device Apple Speech dictation, Tandem preloads the front window's Acce
 
 In Act mode, Tandem tries local commands before looking up a provider key. These include shortcuts such as “copy”, scrolling and pressing a uniquely matched control. The usual approval prompts still apply. Simple launch requests such as “Open Calendar” use a local list of known applications. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
 
+### Voice Arrows
+
+Focus the window you want to control. In Act mode, choose **Start Voice Arrows** from the Tandem menu bar icon or the panel’s Act menu. Say “left” or “right and left,” then pause. Wait for the arrows in the pill before speaking again. Tandem restarts Apple Speech after each final transcript. It targets about 350 ms of quiet before asking for the final result. Recognition and microphone restart take additional time.
+
+Each phrase can contain up to eight directions (`left`, `right`, `up`, `down`), optionally joined by `and` or `then`. Other phrases are ignored. Voice Arrows sends keys directly without a model call or a per-key prompt, even when **Run After Speaking** is off. The pill shows the target app and the active state. Say “stop” or “cancel,” press Escape, click Stop, switch windows, or use your keyboard or mouse to stop. Guide mode and live vision disable Voice Arrows.
+
 **Optional Gemini Decision 2 routing.** Start the app or CLI with a nonempty `GEMINI_API_KEY` in its process environment to enable it. Unset the variable and restart to disable it. When local matching misses, Tandem may send Google the current request text once, even with a local planner. If both shortcuts and scrolling are disabled, this step requires a matching launch or press phrase for an enabled tool. Tandem masks recognized secrets and excludes conversation history, window contents, Accessibility data and screenshots. A match needs at least 80% confidence and passes the usual local checks and approvals. A miss, error or one-second timeout falls back to your configured planner. Live vision skips this step.
 
 ### Troubleshooting voice input

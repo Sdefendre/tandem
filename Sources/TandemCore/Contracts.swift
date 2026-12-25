@@ -32,7 +32,7 @@ public struct Settings: Codable, Sendable, Equatable {
         "list_apps", "get_ui_tree", "wait", "screenshot", "highlight", "annotate", "clear_annotations"
     ]
 
-    func permits(_ name: String) -> Bool {
+    package func permits(_ name: String) -> Bool {
         if name == "done" { return true }
         if liveVision && !Self.readOnlyTools.contains(name) { return false }
         if name == "screenshot" && !vision { return false }

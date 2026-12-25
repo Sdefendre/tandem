@@ -49,20 +49,26 @@ private struct MenuContent: View {
         Button("Dictate a Task") {
             model.showPanel()
             model.toggleListening()
-        }.disabled(model.isRunning || model.isListening)
+        }.disabled(model.isRunning || model.isListening || model.arrowApp != nil)
+        if model.arrowApp != nil {
+            Button("Stop Voice Arrows") { model.stopListening() }
+        } else {
+            Button("Start Voice Arrows") { model.startVoiceArrows() }
+                .disabled(model.isRunning || model.isListening || !model.runSettings.permits("key_combo"))
+        }
         Toggle("Run After Speaking", isOn: Binding(
             get: { model.runAfterSpeaking },
             set: { model.runAfterSpeaking = $0 }
-        )).disabled(model.isListening || model.isRunning)
+        )).disabled(model.isListening || model.isRunning || model.arrowApp != nil)
         if model.isRunning {
             Button("Stop Task") { model.stop() }
         }
         Divider()
         // Opening a window activates Tandem, which would steal focus from the target mid-task.
-        Button("Permissions…") { model.showPermissions() }.disabled(model.isRunning || model.isListening)
+        Button("Permissions…") { model.showPermissions() }.disabled(model.isRunning || model.isListening || model.arrowApp != nil)
         Button("Settings…") { model.showSettings() }
             .keyboardShortcut(",")
-            .disabled(model.isRunning || model.isListening)
+            .disabled(model.isRunning || model.isListening || model.arrowApp != nil)
         Divider()
         Button("Quit Tandem") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
