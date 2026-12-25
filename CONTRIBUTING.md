@@ -32,6 +32,18 @@ scripts/bundle-app.sh debug
 
 If you already have an authorized ad-hoc build, run `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh debug` for the bundling step and open `dist/preview/Tandem.app`. This preserves the installed copy. See [permissions](README.md#permissions) for signing and reauthorization.
 
+### Focused checks while editing
+
+Run one SwiftPM command at a time per build directory. On a busy Mac, start with `-j 2` and queue additional worktrees. When checking multiple suites with the same build flags and environment, combine their filters in one invocation so SwiftPM plans and builds once.
+
+```sh
+swift test -j 2 --filter 'SpeechEndpointTests|PanelTests'
+```
+
+Keep runs separate when fixtures, permissions or environment variables differ. In a [warm-build comparison](docs/research/focused-tests-2026-12-25.md), the combined command ran the same tests and used about half the CPU time. Run the full checks above before submitting.
+
+### Interactive checks
+
 For a visual or automation change, launch the bundle and use an unlocked desktop with disposable content. Grant only the required permissions yourself in System Settings. Never automate a consent prompt. Check that rejecting a sensitive action leaves the target untouched and that Stop interrupts the run.
 
 Panel and run tests in `Tests/TandemAppTests/CorrectionFlowTests.swift` use a loopback provider that offers only `wait`. To redraw the panel evidence, set `TANDEM_RENDER_EVIDENCE` to an output folder and run `swift test --filter renderPanelWithCorrections`. A panel appears briefly on screen.
