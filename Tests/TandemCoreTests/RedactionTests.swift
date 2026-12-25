@@ -466,12 +466,24 @@ private struct ScreenNode {
     let prefix = String(repeating: "eyJabc", count: 20)
     let malformed = Array(repeating: box(prefix, parent: 1), count: 997)
         + [box(".a ", parent: 1), box("done.", parent: 1)]
-    for fields in [nonASCII, ascii, malformed] {
+    // One group among many needs the field-aware scan. Checking boundaries
+    // on the joined text would let the neighboring digits hide this SSN.
+    var split = ascii
+    for index in split.indices { split[index].parent = index / 50 }
+    split[490].text = "9"
+    split[491].text = "123-"
+    split[492].text = "45-6789"
+    split[493].text = "2 items"
+    let cases: [(String, [SecretRedactor.TextBox], [CGRect])] = [
+        ("non-ASCII", nonASCII, []), ("ASCII", ascii, []), ("malformed JWT", malformed, []),
+        ("split SSN", split, [split[491].frame, split[492].frame])
+    ]
+    for (name, fields, expected) in cases {
         let start = ContinuousClock.now
         let covered = await SecretRedactor.coverAsync(fields)
         let elapsed = start.duration(to: .now)
-        #expect(covered == [])
-        #expect(elapsed < .milliseconds(500))
+        #expect(covered == expected, "\(name)")
+        #expect(elapsed < .milliseconds(500), "\(name)")
     }
 }
 

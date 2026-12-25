@@ -113,16 +113,18 @@ struct ShutdownTests {
                 let timer = Timer(fire: .distantFuture, interval: 0, repeats: false) { _ in }
                 RunLoop.main.add(timer, forMode: .modalPanel)
                 defer { timer.invalidate() }
-                CFRunLoopRunInMode(CFRunLoopMode(rawValue: mode), 2, false)
+                let result = CFRunLoopRunInMode(CFRunLoopMode(rawValue: mode), 2, false)
+                #expect(result == .stopped)
                 return .alertSecondButtonReturn
             } abort: {
                 aborted = true
                 CFRunLoopStop(CFRunLoopGetMain())
             }
         }
-        // Request cancellation from a worker only once the modal loop is pumping.
+        // Start cancellation off-main once the modal loop is pumping. A busy shared
+        // queue can otherwise delay the worker past the two-second timeout.
         CFRunLoopPerformBlock(CFRunLoopGetMain(), mode) {
-            DispatchQueue.global().async { pending.cancel() }
+            Thread.detachNewThread { pending.cancel() }
         }
         let approved = await pending.value
         #expect(aborted)

@@ -72,6 +72,7 @@ enum UIDiff {
         guard before.nodes.allSatisfy(\.identityKnown), after.nodes.allSatisfy(\.identityKnown) else {
             return plain(partialUnchanged)
         }
+        if before.nodes == after.nodes { return plain(partial ? partialUnchanged : unchanged) }
         var changes = diff(before.nodes, after.nodes, partial: partial, redact: redact)
         // A truncated snapshot lacks whatever came after its cutoff, so a shift across that cutoff would
         // read as an element leaving (after cut short) or arriving (before cut short). Don't claim either.
@@ -98,15 +99,18 @@ enum UIDiff {
     /// group, unchanged elements cancel out first, so inserting or removing a duplicate doesn't shift the
     /// rest. What remains pairs up only when that is unambiguous; otherwise the group reports counts.
     /// With `partial`, leftovers pair only when role and title or identifier name a single element.
-    static func diff(_ old: [UIAttributes], _ new: [UIAttributes], partial: Bool = false,
-                     redact: (String) -> String = SecretRedactor.redact) -> [Change] {
+    private static func diff(_ old: [UIAttributes], _ new: [UIAttributes], partial: Bool,
+                             redact: (String) -> String) -> [Change] {
         func quote(_ text: String) -> String { UIDiff.quote(redact(text)) }
         func describe(_ node: UIAttributes, quoting value: Bool = false) -> String {
             UIDiff.describe(node, quoting: value, quote: quote)
         }
         var found = [Kind: [Change]]()
-        func add(_ kind: Kind, _ text: String, count: Int = 1) {
-            found[kind, default: []].append(Change(kind: kind, text: text, count: count))
+        func add(_ kind: Kind, _ text: @autoclosure () -> String, count: Int = 1) {
+            // Reports list a prefix in kind order. Partial reads drop whole kinds only.
+            // Count every entry, but skip formatting and quoting beyond that kind's prefix.
+            let listed = (found[kind]?.count ?? 0) < listLimit
+            found[kind, default: []].append(Change(kind: kind, text: listed ? text() : "", count: count))
         }
         if let was = old.first, let now = new.first, was.comparisonTitle != now.comparisonTitle {
             add(.title, "window title \(quote(was.title)) -> \(quote(now.title))")
@@ -130,12 +134,16 @@ enum UIDiff {
                 add(.title, "title of \(describe(was)) \(quote(was.title)) -> \(quote(now.title))")
             }
             if was.valueKnown, now.valueKnown, was.comparisonValue != now.comparisonValue {
-                let verb = now.value.isEmpty ? "cleared" : "changed"
-                var text = "value of \(describe(was)) \(verb) \(quote(was.value)) -> \(quote(now.value))"
-                if was.originalValue == nil, now.originalValue == nil, quote(was.value) == quote(now.value) {
-                    text += " (\(was.value.count) -> \(now.value.count) characters)"
+                func valueChange() -> String {
+                    let verb = now.value.isEmpty ? "cleared" : "changed"
+                    let from = quote(was.value), to = quote(now.value)
+                    var text = "value of \(describe(was)) \(verb) \(from) -> \(to)"
+                    if was.originalValue == nil, now.originalValue == nil, from == to {
+                        text += " (\(was.value.count) -> \(now.value.count) characters)"
+                    }
+                    return text
                 }
-                add(.value, text)
+                add(.value, valueChange())
             }
             if was.enabledKnown, now.enabledKnown, was.enabled != now.enabled { add(.enabled, describe(was) + (now.enabled ? " enabled" : " disabled")) }
             if was.selectedKnown, now.selectedKnown, was.selected != now.selected { add(.selected, describe(was) + (now.selected ? " selected" : " deselected")) }
@@ -152,18 +160,20 @@ enum UIDiff {
                 }
             }
             // A value seen once on each side identifies the element even when focus or state changed.
-            if !partial, gone.count > 1 || fresh.count > 1 {
-                var unmatched = [UIAttributes]()
+            if !partial, !gone.isEmpty, !fresh.isEmpty, gone.count > 1 || fresh.count > 1 {
+                // Pair only values occurring once on both sides, in original order.
+                let oldValues = Dictionary(grouping: gone, by: \.comparisonValue)
+                let newValues = Dictionary(grouping: fresh, by: \.comparisonValue)
+                var paired = Set<String>()
                 for was in gone {
-                    if !was.value.isEmpty, gone.filter({ $0.comparisonValue == was.comparisonValue }).count == 1,
-                       fresh.filter({ $0.comparisonValue == was.comparisonValue }).count == 1,
-                       let match = fresh.firstIndex(where: { $0.comparisonValue == was.comparisonValue }) {
-                        compare(was, fresh.remove(at: match))
-                    } else {
-                        unmatched.append(was)
-                    }
+                    let key = was.comparisonValue
+                    guard !was.value.isEmpty, oldValues[key]?.count == 1,
+                          let matches = newValues[key], matches.count == 1 else { continue }
+                    compare(was, matches[0])
+                    paired.insert(key)
                 }
-                gone = unmatched
+                gone.removeAll { paired.contains($0.comparisonValue) }
+                fresh.removeAll { paired.contains($0.comparisonValue) }
             }
             // Across a cutoff, a leftover may be an edited element or one past the cutoff. Pair only an element
             // its role and title or identifier name uniquely on both sides, before unchanged ones cancelled.

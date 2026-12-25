@@ -24,6 +24,8 @@ open dist/Tandem.app
 
 For an app preview in a fresh worktree, run `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh debug --app-only`. This builds the app and its script helper without compiling the CLI and MCP targets. SwiftPM still resolves the package dependencies. For a release preview, use `release --app-only`. Once all products are built, the default can use less CPU because it plans just once. Keep the full checks above for contributions and CLI work. See the [debug measurements](docs/research/app-only-2026-12-25.md).
 
+Immediately after a successful debug build in the same checkout, use `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh debug --skip-build` to package the existing binaries. This shortcut checks for missing products and newer inputs. It cannot detect every change, including restored timestamps, different flags or a new toolchain. Rebuild normally after any change.
+
 [macOS CI](.github/workflows/ci.yml) builds the Swift package, runs its tests, and bundles the debug app on pull requests and pushes to `main`.
 
 On the development Mac mini, a standalone Command Line Tools installation initially failed to locate `TestingMacros`. The following invocation passed on that Mac. Plain `swift test` also passed on a subsequent build. Use this workaround if you see the same missing plugin error.
