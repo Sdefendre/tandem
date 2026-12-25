@@ -10,6 +10,12 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
     }
 }
 
+// Report only the status. Error bodies and headers can echo request credentials.
+private func checkProviderResponse(_ response: URLResponse) throws {
+    guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
+    guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
+}
+
 @MainActor
 final class ChatTransport {
     private let endpoint: URL
@@ -35,8 +41,7 @@ final class ChatTransport {
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
         let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
         try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
-        guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
+        try checkProviderResponse(response)
         guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil else { throw AgentError.invalidResponse }
         return data
     }
@@ -272,8 +277,7 @@ final class ChatPlanner: LivePlanner {
         if !streaming {
             let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
             try Task.checkCancellation()
-            guard let http = response as? HTTPURLResponse else { throw AgentError.invalidResponse }
-            guard (200...299).contains(http.statusCode) else { throw AgentError.http(http.statusCode) }
+            try checkProviderResponse(response)
             return try consume(data)
         }
 

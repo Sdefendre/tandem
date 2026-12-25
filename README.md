@@ -154,6 +154,8 @@ Press Control-C to cancel. `--tools` restricts the advertised and executable too
 
 ### Endpoint examples
 
+For HTTP 401, check that the API key in Settings or the CLI environment variable belongs to the selected endpoint. For HTTP 429, wait before retrying and check the provider's rate limits and quota. Tandem stops on both errors and leaves provider response bodies and credentials out of the message.
+
 Tandem appends `/chat/completions` to the base URL. Select a model that can request one action at a time. The server must accept tool choice and disabled parallel calls. These are configuration examples. Provider support depends on the model and server implementation.
 
 | Provider | Base URL | CLI key variable example |
