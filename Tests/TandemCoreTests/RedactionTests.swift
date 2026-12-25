@@ -55,6 +55,11 @@ enum Fake {
     #expect(SecretRedactor.redact(text) == text)
 }
 
+private func screenshotURLs(in body: Data) throws -> [String] {
+    let request = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    return try screenshotURLs(in: request)
+}
+
 @Test @MainActor func requestBodyCarriesNoSecrets() throws {
     var settings = Settings()
     settings.vision = true
@@ -64,7 +69,8 @@ enum Fake {
     _ = try planner.consume(Data(#"{"choices":[{"message":{"role":"assistant","tool_calls":[\#(call)]}}]}"#.utf8))
     let image = Data([0xFF, 0xD8, 0xFF, 0xD9])
     planner.observe(ActionResult(Fake.all.joined(separator: "\n"), image: image))
-    let body = String(decoding: try planner.body(), as: UTF8.self)
+    let data = try planner.body()
+    let body = String(decoding: data, as: UTF8.self)
     for secret in Fake.all + [Fake.pem.replacingOccurrences(of: "\n", with: "\\n")] {
         #expect(!body.contains(secret))
         // JSONSerialization may escape "/" and similar; the base64 filler must not survive either.
@@ -72,7 +78,7 @@ enum Fake {
     }
     #expect(body.contains("[REDACTED_API_KEY]") && body.contains("[REDACTED_CARD]") && body.contains("[REDACTED_PRIVATE_KEY]"))
     // The image part is kept intact; its pixels were redacted before encoding.
-    #expect(body.contains(("data:image/jpeg;base64," + image.base64EncodedString()).replacingOccurrences(of: "/", with: "\\/")))
+    #expect(try screenshotURLs(in: data) == ["data:image/jpeg;base64," + image.base64EncodedString()])
 }
 
 @Test func uiTreeMasksSecretsBeforeTruncating() {
@@ -183,10 +189,11 @@ private func grouped(_ digits: String, _ sizes: [Int], _ separator: String = " "
     let call = #"{"type":"function","id":"1","function":{"name":"screenshot","arguments":"{}"}}"#
     _ = try planner.consume(Data(#"{"choices":[{"message":{"role":"assistant","tool_calls":[\#(call)]}}]}"#.utf8))
     planner.observe(ActionResult("data:image/jpeg;base64," + Fake.xai, image: Data([0xFF, 0xD8])))
-    let body = String(decoding: try planner.body(), as: UTF8.self)
+    let data = try planner.body()
+    let body = String(decoding: data, as: UTF8.self)
     for secret in [Fake.openAI, Fake.github, Fake.xai] { #expect(!body.contains(secret)) }
     let url = "data:image/jpeg;base64," + Data([0xFF, 0xD8]).base64EncodedString()
-    #expect(body.contains(#""url":""# + url.replacingOccurrences(of: "/", with: "\\/") + #"""#))
+    #expect(try screenshotURLs(in: data) == [url])
     // Any other string in an image part, or a non-JPEG data URL, is still redacted.
     let part = SecretRedactor.redact(json: ["type": "image_url", "image_url": ["url": "https://x.test/?k=" + Fake.xai,
                                                                                "detail": Fake.openAI]]) as? [String: Any]
