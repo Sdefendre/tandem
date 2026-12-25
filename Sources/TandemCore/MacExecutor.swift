@@ -507,7 +507,7 @@ private final class LiveDesktop: Desktop {
 
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot? {
         guard let element = window.element else { return nil }
-        let snapshot = await AXReader.snapshot(WindowReference(element: element), includeSelection: !keep)
+        let snapshot = await AXReader.snapshot(WindowReference(element: element), forInspection: keep)
         if keep { elements = snapshot.tree.elements }
         return WindowSnapshot(snapshot.tree, app: pid, window: window, selection: snapshot.selection)
     }
