@@ -42,6 +42,14 @@ swift test -j 2 --filter 'SpeechEndpointTests|PanelTests'
 
 Keep runs separate when fixtures, permissions or environment variables differ. In a [warm-build comparison](docs/research/focused-tests-2026-12-25.md), the combined command ran the same tests and used about half the CPU time. Run the full checks above before submitting.
 
+To [repeat a focused check](docs/research/repeat-tests-2026-12-25.md) after a successful run, reuse the test binaries only if the checkout, build flags and toolchain are unchanged.
+
+```sh
+swift test -j 2 --skip-build --filter 'StreamingPlannerTests|ChatStreamTests|LoopTests'
+```
+
+Omit `--skip-build` after any change so SwiftPM rebuilds the affected tests.
+
 ### Interactive checks
 
 For a visual or automation change, launch the bundle and use an unlocked desktop with disposable content. Grant only the required permissions yourself in System Settings. Never automate a consent prompt. Check that rejecting a sensitive action leaves the target untouched and that Stop interrupts the run.
