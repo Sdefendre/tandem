@@ -28,6 +28,14 @@ struct CoreTests {
         #expect(Bundle(url: url)?.bundleIdentifier == "com.apple.VoiceMemos")
     }
 
+    @Test func conversationTurnClipsEachFieldAtACharacterBoundary() {
+        let request = String(repeating: "a", count: 3_999) + "👩🏽‍💻"
+        let report = String(repeating: "b", count: 4_000)
+        let turn = ConversationTurn(request: request + "x", report: report + "y")
+        #expect(turn.request == request)
+        #expect(turn.report == report)
+    }
+
     @Test func conversationContextIsBoundedAndProviderScoped() throws {
         let settings = Settings()
         let scope = try #require(ConversationScope(settings: settings))

@@ -45,10 +45,7 @@ struct PanelView: View {
         if model.isStopping { return "Stopping" }
         if model.choice.active { return "Choose" }
         if model.pending != nil { return "Review" }
-        if model.isRunning { return model.acting ? "Working" : "Thinking" }
-        if model.trail.last?.kind == .finished { return "Done" }
-        if model.trail.last?.kind == .stopped { return "Stopped" }
-        return "Tandem"
+        return model.acting ? "Working" : "Thinking"
     }
 
     private var height: CGFloat {
@@ -179,9 +176,9 @@ struct PanelView: View {
                     if let request = model.pending {
                         ApprovalCard(request: request, model: model)
                     }
-                    if !model.corrections.pending.isEmpty || !model.corrections.sending.isEmpty {
-                        QueuedCorrections(sending: model.corrections.sending, texts: model.corrections.pending,
-                                          discard: model.corrections.discard)
+                    if !model.corrections.queued.isEmpty || !model.corrections.sending.isEmpty {
+                        QueuedCorrections(sending: model.corrections.sending, queued: model.corrections.queued,
+                                          discard: model.corrections.discard(id:))
                     }
                     if !model.trail.isEmpty {
                         TrailView(entries: model.trail)
@@ -359,12 +356,12 @@ private final class HumanClickButton: NSButton {
 
 private struct QueuedCorrections: View {
     let sending: [String]
-    let texts: [String]
-    let discard: (Int, String) -> Void
+    let queued: [Corrections.Item]
+    let discard: (UUID) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Label(texts.isEmpty ? "Sending correction" : "Correction queued for the next step", systemImage: "clock")
+            Label(queued.isEmpty ? "Sending correction" : "Correction queued for the next step", systemImage: "clock")
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.mint)
             ForEach(Array(sending.enumerated()), id: \.offset) { _, text in
@@ -374,15 +371,15 @@ private struct QueuedCorrections: View {
                     Text("Sending…").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            ForEach(Array(texts.enumerated()), id: \.offset) { index, text in
+            ForEach(queued) { item in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
+                    Text(item.text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
                     Spacer(minLength: 0)
-                    Button { discard(index, text) } label: {
+                    Button { discard(item.id) } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Discard correction: \(text)")
+                    .accessibilityLabel("Discard correction: \(item.text)")
                     .help("Discard this correction before the task reaches it")
                 }
             }
@@ -411,11 +408,6 @@ private struct TrailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                if entries.isEmpty {
-                    Text("Each step Tandem takes will appear here.").foregroundStyle(.secondary)
-                }
-            }
             .onChange(of: entries.last?.detail) {
                 if let last = entries.last, last.kind == .assistant { proxy.scrollTo(last.id, anchor: .bottom) }
             }

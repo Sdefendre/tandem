@@ -170,11 +170,9 @@ final class LocalCommandRouter {
         if let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (.+)/) {
             return .press(String(match.1))
         }
-        let verbs: [(String, (String) -> Command)] = [("open ", Command.open), ("launch ", Command.open),
-                                                       ("switch to ", Command.open)]
-        for (prefix, command) in verbs where text.hasPrefix(prefix) {
+        for prefix in ["open ", "launch ", "switch to "] where text.hasPrefix(prefix) {
             let argument = String(text.dropFirst(prefix.count))
-            return argument.isEmpty ? nil : command(argument)
+            return argument.isEmpty ? nil : .open(argument)
         }
         return nil
     }

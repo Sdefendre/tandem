@@ -158,6 +158,26 @@ struct CorrectionTests {
         #expect(corrections.pending == ["first"])
     }
 
+    @Test func staleDiscardAndSendingCannotLoseIdenticalDrafts() throws {
+        let queue = Corrections()
+        queue.add("same words")
+        let discarded = try #require(queue.queued.first)
+        queue.discard(id: discarded.id)
+        queue.savePartial("same words")
+        queue.add("same words")
+        queue.discard(id: discarded.id)
+        let next = try #require(queue.queued.first)
+        let run = CorrectableRun([])
+        queue.fold(into: run)
+        queue.discard(id: next.id)
+        #expect(queue.sending == ["same words"])
+        #expect(run.log == ["correct: same words"])
+        queue.applied(onEvent: { _ in })
+        queue.add("after")
+        #expect(queue.drain() == ["same words", "after"])
+        #expect(queue.drain().isEmpty)
+    }
+
     @Test func chatPlannerReArmsTheExecutionRequirementForAnActionCorrection() throws {
         let planner = try ChatPlanner(goal: "What is in this folder?", settings: Settings(), apiKey: "")
         #expect(!planner.requiresObservedAction)
@@ -166,6 +186,19 @@ struct CorrectionTests {
         _ = planner.correct("Create a note with the file names")
         #expect(planner.requiresObservedAction && planner.executionRequests == 1)
         #expect(!planner.allowsCompletionWithoutAction("Here are the files."))
+    }
+
+    @Test func scrollingRequiresExecutionOnlyWhenAvailable() throws {
+        var settings = Settings()
+        settings.allowedTools = ["scroll"]
+        let planner = try ChatPlanner(goal: "Please scroll down to the comments", settings: settings, apiKey: "")
+        #expect(planner.requiresObservedAction)
+        #expect(!planner.allowsCompletionWithoutAction("Scrolled."))
+        _ = planner.correct("Actually, scroll up")
+        #expect(planner.executionRequests == 2)
+        settings.allowedTools = ["get_ui_tree"]
+        let guide = try ChatPlanner(goal: "Scroll to the top", settings: settings, apiKey: "")
+        #expect(!guide.requiresObservedAction)
     }
 
     @Test func correctionSpeechNeverFallsBackToServerRecognition() throws {

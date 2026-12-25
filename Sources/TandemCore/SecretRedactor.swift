@@ -233,6 +233,12 @@ enum SecretRedactor {
         // whole fields up to that point, stopping at the first complete token so a following
         // label cannot hide an SSN or become part of a key.
         func scanShortTokens(_ siblings: [Int]) {
+            // SSNs contain a hyphen. Every API key rule needs a hyphen, an
+            // underscore, or an uppercase A (AKIA, ASIA, AIza). Check the
+            // whole group since even the prefix may span several fields.
+            guard siblings.contains(where: { index in
+                fragments[index].unicodeScalars.contains { $0 == "-" || $0 == "_" || $0 == "A" }
+            }) else { return }
             for first in siblings.indices.dropLast() {
                 let index = siblings[first]
                 let field = fragments[index]

@@ -424,7 +424,6 @@ struct ChangeCheckTests {
         let cut = [untitled("Error", role: "AXStaticText"), untitled("Welcome", role: "AXStaticText"), field("Ada")]
         let report = check(window(full), window(cut, incomplete: true))
         #expect(report.summary == "1 change in a partial comparison: added static text 'Error'")
-        #expect(!report.summary.contains("removed"))
         #expect(check(window(full), window(Array(full.dropLast()), incomplete: true)).summary
                 == UIDiff.partialUnchanged)
     }
@@ -467,7 +466,6 @@ struct ChangeCheckTests {
         #expect(!report.summary.contains("npm_"))
     }
 
-    /// Every way a read can leave elements out marks the tree incomplete.
     @Test func treeMarksEveryCutoff() {
         // Node n has children 10n+1 ... 10n+k, where k comes from `counts`.
         func tree(_ counts: [Int: Int], depthLimit: Int = 10, failing: Int? = nil) -> UITree<Int> {
@@ -944,7 +942,6 @@ private final class Loop: Planner {
     var disclosures = [String?]()
     var trail = [String]()
     var stopped: String?
-    /// Runs while the user is deciding.
     var whileDeciding: @MainActor (FormDesktop) -> Void = { _ in }
 
     init(_ actions: [Action]) { script = actions + [.done("ok")] }

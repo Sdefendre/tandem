@@ -4,19 +4,6 @@ import Testing
 @testable import TandemCore
 
 @MainActor
-private final class TestSpeech: SpeechTranscriber {
-    var onFinish: (@MainActor (String) -> Void)?
-    var text: (@MainActor @Sendable (String) -> Void)?
-    var error: (@MainActor @Sendable (String) -> Void)?
-    func start(onText: @escaping @MainActor @Sendable (String) -> Void,
-               onError: @escaping @MainActor @Sendable (String) -> Void) async throws {
-        text = onText
-        error = onError
-    }
-    func stop() {}
-}
-
-@MainActor
 private final class TestSpeaker: SpeechSynthesizing {
     var active: String?
     var queued: [String] = []
@@ -79,7 +66,7 @@ struct SpokenReplyFlowTests {
         await replies.preparation?.value
         #expect(output.active == "First." && output.queued == ["Second.", "Third."])
         switch action {
-        case "dictate": app.beginListening(with: TestSpeech())
+        case "dictate": app.beginListening(with: SpokenCorrection())
         case "stop": app.stop()
         case "disable":
             var settings = app.settings
@@ -119,7 +106,7 @@ struct SpokenReplyFlowTests {
         app.submit()
         #expect(output.active == nil && output.queued.isEmpty)
         // Cancel before the run task gets a chance to contact a provider.
-        let source = TestSpeech()
+        let source = SpokenCorrection()
         app.beginListening(with: source)
         #expect(app.isCorrecting)
         app.record(.finished("Do not transcribe this."))
@@ -172,7 +159,7 @@ struct VoiceTests {
         let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in
             PointerElement(role: "AXButton", subrole: nil, label: "Save", frame: CGRect(x: 0, y: 0, width: 20, height: 20))
         })
-        let source = TestSpeech()
+        let source = SpokenCorrection()
         app.beginListening(with: source, session: session)
         source.onFinish?("Explain this one")
         #expect(!app.isRunning && !app.isListening && app.goal == "Explain this one")
@@ -191,11 +178,11 @@ struct VoiceTests {
         case "escape": app.escapePressed(at: 10)
         case "stop": app.stop()
         case "new dictation":
-            let next = TestSpeech()
+            let next = SpokenCorrection()
             app.beginListening(with: next)
             next.onFinish?("Cancel")
         case "switch to typing":
-            app.beginListening(with: TestSpeech())
+            app.beginListening(with: SpokenCorrection())
             app.toggleListening()
         case "stale": cache.invalidate(42)
         default: break
@@ -221,11 +208,11 @@ struct VoiceTests {
         app.submit()
         try await until { !provider.requests.isEmpty }
         for words in ["cancel", "stop", "never mind"] {
-            let source = TestSpeech()
+            let source = SpokenCorrection()
             app.beginListening(with: source)
             source.onFinish?(words)
             #expect(app.corrections.pending.isEmpty)
-            let explicit = TestSpeech()
+            let explicit = SpokenCorrection()
             app.beginListening(with: explicit)
             try await until { explicit.text != nil }
             explicit.text?(words)
@@ -240,7 +227,7 @@ struct VoiceTests {
         let app = try model()
         #expect(app.runAfterSpeaking)
         for reason in ["stop", "typing", "hide", "reset"] {
-            let source = TestSpeech()
+            let source = SpokenCorrection()
             app.beginListening(with: source)
             let late = try #require(source.onFinish)
             switch reason {
@@ -258,7 +245,7 @@ struct VoiceTests {
         let app = try model()
         app.goal = "Draft"
         for final in ["", "   ", "...", "Cancel.", "Never mind!", "Stop"] {
-            let source = TestSpeech()
+            let source = SpokenCorrection()
             app.beginListening(with: source)
             source.onFinish?(final)
             #expect(app.goal == "Draft")
@@ -272,11 +259,11 @@ struct VoiceTests {
         app.runAfterSpeaking = false
         #expect(!AppModel(defaults: defaults).runAfterSpeaking)
         app.goal = "Open"
-        let old = TestSpeech()
+        let old = SpokenCorrection()
         app.beginListening(with: old)
         let stale = try #require(old.onFinish)
         app.stopListening()
-        let current = TestSpeech()
+        let current = SpokenCorrection()
         app.beginListening(with: current)
         stale("Mail")
         #expect(app.isListening && app.goal == "Open")
@@ -292,7 +279,7 @@ struct VoiceTests {
             app.runAfterSpeaking = automatic
             for final in ["Cancel.", "..."] {
                 app.goal = existingDraft
-                let source = TestSpeech()
+                let source = SpokenCorrection()
                 app.beginListening(with: source)
                 for _ in 0..<100 where source.text == nil { await Task.yield() }
                 let partial = try #require(source.text)
@@ -307,7 +294,7 @@ struct VoiceTests {
 
     @Test func recognitionErrorKeepsPartialUnsubmitted() async throws {
         let app = try model()
-        let source = TestSpeech()
+        let source = SpokenCorrection()
         app.beginListening(with: source)
         for _ in 0..<100 where source.text == nil { await Task.yield() }
         let partial = try #require(source.text)
@@ -327,7 +314,7 @@ struct VoiceTests {
         let app = try model()
         app.showPanel()
         defer { app.hidePanel() }
-        let source = TestSpeech()
+        let source = SpokenCorrection()
         app.beginListening(with: source)
         for _ in 0..<100 where source.text == nil { await Task.yield() }
         let partial = try #require(source.text)

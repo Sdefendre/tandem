@@ -136,7 +136,7 @@ The build script stages and verifies the app before installing it. A changed ad-
 | Permission | What it enables |
 | --- | --- |
 | Accessibility | Inspect and operate controls, post keyboard and pointer events, observe global Escape presses |
-| Screen Recording | Capture the inspected app’s windows on the main display or sample one inspected window in live vision. Each image requires approval before transfer |
+| Screen Recording | Capture the inspected app’s windows on the main display. Live vision samples one inspected window locally before review. Each image requires approval before transfer |
 | Microphone and Speech Recognition | Transcribe dictation with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
 | Automation | macOS may prompt separately for AppleScript control of another app |
 

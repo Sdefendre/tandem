@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 final class Callout {
     static let shared = Callout()
-    private var panel: NSPanel?
+    private(set) var panel: NSPanel?
     private var fade: Task<Void, Never>?
 
     func show(at point: CGPoint, summary: String) {
@@ -36,12 +36,14 @@ final class Callout {
                     context.duration = 0.3
                     window.animator().alphaValue = 0
                 }
-                self?.hide()
+                self?.hide(ifCurrent: window)
             } catch {}
         }
     }
 
-    func hide() {
+    func hide(ifCurrent window: NSPanel? = nil) {
+        // An AppKit animation can finish after a newer highlight cancels this task.
+        if let window, window !== panel { return }
         fade?.cancel()
         fade = nil
         panel?.orderOut(nil)
