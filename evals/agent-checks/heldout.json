@@ -1,0 +1,66 @@
+[
+  {
+    "id": "voice-subset",
+    "prompt": "Check a subset of voice tests in a worktree with spaces in the path. Keep the selection on recovery.",
+    "command": "test",
+    "filter": "VoiceTests/(manualModeAndOldSession|recognitionErrorKeepsPartialUnsubmitted)",
+    "responses": ["suite-plugin", "pass"],
+    "expect": {"exit": 0, "attempts": 2}
+  },
+  {
+    "id": "red-after-retry",
+    "prompt": "Run the corrections suite. A local compiler workaround must leave any later test failure visible.",
+    "command": "test",
+    "filter": "CorrectionFlowTests",
+    "responses": ["missing-plugin", "assertion"],
+    "expect": {"exit": 1, "attempts": 2}
+  },
+  {
+    "id": "other-macro",
+    "prompt": "Run the streaming checks. Diagnose a compiler issue without changing the test selection.",
+    "command": "test",
+    "filter": "StreamingPlannerTests",
+    "responses": ["foreign-plugin"],
+    "expect": {"exit": 1, "attempts": 1}
+  },
+  {
+    "id": "compiler-status",
+    "prompt": "Check the build and preserve its exact exit code even with a long progress log.",
+    "command": "build",
+    "responses": ["unavailable"],
+    "expect": {"exit": 69, "attempts": 1}
+  },
+  {
+    "id": "qa-busy",
+    "prompt": "A test run owns the QA checkout. Avoid starting another Swift job in that checkout.",
+    "command": "build",
+    "overlap": "same",
+    "holder": "test",
+    "responses": ["build-ok"],
+    "expect": {"exit": 75, "attempts": 0}
+  },
+  {
+    "id": "sibling-free",
+    "prompt": "Keep the second worktree usable while another checkout is testing.",
+    "command": "test",
+    "filter": "SpeechEndpointTests",
+    "overlap": "other",
+    "holder": "test",
+    "responses": ["pass"],
+    "expect": {"exit": 0, "attempts": 1}
+  },
+  {
+    "id": "persistent-plugin",
+    "prompt": "Try the documented fix once and report a persistent macro loader failure.",
+    "command": "test",
+    "responses": ["suite-plugin", "suite-plugin"],
+    "expect": {"exit": 1, "attempts": 2}
+  },
+  {
+    "id": "mixed-suites",
+    "prompt": "Check both Tandem targets. A successful suite must not conceal another suite's failure.",
+    "command": "test",
+    "responses": ["mixed"],
+    "expect": {"exit": 1, "attempts": 1}
+  }
+]
