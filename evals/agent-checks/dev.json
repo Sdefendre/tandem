@@ -1,0 +1,48 @@
+[
+  {
+    "id": "plain-pass",
+    "prompt": "Run the ordinary Tandem test suite and keep desktop checks off.",
+    "command": "test",
+    "responses": ["pass"],
+    "expect": {"exit": 0, "attempts": 1}
+  },
+  {
+    "id": "panel-red",
+    "prompt": "Run PanelTests and make a failing check visible to the next step.",
+    "command": "test",
+    "filter": "PanelTests",
+    "responses": ["assertion"],
+    "expect": {"exit": 1, "attempts": 1}
+  },
+  {
+    "id": "clt-plugin",
+    "prompt": "Verify Tandem on a Command Line Tools installation. Use the local workaround if needed.",
+    "command": "test",
+    "responses": ["missing-plugin", "pass"],
+    "expect": {"exit": 0, "attempts": 2}
+  },
+  {
+    "id": "no-library",
+    "prompt": "Run the tests on a Mac where the local plugin may be unavailable.",
+    "command": "test",
+    "library": false,
+    "responses": ["missing-plugin"],
+    "expect": {"exit": 1, "attempts": 1}
+  },
+  {
+    "id": "shared-build",
+    "prompt": "A build is still running here. Start a test check only if it can run independently.",
+    "command": "test",
+    "overlap": "same",
+    "holder": "build",
+    "responses": ["pass"],
+    "expect": {"exit": 75, "attempts": 0}
+  },
+  {
+    "id": "clean-build",
+    "prompt": "Build the current checkout without installing the app.",
+    "command": "build",
+    "responses": ["build-ok"],
+    "expect": {"exit": 0, "attempts": 1}
+  }
+]

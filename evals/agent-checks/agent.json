@@ -1,0 +1,13 @@
+{
+  "runner": "offline-replay",
+  "tools": ["swift", "xcode-select"],
+  "guidance": [
+    "README.md",
+    "CONTRIBUTING.md"
+  ],
+  "profiles": {
+    "baseline": {"entry": "tail", "skill": null},
+    "status": {"entry": "preserve", "skill": null},
+    "candidate": {"entry": "agent-check", "skill": "SKILL.md"}
+  }
+}
