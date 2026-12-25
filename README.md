@@ -150,6 +150,8 @@ Interactive approvals require a terminal and a fresh `y` after each prompt. Redi
 
 After an approved inspection, the CLI shows a brief orange ring on the control selected by `highlight`. The ring does not click or take focus.
 
+When depth, node or child limits leave controls out of an inspection, `get_ui_tree` puts `[UI tree truncated]` before the element list. A missing control may still be present in the window.
+
 Press Control-C to cancel. `--tools` restricts the advertised and executable tools to a comma-separated list plus `done`. Add `--vision` only for a model with image input. Exit status zero means the model called `done` or returned a completed text report after a tool result. Either can describe a blocker. Check the actual outcome.
 
 ### Endpoint examples

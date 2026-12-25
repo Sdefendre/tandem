@@ -158,6 +158,36 @@ struct CoreTests {
         #expect(UITree(root: root, depthLimit: 0, attributes: \.attributes, children: { $0.children }).lines.count == 1)
         #expect(UITree(root: root, countLimit: 2, attributes: \.attributes, children: { $0.children }).lines.count == 1)
     }
+
+    @Test func treeMarksOnlyLimitsThatOmitNodes() {
+        let nodes = [
+            UIAttributes(role: "AXWindow"),
+            UIAttributes(role: "AXTextField", value: "private", secure: true),
+            UIAttributes(role: "AXButton", title: "Save"),
+            UIAttributes(role: "AXStaticText", title: "Ready")
+        ]
+        func tree(depth: Int = 2, count: Int = 4, children: Int = 2) -> UITree<Int> {
+            UITree(root: 0, depthLimit: depth, countLimit: count, childLimit: children,
+                   attributes: { nodes[$0] }, children: { [0: [1, 2], 2: [3]][$0] ?? [] })
+        }
+
+        // Exactly at all three limits, with no children left to visit.
+        let complete = tree()
+        #expect(!complete.incomplete)
+        #expect(complete.text == "[e1] AXWindow\n [e2] AXButton \"Save\"\n  [e3] AXStaticText \"Ready\"")
+        for cut in [tree(depth: 1), tree(count: 3)] {
+            #expect(cut.incomplete)
+            #expect(cut.text == "[UI tree truncated]\n[e1] AXWindow\n [e2] AXButton \"Save\"")
+            #expect(cut.elements == ["e1": 0, "e2": 2])
+            #expect(!cut.text.contains("private"))
+        }
+        #expect(tree(children: 1).text == "[UI tree truncated]\n[e1] AXWindow")
+        #expect(tree(count: 0).text == "[UI tree truncated]")
+
+        let unreadable = UITree(root: 0, attributes: { nodes[$0] }, children: { _ in nil })
+        #expect(unreadable.incomplete)
+        #expect(unreadable.text == "[e1] AXWindow")
+    }
 }
 
 @Test @MainActor func temporaryNoteNeverReplacesAFile() throws {
