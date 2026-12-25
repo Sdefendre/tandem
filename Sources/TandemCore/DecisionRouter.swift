@@ -37,9 +37,26 @@ struct DecisionRouter {
         let answers: [String: Answer]
     }
 
-    func phrase(for goal: String) async -> String? {
+    func phrase(for goal: String, settings: Settings) async -> String? {
         guard !Task.isCancelled, let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
               !key.isEmpty, let text = LocalCommandRouter.singleRequest(goal) else { return nil }
+
+        // Shortcuts and scrolling can be paraphrased freely. The other two choices
+        // require an explicit target, so skip the request if none could be used.
+        lazy var launch: String? = {
+            guard settings.permits("open_app"),
+                  let match = text.wholeMatch(of: /(?:open|launch|start|focus|switch to|bring up|pull up|fire up) (?:the |my )?(.+?)(?: app)?/)
+            else { return nil }
+            return "open \(match.1)"
+        }()
+        lazy var press: String? = {
+            guard settings.permits("press"),
+                  let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (?:on )?(?:the )?(.+?)(?: button)?/)
+            else { return nil }
+            return "press \(match.1)"
+        }()
+        guard settings.permits("key_combo") || settings.permits("scroll") || launch != nil || press != nil
+        else { return nil }
 
         let question: [String: Any] = [
             "type": "choice",
@@ -64,14 +81,8 @@ struct DecisionRouter {
         // Only use a target explicitly named in the request. Resolution stays in LocalCommandRouter.
         switch answer.choice {
         case "none": return nil
-        case "open_app":
-            guard let match = text.wholeMatch(of: /(?:open|launch|start|focus|switch to|bring up|pull up|fire up) (?:the |my )?(.+?)(?: app)?/)
-            else { return nil }
-            return "open \(match.1)"
-        case "press":
-            guard let match = text.wholeMatch(of: /(?:tap|hit|press|click|select|choose) (?:on )?(?:the )?(.+?)(?: button)?/)
-            else { return nil }
-            return "press \(match.1)"
+        case "open_app": return launch
+        case "press": return press
         default: return Self.criteria[answer.choice]
         }
     }

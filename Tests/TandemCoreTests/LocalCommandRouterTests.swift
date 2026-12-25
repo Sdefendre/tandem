@@ -135,6 +135,19 @@ struct LocalCommandRouterTests {
         #expect(await local.route("copy that") == nil)
     }
 
+    @Test func blockedLaunchDoesNotScanAppsOrReplaceHistory() async {
+        var lookups = [String]()
+        let local = LocalCommandRouter(resolveApp: { lookups.append($0); return "Sample" })
+        #expect(await local.route("open Sample")?.action == .openApp("Sample"))
+        var settings = Settings()
+        settings.allowedTools = ["wait"]
+        #expect(await local.route("open Another", settings: settings) == nil)
+        #expect(await local.route("again", settings: settings) == nil)
+        #expect(lookups == ["sample"])
+        #expect(await local.route("again")?.action == .openApp("Sample"))
+        #expect(lookups == ["sample", "sample"])
+    }
+
     @Test func directLaunchOnlyForKnownApps() async {
         let local = router()
         #expect(await local.route("open safari")?.action == .openApp("Safari"))

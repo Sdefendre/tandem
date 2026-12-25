@@ -68,7 +68,8 @@ final class LocalCommandRouter {
         let route: Route? = switch command {
         case .scroll(let direction, let amount): Route(action: .scroll(direction: direction, amount: amount))
         case .keys(let keys): Route(action: .keyCombo(keys))
-        case .open(let name): resolveApp(name).map { Route(action: .openApp($0)) }
+        case .open(let name):
+            settings.permits("open_app") ? resolveApp(name).map { Route(action: .openApp($0)) } : nil
         case .press(let label): settings.permits("press") ? try await press(label, choose: choose) : nil
         case .again, .littleMore: nil
         }
