@@ -29,7 +29,13 @@ struct UITree<Node> {
     var masked = [UIAttributes]()
     var lines = [String]()
     var incomplete = false
-    var text: String { lines.joined(separator: "\n") }
+    private var truncated = false
+
+    // Keep the marker outside the element IDs and ahead of the planner's text limit.
+    var text: String {
+        let rows = truncated ? ["[UI tree truncated]"] + lines : lines
+        return rows.joined(separator: "\n")
+    }
 
     /// `children` returns nil when the read failed. The tree is `incomplete` when anything was left out:
     /// a failed read, children past `childLimit` or `depthLimit`, the node budget, or cancellation.
@@ -39,7 +45,8 @@ struct UITree<Node> {
         var visited = 0
         var shown = [(depth: Int, info: UIAttributes, parent: Int)]()
         func visit(_ node: Node, _ depth: Int, _ parent: Int) {
-            guard budget > 0, !Task.isCancelled else { incomplete = true; return }
+            guard !Task.isCancelled else { incomplete = true; return }
+            guard budget > 0 else { truncated = true; return }
             budget -= 1
             visited += 1
             let me = visited
@@ -57,14 +64,16 @@ struct UITree<Node> {
             }
             guard let nested = children(node) else { incomplete = true; return }
             if nested.isEmpty { return }
-            if depth >= depthLimit || nested.count > childLimit { incomplete = true }
+            if depth >= depthLimit || nested.count > childLimit { truncated = true }
             guard depth < depthLimit else { return }
             for child in nested.prefix(childLimit) {
-                if Task.isCancelled || budget <= 0 { incomplete = true; break }
+                if Task.isCancelled { incomplete = true; break }
+                if budget <= 0 { truncated = true; break }
                 visit(child, depth + 1, me)
             }
         }
         visit(root, 0, 0)
+        if truncated { incomplete = true }
         // Redact before formatting and truncating, including secrets split across sibling elements
         // or across one element's title and value.
         var fragments = [String](), parents = [Int](), owners = [Int]()
