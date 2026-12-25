@@ -45,13 +45,13 @@ enum Input {
         return post(code, flags: flags)
     }
 
-    static func post(_ code: CGKeyCode, flags: CGEventFlags = [], units: [UniChar] = []) -> Bool {
+    static func post(_ code: CGKeyCode, flags: CGEventFlags = [], units: [UniChar] = [], to pid: pid_t? = nil) -> Bool {
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] {
             event.flags = flags
             if !units.isEmpty { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units) }
-            event.post(tap: .cghidEventTap)
+            if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
         }
         return true
     }

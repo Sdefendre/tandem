@@ -336,3 +336,94 @@ struct VoiceTests {
         #expect(!app.isRunning)
     }
 }
+
+extension VoiceTests {
+    @Test func arrowVocabulary() {
+        #expect(VoiceArrow.parse("Right and left, UP then down.") == [.right, .left, .up, .down])
+        #expect(VoiceArrow.parse("left left") == [.left, .left])
+        for invalid in ["", "left and", "and right", "left and and up", "open Mail", "stop left",
+                        "left + right", "left then return", String(repeating: "up ", count: 9)] {
+            #expect(VoiceArrow.parse(invalid) == nil)
+        }
+        var endpoint = SpeechEndpoint(silenceMilliseconds: 350)
+        endpoint.receivedTranscript("left")
+        let early = endpoint.append(rms: 0, duration: 0.25)
+        let finished = endpoint.append(rms: 0, duration: 0.15)
+        #expect(!early && finished)
+    }
+
+    @Test func arrowSession() async throws {
+        let app = try model()
+        app.goal = "Keep this draft"
+        var sources = [SpokenCorrection]()
+        var sent = [VoiceArrow]()
+        app.beginArrows(name: "Preview", current: { true }, send: { sent.append($0); return true }) {
+            let source = SpokenCorrection()
+            sources.append(source)
+            return source
+        }
+        defer { app.stopListening() }
+        let first = try #require(sources.first)
+        for _ in 0..<100 where first.text == nil { await Task.yield() }
+        try #require(first.text != nil)
+        first.text?("left")
+        #expect(sent.isEmpty)
+        let late = try #require(first.onFinish)
+        late("right and left")
+        late("up")
+        for _ in 0..<100 where sources.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(sent == [.right, .left])
+        #expect(sources.count == 2)
+        sources.last?.onFinish?("up and delete")
+        #expect(sent == [.right, .left])
+        sources.last?.onFinish?("down")
+        for _ in 0..<100 where sources.count < 4 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(sent == [.right, .left, .down])
+        let last = try #require(sources.last?.onFinish)
+        last("Stop!")
+        last("right")
+        #expect(!app.isListening && !app.isRunning && app.arrowApp == nil)
+        #expect(sent.count == 3 && app.goal == "Keep this draft")
+    }
+
+    @Test func arrowRestrictionsAndInterruption() async throws {
+        let app = try model()
+        let source = SpokenCorrection()
+        var count = 0
+        func begin() {
+            app.beginArrows(name: "Test", current: { true }, send: { _ in
+                count += 1
+                return count == 1
+            }, makeSource: { source })
+        }
+        app.guideOnly = true
+        begin()
+        #expect(!app.isListening && app.arrowApp == nil)
+        app.guideOnly = false
+        begin()
+        source.onFinish?("left right up")
+        for _ in 0..<100 where app.isListening || app.arrowApp != nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(count == 2 && !app.isListening && app.arrowApp == nil && app.notice != nil)
+        begin()
+        let late = try #require(source.onFinish)
+        count = 0
+        late("left right")
+        for _ in 0..<100 where count == 0 { await Task.yield() }
+        app.hidePanel()
+        late("up")
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(count == 1 && !app.isListening && app.arrowApp == nil)
+    }
+
+    @Test func arrowEscapeInterruptsMidSequence() async throws {
+        let app = try model()
+        let source = SpokenCorrection()
+        var sent = [VoiceArrow]()
+        app.beginArrows(name: "Test", current: { true }, send: { sent.append($0); return true }, makeSource: { source })
+        source.onFinish?("left right up down")
+        for _ in 0..<100 where sent.isEmpty { await Task.yield() }
+        app.escapePressed(at: 10)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(sent.count == 1 && !app.isListening && app.arrowApp == nil)
+    }
+}

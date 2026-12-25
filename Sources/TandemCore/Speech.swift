@@ -40,6 +40,7 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
     public var onFinish: (@MainActor (String) -> Void)?
     /// Screen preloading is only eligible for a request actually configured for local speech.
     package var onDeviceStart: (@MainActor () -> Void)?
+    package var arrowMode = false
     private let endOnSilence: Bool
     /// Never fall back to Apple's speech servers. Corrections during a run require this.
     public let requiresOnDevice: Bool
@@ -102,6 +103,7 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
         let onDevice = try Self.onDevice(supported: recognizer.supportsOnDeviceRecognition, required: requiresOnDevice)
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        if arrowMode { request.contextualStrings = ["left", "right", "up", "down", "stop"] }
         request.requiresOnDeviceRecognition = onDevice
 
         let engine = AVAudioEngine()
@@ -111,10 +113,12 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
             throw SpeechError.audioInputUnavailable
         }
 
-        let endpoint = Self.speechEndpoint(
-            onDevice: onDevice,
-            setting: UserDefaults.standard.object(forKey: "SpeechSilenceMilliseconds")
-        )
+        let endpoint = arrowMode
+            ? SpeechEndpoint(silenceMilliseconds: 350)
+            : Self.speechEndpoint(
+                onDevice: onDevice,
+                setting: UserDefaults.standard.object(forKey: "SpeechSilenceMilliseconds")
+            )
         let bridge = AudioTapBridge(request: request, endOnSilence: endOnSilence, endpoint: endpoint) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.sessionID == id else { return }
