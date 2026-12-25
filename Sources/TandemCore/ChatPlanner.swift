@@ -32,13 +32,18 @@ final class ChatTransport {
         ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + jpeg.base64EncodedString()]]
     }
 
+    static func encode(_ body: [String: Any]) throws -> Data {
+        // Slashes are common in base64. JSON strings can carry them verbatim.
+        try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
     func send(_ body: [String: Any]) async throws -> Data {
         try Task.checkCancellation()
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
+        request.httpBody = try Self.encode(body)
         let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
         try Task.checkCancellation()
         try checkProviderResponse(response)
@@ -66,6 +71,13 @@ final class ChatPlanner: LivePlanner {
     private let session: URLSession
     private let onEvent: Trail
     private var streaming: Bool
+    // Settings are fixed for this planner. Reuse only schemas, never request content.
+    private lazy var tools: [[String: Any]] = Tool.all.filter { settings.permits($0.name) }.map { tool in
+        if settings.liveVision && tool.name == "screenshot" {
+            return Tool("screenshot", "Request a fresh frame of the inspected window.").schema
+        }
+        return tool.schema
+    }
 
     static func session(for settings: Settings) -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -251,12 +263,6 @@ final class ChatPlanner: LivePlanner {
             guard settings.liveVision else { throw AgentError.invalidVision }
             Self.appendUser(&outgoing, [ChatTransport.image(liveImage)])
         }
-        let tools = Tool.all.filter { settings.permits($0.name) }.map { tool in
-            if settings.liveVision && tool.name == "screenshot" {
-                return Tool("screenshot", "Request a fresh frame of the inspected window.").schema
-            }
-            return tool.schema
-        }
         return [
             "model": settings.model, "messages": SecretRedactor.redact(json: outgoing), "tool_choice": callID.isEmpty ? "required" : "auto",
             "parallel_tool_calls": false, "tools": tools
@@ -381,7 +387,7 @@ final class ChatPlanner: LivePlanner {
     func body() throws -> Data {
         var payload = try requestBody(liveImage: pendingImage)
         if streaming { payload["stream"] = true }
-        return try JSONSerialization.data(withJSONObject: payload, options: .sortedKeys)
+        return try ChatTransport.encode(payload)
     }
 
     func consume(_ data: Data, showedWindow: Bool = false) throws -> Action {

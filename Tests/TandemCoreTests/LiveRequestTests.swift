@@ -3,16 +3,16 @@ import AppKit
 import Testing
 @testable import TandemCore
 
+func screenshotURLs(in body: [String: Any]) throws -> [String] {
+    let messages = try #require(body["messages"] as? [[String: Any]])
+    return messages.flatMap { $0["content"] as? [[String: Any]] ?? [] }.compactMap {
+        guard $0["type"] as? String == "image_url" else { return nil }
+        return ($0["image_url"] as? [String: String])?["url"]
+    }
+}
+
 @MainActor
 struct LiveRequestTests {
-    private func images(_ body: [String: Any]) throws -> [String] {
-        let messages = try #require(body["messages"] as? [[String: Any]])
-        return messages.flatMap { $0["content"] as? [[String: Any]] ?? [] }.compactMap {
-            guard $0["type"] as? String == "image_url" else { return nil }
-            return ($0["image_url"] as? [String: String])?["url"]
-        }
-    }
-
     @Test func liveRequestMasksText() throws {
         var settings = Settings()
         settings.vision = true
@@ -69,9 +69,9 @@ struct LiveRequestTests {
         settings.liveVision = true
         let planner = try ChatPlanner(goal: "test", settings: settings, apiKey: "")
         planner.observe(ActionResult("tree", image: Data([9])))
-        #expect(try images(planner.requestBody(liveImage: Data([1, 2, 3]))) == ["data:image/jpeg;base64,AQID"])
-        #expect(try images(planner.requestBody(liveImage: nil)).isEmpty)
-        #expect(try images(planner.requestBody(liveImage: Data([4, 5, 6]))) == ["data:image/jpeg;base64,BAUG"])
+        #expect(try screenshotURLs(in: planner.requestBody(liveImage: Data([1, 2, 3]))) == ["data:image/jpeg;base64,AQID"])
+        #expect(try screenshotURLs(in: planner.requestBody(liveImage: nil)).isEmpty)
+        #expect(try screenshotURLs(in: planner.requestBody(liveImage: Data([4, 5, 6]))) == ["data:image/jpeg;base64,BAUG"])
     }
 
     @Test func autoImageLeavesOnlyATurnMarkerAndRefreshFollowsItsToolResult() throws {
@@ -93,8 +93,41 @@ struct LiveRequestTests {
         try #require(roles == ["system", "user", "assistant", "tool", "user", "assistant", "tool", "user"])
         #expect(messages[4]["content"] as? String == "Inspected window image shown at turn 2.")
         #expect(messages[6]["tool_call_id"] as? String == "screenshot")
-        #expect(try images(body) == ["data:image/jpeg;base64,BAUG"])
-        #expect(try images(planner.requestBody(liveImage: nil)).isEmpty)
+        #expect(try screenshotURLs(in: body) == ["data:image/jpeg;base64,BAUG"])
+        #expect(try screenshotURLs(in: planner.requestBody(liveImage: nil)).isEmpty)
+    }
+
+    @Test func imagePayloadPreservesBytesWithoutEscapingBase64Slashes() throws {
+        var settings = Settings()
+        settings.vision = true
+        let planner = try ChatPlanner(goal: "Inspect a/b", settings: settings, apiKey: "")
+        let bytes = Data(repeating: 255, count: 3_000)
+        planner.observe(ActionResult("display", image: bytes))
+        let data = try planner.body()
+        let decoded = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(try screenshotURLs(in: decoded) == ["data:image/jpeg;base64," + bytes.base64EncodedString()])
+        #expect(data.range(of: Data(bytes.base64EncodedString().utf8)) != nil)
+    }
+
+    @Test func toolSchemasStayScopedAcrossTurnsAndPlanners() throws {
+        for live in [false, true] {
+            var settings = Settings()
+            settings.allowedTools = ["get_ui_tree", "screenshot", "open_app"]
+            settings.vision = true
+            settings.liveVision = live
+            let planner = try ChatPlanner(goal: "inspect", settings: settings, apiKey: "")
+            for _ in 0..<2 {
+                let body = try planner.requestBody(liveImage: nil)
+                let tools = try #require(body["tools"] as? [[String: Any]])
+                let functions = tools.compactMap { $0["function"] as? [String: Any] }
+                let names = functions.compactMap { $0["name"] as? String }
+                #expect(names == (live ? ["get_ui_tree", "screenshot", "done"] : ["open_app", "get_ui_tree", "screenshot", "done"]))
+                let screenshot = functions.first { $0["name"] as? String == "screenshot" }
+                let description = try #require(screenshot?["description"] as? String)
+                #expect(description.contains("fresh frame") == live)
+                planner.observe(ActionResult("new observation"))
+            }
+        }
     }
 
     @Test func ordinaryVisionStillKeepsItsReviewedScreenshot() throws {
@@ -102,7 +135,7 @@ struct LiveRequestTests {
         settings.vision = true
         let planner = try ChatPlanner(goal: "test", settings: settings, apiKey: "")
         planner.observe(ActionResult("display", image: Data([1, 2, 3])))
-        #expect(try images(planner.requestBody(liveImage: nil)) == ["data:image/jpeg;base64,AQID"])
+        #expect(try screenshotURLs(in: planner.requestBody(liveImage: nil)) == ["data:image/jpeg;base64,AQID"])
         #expect(throws: AgentError.invalidVision) { try planner.requestBody(liveImage: Data([9])) }
     }
 }
