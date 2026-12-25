@@ -63,9 +63,17 @@ final class ChatPlanner: LivePlanner {
     private let endpoint: URL
     private let apiKey: String
     private var pendingImage: Data?
+    private var hasPendingScreenshot = false
     private(set) var executionRequests = 0
     private var actionOutstanding = false
+    /// Messages stored here are already redacted so unchanged turns are not re-scanned.
     private var messages: [[String: Any]]
+    /// Raw content for the active trailing user message only, so merged follow-ups
+    /// (e.g. a split PEM key across goal + correction) still redact as one string.
+    private var trailingUserRaw: Any?
+    static let activeToolBudget = 32_000
+    static let recentToolResults = 4
+    private static let compactedToolPrefix = 240
     private var callID = ""
     private var turn = 0
     private let session: URLSession
@@ -172,16 +180,16 @@ final class ChatPlanner: LivePlanner {
             The first approved image and subsequent changed images arrive automatically. Use wait to observe changes.
             """
         }
-        messages = [["role": "system", "content": rules + "\n" + settings.instructions]]
+        messages = [Self.redactMessage(["role": "system", "content": rules + "\n" + settings.instructions])]
         for turn in ConversationContext.bounded(context) {
-            messages.append(["role": "user", "content": turn.request])
-            messages.append(["role": "assistant", "content": turn.report])
+            messages.append(Self.redactMessage(["role": "user", "content": turn.request]))
+            messages.append(Self.redactMessage(["role": "assistant", "content": turn.report]))
         }
         // Keep the first requested action separate from the terminal report, especially
         // when prior answers in the history prime a local model to finish immediately.
         let current = messages.count == 1 && !requiresObservedAction ? goal :
             goal + "\nCall exactly one tool now. Wait for the result before calling done. Never send parallel calls."
-        messages.append(["role": "user", "content": current])
+        appendUserMessage(current)
     }
 
     var requiresObservedAction: Bool { actionOutstanding }
@@ -264,7 +272,7 @@ final class ChatPlanner: LivePlanner {
             Self.appendUser(&outgoing, [ChatTransport.image(liveImage)])
         }
         return [
-            "model": settings.model, "messages": SecretRedactor.redact(json: outgoing), "tool_choice": callID.isEmpty ? "required" : "auto",
+            "model": settings.model, "messages": outgoing, "tool_choice": callID.isEmpty ? "required" : "auto",
             "parallel_tool_calls": false, "tools": tools
         ]
     }
@@ -416,9 +424,31 @@ final class ChatPlanner: LivePlanner {
         guard settings.permits(action.name) else { throw AgentError.invalidCall }
         callID = id
         turn += 1
-        if showedWindow || pendingImage != nil { Self.appendUser(&messages, "Inspected window image shown at turn \(turn).") }
-        messages.append(["role": "assistant", "tool_calls": [call]])
+        if hasPendingScreenshot {
+            expirePendingScreenshot(turn: turn)
+            hasPendingScreenshot = false
+        }
+        if showedWindow || pendingImage != nil { appendUserMessage("Inspected window image shown at turn \(turn).") }
+        trailingUserRaw = nil
+        messages.append(Self.redactMessage(["role": "assistant", "tool_calls": [call]]))
         return action
+    }
+
+    private func expirePendingScreenshot(turn: Int) {
+        let marker = "Screenshot shown at turn \(turn)."
+        guard let index = messages.lastIndex(where: { $0["role"] as? String == "user" }),
+              let parts = messages[index]["content"] as? [[String: Any]],
+              parts.contains(where: { $0["type"] as? String == "image_url" }) else { return }
+        let kept = parts.filter { $0["type"] as? String != "image_url" }
+        if kept.isEmpty {
+            messages[index]["content"] = marker
+        } else {
+            messages[index]["content"] = [["type": "text", "text": marker]] + kept
+        }
+    }
+
+    private static func redactMessage(_ message: [String: Any]) -> [String: Any] {
+        SecretRedactor.redact(json: message) as? [String: Any] ?? message
     }
 
     /// Some local chat templates emit a terminal `done` report inside message XML.
@@ -445,13 +475,13 @@ final class ChatPlanner: LivePlanner {
         guard await confirm(.getUITree, reason, nil) else { throw AgentError.declined }
         try Task.checkCancellation()
         guard executor.context(for: .getUITree) == target, pointer.isCurrent() else { throw AgentError.windowChanged }
-        Self.appendUser(&messages, pointer.annotation)
+        appendUserMessage(pointer.annotation)
     }
 
     /// Called only at a step boundary, after the previous tool result, so the
     /// message never separates a tool call from its result.
     func correct(_ text: String) -> Bool {
-        Self.appendUser(&messages, "User correction while running: " + text)
+        appendUserMessage("User correction while running: " + text)
         switch Self.intent(of: text) {
         case .act where !settings.liveVision && Self.mayAct(settings):
             executionRequests += 1
@@ -462,28 +492,66 @@ final class ChatPlanner: LivePlanner {
         return true
     }
 
-    /// Adds content to a trailing user message, so a correction never creates back-to-back user turns.
-    static func appendUser(_ messages: inout [[String: Any]], _ content: Any) {
+    private func appendUserMessage(_ content: Any) {
         guard let last = messages.last, last["role"] as? String == "user" else {
-            return messages.append(["role": "user", "content": content])
+            trailingUserRaw = content
+            messages.append(Self.redactMessage(["role": "user", "content": content]))
+            return
         }
+        let merged = Self.mergedUserContent(trailingUserRaw ?? last["content"], content)
+        trailingUserRaw = merged
+        messages[messages.count - 1] = Self.redactMessage(["role": "user", "content": merged])
+    }
+
+    private static func mergedUserContent(_ old: Any?, _ new: Any) -> Any {
         func parts(_ value: Any?) -> [[String: Any]] {
             if let text = value as? String { return [["type": "text", "text": text]] }
             return value as? [[String: Any]] ?? []
         }
-        if let old = last["content"] as? String, let new = content as? String {
-            messages[messages.count - 1]["content"] = old + "\n" + new
-        } else {
-            messages[messages.count - 1]["content"] = parts(last["content"]) + parts(content)
+        if let old = old as? String, let new = new as? String {
+            return old + "\n" + new
         }
+        return parts(old) + parts(new)
+    }
+
+    /// Adds content to a trailing user message, so a correction never creates back-to-back user turns.
+    static func appendUser(_ messages: inout [[String: Any]], _ content: Any) {
+        guard let last = messages.last, last["role"] as? String == "user" else {
+            return messages.append(redactMessage(["role": "user", "content": content]))
+        }
+        messages[messages.count - 1]["content"] = mergedUserContent(last["content"], content)
+        messages[messages.count - 1] = redactMessage(messages[messages.count - 1])
     }
 
     func observe(_ result: ActionResult) {
+        trailingUserRaw = nil
         // Redact before truncating so a cut cannot leave part of a secret unrecognized.
-        messages.append(["role": "tool", "tool_call_id": callID,
-                         "content": (result.failed ? "Failed: " : "") + String(SecretRedactor.redact(result.text).prefix(16000))])
+        messages.append(Self.redactMessage([
+            "role": "tool", "tool_call_id": callID,
+            "content": (result.failed ? "Failed: " : "") + String(SecretRedactor.redact(result.text).prefix(16000))
+        ]))
+        compactOldToolOutputs()
         if settings.vision, !settings.liveVision, let data = result.image {
-            messages.append(["role": "user", "content": [ChatTransport.image(data)]])
+            appendUserMessage([ChatTransport.image(data)])
+            hasPendingScreenshot = true
+        }
+    }
+
+    /// Compact older already-redacted tool observations once total tool history exceeds the budget,
+    /// while preserving tool_call/tool pairing and keeping the most recent results intact.
+    private func compactOldToolOutputs() {
+        let toolIndices = messages.indices.filter { messages[$0]["role"] as? String == "tool" }
+        guard toolIndices.count > Self.recentToolResults else { return }
+        var total = toolIndices.reduce(0) { $0 + ((messages[$1]["content"] as? String)?.count ?? 0) }
+        guard total > Self.activeToolBudget else { return }
+        let suffix = "\n[Earlier tool output omitted to stay within history budget]"
+        let threshold = Self.compactedToolPrefix + suffix.count
+        for index in toolIndices.dropLast(Self.recentToolResults) {
+            guard total > Self.activeToolBudget else { break }
+            guard let content = messages[index]["content"] as? String, content.count > threshold else { continue }
+            let compacted = String(content.prefix(Self.compactedToolPrefix)) + suffix
+            messages[index]["content"] = compacted
+            total -= content.count - compacted.count
         }
     }
 }

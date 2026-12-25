@@ -125,4 +125,33 @@ struct AXLiveCacheTests {
         fixture.cache.stopObserving()
         #expect(fixture.cache.cachedPIDs.isEmpty)
     }
+
+    @Test func observersAttachLazilyOnDemandAndInvalidateOnActivation() async {
+        var attached = [pid_t]()
+        var detached = [pid_t]()
+        let cache = AXLiveCache(capacity: 2, read: { snapshot(pid: $0, []) }, attach: { pid in
+            attached.append(pid)
+            return AXObservation { detached.append(pid) }
+        })
+        cache.startObserving()
+        defer { cache.stopObserving() }
+
+        // Starting observation and switching across unused apps attaches no observers.
+        cache.handleActivation(10)
+        cache.handleActivation(11)
+        #expect(attached.isEmpty && cache.observedPIDs.isEmpty && cache.cachedPIDs.isEmpty)
+
+        // First demand attaches once and caches the snapshot.
+        _ = await cache.snapshot(for: 10)
+        #expect(attached == [10] && cache.observedPIDs == [10] && cache.cached(10) != nil)
+
+        // Reactivating a cached app invalidates its snapshot without re-attaching.
+        cache.handleActivation(10)
+        #expect(cache.cached(10) == nil && attached == [10] && cache.observedPIDs == [10])
+
+        // Exceeding capacity detaches the evicted observer.
+        _ = await cache.snapshot(for: 20)
+        _ = await cache.snapshot(for: 30)
+        #expect(attached == [10, 20, 30] && detached == [10] && cache.observedPIDs == [20, 30])
+    }
 }
