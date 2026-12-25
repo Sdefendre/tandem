@@ -13,7 +13,32 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      # Keep main cold. Only a successful main build may seed PR workspaces.
+      - name: Identify the macOS runner image
+        id: image
+        run: |
+          if [[ -n "$ImageOS" && -n "$ImageVersion" ]]; then
+            echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: swiftpm
+        if: steps.image.outputs.version != ''
+        continue-on-error: true
+        with:
+          path: .build
+          key: swiftpm-v1-${{ steps.image.outputs.version }}-${{ runner.arch }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          lookup-only: ${{ github.event_name == 'push' }}
+      - name: Discard an incomplete restore
+        if: steps.swiftpm.outputs.cache-hit != 'true'
+        run: rm -rf .build
       # Let SwiftPM schedule production and test targets in the same build graph.
       - run: swift build --build-tests --force-resolved-versions
       - run: swift test --skip-build --force-resolved-versions
       - run: scripts/bundle-app.sh debug --skip-build
+      - name: Seed the SwiftPM cache
+        if: github.event_name == 'push' && steps.swiftpm.outputs.cache-primary-key && steps.swiftpm.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.swiftpm.outputs.cache-primary-key }}
