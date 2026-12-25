@@ -78,9 +78,6 @@ final class AppModel {
     private(set) var isRecordingHotKey = false
     private(set) var targetName: String?
     private(set) var focusRequest = 0
-    /// Shown after an explicit stop-to-edit request. It reminds the user that cancellation
-    /// cannot undo a completed input and that the edited draft still needs a fresh submit.
-    private(set) var revisionContext: String?
 
     @ObservationIgnored private var continuation: CheckedContinuation<Bool, Never>?
     @ObservationIgnored private var runTask: Task<Void, Never>?
@@ -97,8 +94,6 @@ final class AppModel {
     @ObservationIgnored private var activeRequest = ""
     /// Corrections the running task applied. Follow-ups see them; Revise restores only `activeRequest`.
     @ObservationIgnored private var appliedCorrections: [String] = []
-    /// Final corrections and failed-recognition partials in arrival order, for the follow-up draft.
-    @ObservationIgnored private var spoken: [(text: String, partial: Bool)] = []
     @ObservationIgnored var dictationAllowed = {
         Permission.microphone.status == .granted && Permission.speech.status == .granted
     }
@@ -228,7 +223,6 @@ final class AppModel {
         replies.interrupt()
         annotations.clear()
         notice = nil
-        revisionContext = nil
         let spelled = currentSpelling
         var pointer = finishListening(.submitted)
         if let draftPointer, draftPointer.matches(text), draftPointer.isCurrent() {
@@ -240,7 +234,6 @@ final class AppModel {
         captureTarget()
         activeRequest = text
         appliedCorrections = []
-        spoken = []
         activeScope = ConversationScope(settings: settings)
         goal = ""
         trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
@@ -290,7 +283,7 @@ final class AppModel {
     /// Ends any spoken correction and drops queued ones, so a late transcript is ignored.
     private func discardCorrections() {
         stopListening()
-        corrections.drain()
+        corrections.cancelRun()
     }
 
     /// Cancels the current run, then returns its original request as an editable draft.
@@ -356,7 +349,7 @@ final class AppModel {
         if !succeeded && isCorrecting {
             let partial = Self.dictatedWords(correctionDraft)
             stopListening()
-            if let partial { spoken.append((partial, true)) }
+            if let partial { corrections.savePartial(partial) }
         }
         runTask = nil
         acting = false
@@ -367,15 +360,13 @@ final class AppModel {
         if reviseAfterStopping {
             reviseAfterStopping = false
             // Keep any partial that recognition saved during the run after the request.
-            goal = ([activeRequest] + spoken.filter(\.partial).map(\.text)).joined(separator: " ")
-            spoken = []
-            revisionContext = "Stopped. Some actions may already have run. Edit the request, verify the target, then submit when ready."
-            notice = revisionContext
+            goal = ([activeRequest] + unapplied).joined(separator: " ")
+            notice = "Stopped. Some actions may already have run. Edit the request, verify the target, then submit when ready."
             // Stopping to edit is an explicit request to reclaim the panel, so restore
             // keyboard focus only after the cancelled task has completely ended.
             showPanel()
         } else {
-            offerAsFollowUp(inArrivalOrder(unapplied))
+            offerAsFollowUp(unapplied)
             if panelStorage?.isVisible == true, !isListening { focusRequest += 1 }
         }
     }
@@ -385,22 +376,8 @@ final class AppModel {
     private func acceptCorrection(_ text: String, pointer: PointerContext?, local: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-        let clipped = String(trimmed.prefix(1_000))
-        guard isRunning else { return offerAsFollowUp([clipped]) }
+        guard isRunning else { return offerAsFollowUp([String(trimmed.prefix(1_000))]) }
         corrections.add(trimmed, pointer: pointer, local: local)
-        spoken.append((clipped, false))
-    }
-
-    /// Interleaves unapplied corrections with saved partials in the order they were spoken.
-    private func inArrivalOrder(_ unapplied: [String]) -> [String] {
-        var remaining = unapplied
-        let ordered = spoken.compactMap { item -> String? in
-            if item.partial { return item.text }
-            guard let index = remaining.firstIndex(of: item.text) else { return nil }
-            return remaining.remove(at: index)
-        }
-        spoken = []
-        return ordered + remaining
     }
 
     private func offerAsFollowUp(_ texts: [String]) {
@@ -431,7 +408,6 @@ final class AppModel {
         targetName = nil
         activeRequest = ""
         activeScope = nil
-        revisionContext = nil
         reviseAfterStopping = false
     }
 
@@ -489,7 +465,6 @@ final class AppModel {
             speak(reason)
         case .corrected(let text):
             appliedCorrections.append(text)
-            if let index = spoken.firstIndex(where: { !$0.partial && $0.text == text }) { spoken.remove(at: index) }
             append(.correction, "Correction applied", text)
         }
     }
@@ -532,7 +507,7 @@ final class AppModel {
     private func installTakeoverMonitor() {
         let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
-            guard !isAgentSynthetic(event), !isUserEscape(event) else { return }
+            guard !isAgentSynthetic(event) else { return }
             if event.type == .keyDown && event.keyCode == escapeKeyCode { return }
             MainActor.assumeIsolated {
                 guard let self, self.isRunning, !self.isStopping, self.pending == nil, !self.choice.active else { return }
@@ -670,7 +645,7 @@ final class AppModel {
                         self.notice = message
                         // Keep what was heard as a draft. It never joins the run or starts one.
                         guard correcting, partial.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-                        if self.isRunning { self.spoken.append((partial, true)) } else { _ = self.keepAsDraft(partial) }
+                        if self.isRunning { self.corrections.savePartial(partial) } else { _ = self.keepAsDraft(partial) }
                         self.notice = message + " What was heard is saved as a follow-up draft."
                     })
                 if self.transcriber !== source { source.stop() }

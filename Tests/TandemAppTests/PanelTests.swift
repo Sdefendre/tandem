@@ -6,6 +6,23 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct PanelTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_HIGHLIGHT_E2E"] == "1"))
+    func staleFadeCannotDismissTheReplacementHighlight() throws {
+        _ = NSApplication.shared
+        let callout = Callout()
+        defer { callout.hide() }
+        let screen = try #require(NSScreen.screens.first)
+        let point = CGPoint(x: screen.frame.midX, y: screen.frame.midY)
+        callout.show(at: point, summary: "First")
+        let first = try #require(callout.panel)
+        callout.show(at: point, summary: "Second")
+        let second = try #require(callout.panel)
+        callout.hide(ifCurrent: first)
+        #expect(!first.isVisible && second.isVisible)
+        callout.hide(ifCurrent: second)
+        #expect(!second.isVisible)
+    }
+
     @Test func finishedEvidenceReplacesTheStreamedAnswer() throws {
         let app = AppModel(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         let summary = "Saved.\nFinished — last verified change: 1 change (1 title); text withheld pending approval"

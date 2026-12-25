@@ -272,6 +272,24 @@ struct ChangeCheckTests {
         #expect(report.summary == "1 change: focus moved to button 'OK'")
     }
 
+    @Test func cappedReportsCountEveryChangeButQuoteOnlyDisplayedValues() {
+        let old = (1...80).map { UIAttributes(role: "AXTextField", title: "Label \($0)", value: "old") }
+        let new = old.map { node in var item = node; item.value = "new"; return item }
+        var quoted = [String]()
+        let report = UIDiff.report(window(old), window(new)) { quoted.append($0); return $0 }
+        #expect(report.counts == "80 changes (80 value)")
+        #expect(report.summary.hasSuffix("; and 75 more"))
+        #expect(quoted.filter { $0 == "old" }.count == UIDiff.listLimit)
+        #expect(quoted.filter { $0 == "new" }.count == UIDiff.listLimit)
+    }
+
+    @Test func identicalPartialAndUnknownSnapshotsStillReportUncertainty() {
+        let partial = window([button()], incomplete: true)
+        let unknown = window([UIAttributes(role: "AXButton", identityKnown: false)])
+        #expect(check(partial, partial).summary == UIDiff.partialUnchanged)
+        #expect(check(unknown, unknown).summary == UIDiff.partialUnchanged)
+    }
+
     @Test func identicalSnapshots() {
         let state = window([field("hello", focused: true), button()])
         #expect(check(state, state).summary == "No change detected.")
@@ -381,6 +399,17 @@ struct ChangeCheckTests {
         #expect(report.counts == "2 changes (2 changed)")
     }
 
+    @Test func uniqueValuesMatchAcrossReorderingButDuplicateValuesRemainAmbiguous() {
+        var selected = untitled("unique")
+        selected.selected = true
+        let old = [untitled("duplicate"), untitled("unique"), untitled("duplicate")]
+        let new = [selected, untitled("replaced"), untitled("other")]
+        let report = check(window(old), window(new))
+        #expect(report.counts == "3 changes (1 selected, 2 changed)")
+        #expect(report.summary == "3 changes: text field selected; 2 × text field changed")
+        #expect(check(window(old), window(new, incomplete: true)).summary == UIDiff.partialUnchanged)
+    }
+
     @Test func identifierMatchesUntitledControls() {
         let report = check(window([untitled("Ada", id: "first"), untitled("Byron", id: "last")]),
                            window([untitled("Ada", id: "first"), untitled("K", id: "middle"), untitled("King", id: "last")]))
@@ -424,7 +453,6 @@ struct ChangeCheckTests {
         let cut = [untitled("Error", role: "AXStaticText"), untitled("Welcome", role: "AXStaticText"), field("Ada")]
         let report = check(window(full), window(cut, incomplete: true))
         #expect(report.summary == "1 change in a partial comparison: added static text 'Error'")
-        #expect(!report.summary.contains("removed"))
         #expect(check(window(full), window(Array(full.dropLast()), incomplete: true)).summary
                 == UIDiff.partialUnchanged)
     }
@@ -467,7 +495,6 @@ struct ChangeCheckTests {
         #expect(!report.summary.contains("npm_"))
     }
 
-    /// Every way a read can leave elements out marks the tree incomplete.
     @Test func treeMarksEveryCutoff() {
         // Node n has children 10n+1 ... 10n+k, where k comes from `counts`.
         func tree(_ counts: [Int: Int], depthLimit: Int = 10, failing: Int? = nil) -> UITree<Int> {
@@ -944,7 +971,6 @@ private final class Loop: Planner {
     var disclosures = [String?]()
     var trail = [String]()
     var stopped: String?
-    /// Runs while the user is deciding.
     var whileDeciding: @MainActor (FormDesktop) -> Void = { _ in }
 
     init(_ actions: [Action]) { script = actions + [.done("ok")] }

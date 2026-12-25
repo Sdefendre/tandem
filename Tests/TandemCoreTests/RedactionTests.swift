@@ -17,14 +17,9 @@ enum Fake {
     static let jwt = "eyJ" + "hbGciOiJub25lIn0" + "." + "eyJzdWIiOiJmYWtlIn0" + "." + "ZmFrZXNpZ25hdHVyZQ"
     static let pem = "-----BEGIN RSA " + "PRIVATE KEY-----\nFAKEFAKEFAKE\nNOTAREALKEY\n-----END RSA " + "PRIVATE KEY-----"
     static let ssn = "123-" + "45-6789"
-    static let card = luhn("411111111111111")         // 16 digits
-    static let amex = luhn("37000000000000")          // 15 digits
+    static let card = "411111111111111" + "1"
+    static let amex = "37000000000000" + "2"
     static var all: [String] { [openAI, anthropic, xai, github, githubPAT, aws, google, slack, jwt, pem, ssn, card, amex] }
-
-    /// Appends the Luhn check digit.
-    static func luhn(_ prefix: String) -> String {
-        (0...9).map { prefix + String($0) }.first(where: SecretRedactor.luhn)!
-    }
 }
 
 @Test func eachSecretTypeIsMasked() {
@@ -51,7 +46,7 @@ enum Fake {
 }
 
 @Test func ordinaryTextIsPreserved() {
-    let luhnInvalid = String(Fake.card.dropLast()) + String((Fake.card.last!.wholeNumberValue! + 1) % 10)
+    let luhnInvalid = "411111111111111" + "2"
     let text = """
     Meeting 2026-12-16 at 10:30. Call (555) 123-4567 or +1-555-123-4567. Order 1234567890.
     sketch skip sk-short task-list ask-me eyJ AKIA xoxb ghp_ short. Total 1,234,567.89.
@@ -159,9 +154,9 @@ private func grouped(_ digits: String, _ sizes: [Int], _ separator: String = " "
     for text in [years, grid, row, "0000 0000 0000 0000", "0000000000000000", "1 2 3 4 5 6 7 8 9 1 2 3 4 5 6"] {
         #expect(SecretRedactor.redact(text) == text, "\(text)")
     }
-    let diners = Fake.luhn("3056930902590")                  // 14 digits
-    let visa13 = Fake.luhn("422222222222")                   // 13 digits
-    let visa19 = Fake.luhn("411111111111111111")             // 19 digits
+    let diners = "3056930902590" + "4"
+    let visa13 = "422222222222" + "2"
+    let visa19 = "411111111111111111" + "0"
     for card in [grouped(Fake.amex, [4, 6, 5]), grouped(diners, [4, 6, 4]), grouped(visa13, [4, 4, 4, 1]),
                  grouped(visa19, [4, 4, 4, 4, 3]), visa19, grouped(Fake.card, [4, 4, 4, 4], "\u{00A0}"),
                  grouped(Fake.card, [4, 4, 4, 4], "\u{2009}"), grouped(Fake.card, [4, 4, 4, 4], "\u{202F}")] {
@@ -309,7 +304,7 @@ private func grouped(_ digits: String, _ sizes: [Int], _ separator: String = " "
 }
 
 @Test func mastercardTwoSeriesIsStillACard() {
-    let card = Fake.luhn("222100000000000")
+    let card = "222100000000000" + "9"
     #expect(SecretRedactor.redact(grouped(card, [4, 4, 4, 4])) == "[REDACTED_CARD]")
     let years = "2019 2020 2021 2022 2023 2024 2025 2026 2027 2028 2029 2030"
     #expect(SecretRedactor.redact(years) == years)
@@ -317,9 +312,10 @@ private func grouped(_ digits: String, _ sizes: [Int], _ separator: String = " "
 
 /// Runs the AppleScript helper from this package's build products.
 private func runHelper(_ script: String) throws -> String {
-    let build = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../.build").standardized
-    let helper = try #require(["debug", "out/Products/Debug"].map { build.appending(path: $0 + "/TandemScript") }
-        .first { FileManager.default.isExecutableFile(atPath: $0.path) })
+    final class TestBundle {}
+    let products = [Bundle(for: TestBundle.self).bundleURL, Bundle.main.executableURL]
+    let helpers = products.compactMap { $0?.deletingLastPathComponent().appending(path: "TandemScript") }
+    let helper = try #require(helpers.first { FileManager.default.isExecutableFile(atPath: $0.path) })
     let process = Process()
     process.executableURL = helper
     let input = Pipe(), output = Pipe()
@@ -330,6 +326,7 @@ private func runHelper(_ script: String) throws -> String {
     try input.fileHandleForWriting.close()
     let data = try output.fileHandleForReading.readToEnd() ?? Data()
     process.waitUntilExit()
+    try #require(process.terminationStatus == 0)
     return String(decoding: data, as: UTF8.self)
 }
 
@@ -452,6 +449,16 @@ private struct ScreenNode {
     #expect(unreadable.scan().refused)
 }
 
+@Test func splitShortTokensSurviveTheSiblingPrefilter() {
+    let letters = String(repeating: "x", count: 36)
+    for token in [Fake.ssn, "sk-" + letters, "npm_" + letters, "AKIA" + String(repeating: "X", count: 16),
+                  "ASIA" + String(repeating: "X", count: 16), "AIza" + String(letters.prefix(35))] {
+        let fields = [box(String(token.prefix(1)), x: 0, parent: 1),
+                      box(String(token.dropFirst()), x: 10, parent: 1)]
+        #expect(SecretRedactor.cover(fields) == fields.map(\.frame))
+    }
+}
+
 @Test func siblingScanningIsLinearAndFast() async {
     let nonASCII = (0..<999).map { box("あ\($0 % 10)", x: CGFloat($0), parent: 1) }
     let ascii = (0..<999).map { box(["Save", "Cancel", "s", "1", "eyJabc"][$0 % 5], x: CGFloat($0), parent: 1) }
@@ -459,12 +466,24 @@ private struct ScreenNode {
     let prefix = String(repeating: "eyJabc", count: 20)
     let malformed = Array(repeating: box(prefix, parent: 1), count: 997)
         + [box(".a ", parent: 1), box("done.", parent: 1)]
-    for fields in [nonASCII, ascii, malformed] {
+    // One group among many needs the field-aware scan. Checking boundaries
+    // on the joined text would let the neighboring digits hide this SSN.
+    var split = ascii
+    for index in split.indices { split[index].parent = index / 50 }
+    split[490].text = "9"
+    split[491].text = "123-"
+    split[492].text = "45-6789"
+    split[493].text = "2 items"
+    let cases: [(String, [SecretRedactor.TextBox], [CGRect])] = [
+        ("non-ASCII", nonASCII, []), ("ASCII", ascii, []), ("malformed JWT", malformed, []),
+        ("split SSN", split, [split[491].frame, split[492].frame])
+    ]
+    for (name, fields, expected) in cases {
         let start = ContinuousClock.now
         let covered = await SecretRedactor.coverAsync(fields)
         let elapsed = start.duration(to: .now)
-        #expect(covered == [])
-        #expect(elapsed < .milliseconds(500))
+        #expect(covered == expected, "\(name)")
+        #expect(elapsed < .milliseconds(500), "\(name)")
     }
 }
 

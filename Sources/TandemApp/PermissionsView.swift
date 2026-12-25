@@ -25,7 +25,7 @@ enum Permission: CaseIterable, Identifiable {
     var purpose: String {
         switch self {
         case .accessibility: "Read and operate controls in other apps and detect two Escape presses to stop a task."
-        case .screenRecording: "Only for Vision. Lets Tandem capture a screenshot after you approve sending it."
+        case .screenRecording: "Live Vision captures locally before review. Tandem asks before sending each image."
         case .microphone: "Only for dictating a goal."
         case .speech: "Only for dictation. Turns your speech into text."
         }
