@@ -32,10 +32,11 @@ enum AgentError: Error, Equatable, LocalizedError {
     }
 }
 
-struct Tool {
-    let name: String
+package struct Tool {
+    package let name: String
     let description: String
     let fields: [String: String]
+    package var requiredArguments: [String] { fields.keys.sorted() }
 
     init(_ name: String, _ description: String, _ fields: [String: String] = [:]) {
         self.name = name
@@ -43,7 +44,7 @@ struct Tool {
         self.fields = fields
     }
 
-    static let all = [
+    package static let all = [
         Tool("open_folder", "Show Downloads, Desktop, Documents or Home in Finder.", ["folder": "string"]),
         Tool("create_note", "Create a new temporary plain text file and reveal it in Finder.", ["text": "string"]),
         Tool("open_url", "Open an HTTPS URL in Safari after review.", ["url": "string"]),
@@ -71,7 +72,7 @@ struct Tool {
     var schema: [String: Any] {
         var parameters: [String: Any] = [
             "type": "object", "properties": fields.mapValues { ["type": $0] },
-            "required": fields.keys.sorted(), "additionalProperties": false
+            "required": requiredArguments, "additionalProperties": false
         ]
         if name == "annotate" { parameters["properties"] = Self.annotationProperties }
         return ["type": "function", "function": ["name": name, "description": description, "parameters": parameters]]

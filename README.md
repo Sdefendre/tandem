@@ -140,6 +140,8 @@ Use the onboarding window to check and request access, or go to **System Setting
 
 ## CLI and providers
 
+Run `.build/debug/tandem --list-tools` to print all planner tools and their required arguments without contacting a provider. Each line is a signature such as `list_apps()` or `set_value(id, value)`. The list includes the vision-only `screenshot` and the agent-only `done`. Listing a tool does not enable it.
+
 For a hosted provider, pass the name of an already-set variable with `--key-env`, for example `--key-env OPENAI_API_KEY`. Set the provider using `--base-url` and `--model`. Never put a key in the goal, base URL, instructions or command arguments.
 
 Tandem requests streaming by default. Disable **Stream model responses** in Settings or pass `--no-stream` in the CLI to wait for complete JSON responses. Tandem retries without streaming if the provider initially rejects the request format or explicitly reports a streaming error. Unrelated errors such as context limits stop the run. If it returns ordinary JSON, Tandem uses that response directly. Both cases switch the rest of the run to buffered requests. A broken stream stops the run without a retry.
