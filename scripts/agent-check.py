@@ -24,6 +24,8 @@ def run(args):
             # These are compiler summaries of the same failure. A second
             # substantive diagnostic must still stop the check.
             elif (b"error: SwiftCompile " in line and b"nonzero exit code" in line
+                  or line.strip() == (b"error: emit-module command failed with exit code 1 "
+                                      b"(use -v to see invocation)")
                   or b"error: Build failed" in line or line.strip() == b"error: fatalError"):
                 continue
             elif b"error:" in line:

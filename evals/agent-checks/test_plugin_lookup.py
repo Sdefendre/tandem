@@ -26,6 +26,22 @@ class PluginLookupTests(unittest.TestCase):
                              [["swift", "test", "-j", "2"]])
             return run.trace(home)
 
+    def test_only_compiler_summaries_allow_plugin_recovery(self):
+        for response, expected in [("emit-plugin", 0), ("mixed-plugin-error", 1)]:
+            with self.subTest(response=response), tempfile.TemporaryDirectory() as name:
+                work = Path(name).resolve()
+                run.setup(work, "agent-check")
+                home = work / "request"
+                process = run.launch(work / "checkout", home, "agent-check",
+                                     {"command": "test"}, [response, "pass"])
+                status, output = run.finish(process)
+                self.assertEqual(status, expected, output)
+                trace = run.trace(home)
+                self.assertEqual([args[0] for args in trace],
+                                 ["swift", "xcode-select", "swift"] if expected == 0 else ["swift"])
+                if expected == 0:
+                    self.assertIn("-load-plugin-library", trace[-1])
+
     def test_library_missing(self):
         self.assertEqual(self.check_unavailable(None, "libTestingMacros.dylib is missing"),
                          [["swift", "test", "-j", "2"], ["xcode-select", "-p"]])

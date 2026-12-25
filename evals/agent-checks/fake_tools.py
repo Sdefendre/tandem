@@ -20,6 +20,9 @@ RESPONSES = {
     "build-ok": (0, "Build complete!"),
     "assertion": (1, FAIL),
     "missing-plugin": (1, diagnostic("Test")),
+    "emit-plugin": (1, "error: emit-module command failed with exit code 1 (use -v to see invocation)\n"
+                    + diagnostic("Test")),
+    "mixed-plugin-error": (1, diagnostic("Test") + "\nOther.swift:3: error: invalid redeclaration"),
     "suite-plugin": (1, diagnostic("Suite")),
     "foreign-plugin": (1, diagnostic("Test", "OtherMacros")),
     "unavailable": (69, "Compiling fixture\n" * 20 + "error: toolchain unavailable"),
