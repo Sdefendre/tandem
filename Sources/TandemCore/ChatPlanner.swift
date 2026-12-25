@@ -146,7 +146,7 @@ final class ChatPlanner: LivePlanner {
         Use shortcuts or type_text for keyboard input. Only request a screenshot if AX is insufficient.
         Never guess coordinates. Verify the outcome from observations before reporting success.
         Stop and report a blocker if unable to proceed. Do not repeat successful side effects.
-        When the user explicitly asks you to carry out a desktop change, do not call done as success until you have dispatched an action and checked the result. If details are missing or execution is blocked, use done only to clearly say what is missing or blocked.
+        When the user explicitly asks you to carry out a desktop change, do not call done as success until you have dispatched an action and checked the result. Before acting, use done only for one clarifying question or a reason beginning with "Blocked:".
         """
         if settings.liveVision {
             rules += """
@@ -171,11 +171,20 @@ final class ChatPlanner: LivePlanner {
 
     func allowsCompletionWithoutAction(_ summary: String) -> Bool {
         guard requiresObservedAction else { return true }
-        let text = summary.lowercased()
-        if text.contains("?") { return true }
-        let blockerTerms = ["blocked", "cannot", "can't", "could not", "couldn't", "unable", "need ",
-                            "missing", "not available", "not found", "requires", "permission", "failed"]
-        return blockerTerms.contains { text.contains($0) }
+        // Titles can contain words like "Permissions" and a success claim can
+        // end with a follow-up question. Require the reply itself to ask or decline.
+        let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().replacingOccurrences(of: "’", with: "'")
+        if text.last == "?" {
+            guard !text.contains(". ") else { return false }
+            return text.wholeMatch(of: /(?:what|which|where|when|who|how|should|can|could|do|does|would|is|are) [^!?\n]+\?/) != nil
+        }
+        if text.hasPrefix("blocked:") { return true }
+        let reason = text.split { !$0.isLetter && $0 != "'" }.joined(separator: " ")
+        let blockers = ["blocked by", "blocked from", "blocked because", "permission denied", "access denied", "missing permission",
+                        "i need", "cannot", "can't", "could not", "couldn't", "unable to", "failed to",
+                        "i cannot", "i can't", "i could not", "i couldn't", "i am unable to", "i failed to"]
+        return reason == "blocked" || blockers.contains { reason == $0 || reason.hasPrefix($0 + " ") }
     }
 
     private static func requestsExecution(_ text: String, _ settings: Settings) -> Bool {
@@ -200,8 +209,9 @@ final class ChatPlanner: LivePlanner {
     }
 
     private static func mayAct(_ settings: Settings) -> Bool {
-        ["open_app", "create_note", "open_url", "open_folder", "press", "click_at", "type_text",
-         "set_value", "key_combo", "run_applescript"].contains(where: settings.permits)
+        Tool.all.contains { tool in
+            tool.name != "done" && !Settings.readOnlyTools.contains(tool.name) && settings.permits(tool.name)
+        }
     }
 
     private static func explicitExecutionRequest(_ goal: String) -> Bool {
@@ -216,7 +226,7 @@ final class ChatPlanner: LivePlanner {
         guard let first = verb.first else { return false }
         return ["add", "change", "click", "close", "create", "delete", "download", "edit",
                 "fill", "launch", "make", "move", "open", "press", "remove", "rename",
-                "save", "send", "set", "submit", "turn", "type", "write"].contains(first)
+                "save", "scroll", "send", "set", "submit", "turn", "type", "write"].contains(first)
     }
 
     func next() async throws -> Action {

@@ -4,7 +4,7 @@ import Testing
 @testable import TandemCore
 
 @MainActor
-private final class SpokenCorrection: SpeechTranscriber {
+final class SpokenCorrection: SpeechTranscriber {
     var onFinish: (@MainActor (String) -> Void)?
     var text: (@MainActor @Sendable (String) -> Void)?
     var error: (@MainActor @Sendable (String) -> Void)?
@@ -160,7 +160,7 @@ struct CorrectionFlowTests {
         let node = AXUIElementCreateApplication(60_001)
         let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
                           children: { _ in [] })
-        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree, menu: [])
+        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree)
         let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(node)) }, read: { _ in snapshot })
         let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
         let source = SpokenCorrection()
@@ -184,7 +184,7 @@ struct CorrectionFlowTests {
         let node = AXUIElementCreateApplication(60_001)
         let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
                           children: { _ in [] })
-        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree, menu: [])
+        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree)
         @MainActor final class Focus { var window = WindowID(tag: 2) }
         let focus = Focus()
         focus.window = WindowID(node)
@@ -429,6 +429,18 @@ struct CorrectionFlowTests {
         try await until { !app.isRunning }
         provider.stop()
         #expect(app.goal == "Use the March report and the April then compare them")
+    }
+
+    @Test func discardedTextCannotReorderARepeatedCorrection() async throws {
+        defer { provider.stop() }
+        try await startRun()
+        speak("the March report")
+        app.corrections.discard(at: 0, "the March report")
+        try await failRecognition(after: "First open")
+        speak("the March report")
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Done."}"#, id: "done"))
+        try await until { !app.isRunning }
+        #expect(app.goal == "First open the March report")
     }
 
     @Test func reviseKeepsASavedPartial() async throws {

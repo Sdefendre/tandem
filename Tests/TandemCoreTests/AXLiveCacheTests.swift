@@ -21,7 +21,7 @@ final class CacheFixture {
     let tree = UITree(root: nodes[0],
                       attributes: { node in attributes[nodes.firstIndex { CFEqual($0, node) }!] },
                       children: { CFEqual($0, nodes[0]) ? Array(nodes.dropFirst()) : [] })
-    return AXLiveCache.Snapshot(pid: pid, window: nodes[0], tree: tree, menu: [])
+    return AXLiveCache.Snapshot(pid: pid, window: nodes[0], tree: tree)
 }
 
 @MainActor

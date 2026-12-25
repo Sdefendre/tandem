@@ -60,7 +60,7 @@ The agent needs a model and chat template that support tool calls as well as ima
   'Call get_ui_tree first. Name one visible button in the approved window image, then finish.'
 ```
 
-`--live-vision` enables vision for this run. In agent mode, approving `get_ui_tree` allows Tandem to send accessible text to the model. Capture starts only after successful inspection. If you restrict tools, include both `get_ui_tree` and `screenshot`. The only other live tools are `list_apps`, `wait`, and `done`.
+`--live-vision` enables vision for this run. In agent mode, approving `get_ui_tree` allows Tandem to send accessible text to the model. After successful inspection, Tandem captures images locally and asks before sending each one. If you restrict tools, include both `get_ui_tree` and `screenshot`. The other live tools are `list_apps`, `wait`, `highlight`, `annotate`, `clear_annotations`, and `done`.
 
 | Option | Default | Range |
 | --- | --- | --- |

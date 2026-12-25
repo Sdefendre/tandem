@@ -8,12 +8,8 @@ public struct ConversationTurn: Codable, Sendable, Equatable {
     public let report: String
 
     public init(request: String, report: String) {
-        self.request = Self.clip(request, limit: 4_000)
-        self.report = Self.clip(report, limit: 4_000)
-    }
-
-    private static func clip(_ value: String, limit: Int) -> String {
-        String(value.prefix(limit))
+        self.request = String(request.prefix(4_000))
+        self.report = String(report.prefix(4_000))
     }
 }
 

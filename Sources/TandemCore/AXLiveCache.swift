@@ -15,7 +15,6 @@ public final class AXLiveCache {
         let pid: pid_t
         let window: AXUIElement
         let tree: UITree<AXUIElement>
-        let menu: [String]
     }
 
     nonisolated static let immediate = [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification,
@@ -229,26 +228,9 @@ public final class AXLiveCache {
 
     nonisolated static func live(_ pid: pid_t) async -> Snapshot? {
         guard AXIsProcessTrusted() else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.4)
-        guard let window = AXReader.element(app, kAXFocusedWindowAttribute)
-                ?? AXReader.element(app, kAXMainWindowAttribute) else { return nil }
+        guard let window = AXReader.window(of: pid) else { return nil }
         let tree = UITree(root: window, attributes: AXReader.attributes, children: { AXReader.children($0) })
-        return Snapshot(pid: pid, window: window, tree: tree, menu: menuTitles(app))
-    }
-
-    /// Menu bar item titles, flattened through one level of submenus.
-    nonisolated static func menuTitles(_ app: AXUIElement) -> [String] {
-        guard let bar = AXReader.element(app, kAXMenuBarAttribute) else { return [] }
-        var titles = [String]()
-        func visit(_ node: AXUIElement, _ depth: Int) {
-            for child in AXReader.children(node) where depth < 4 && titles.count < 400 && !Task.isCancelled {
-                if let title = AXReader.read(child, kAXTitleAttribute) as? String, !title.isEmpty { titles.append(title) }
-                visit(child, depth + 1)
-            }
-        }
-        visit(bar, 0)
-        return titles
+        return Snapshot(pid: pid, window: window, tree: tree)
     }
 }
 

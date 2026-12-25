@@ -101,9 +101,7 @@ final class MacExecutor: Executor {
     var inspectedWindow: WindowTarget? {
         guard AXIsProcessTrusted(), let pid = owner, inspected == pid, desktop.front?.pid == pid,
               let window = window?.element else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.4)
-        guard let current = AXReader.element(app, kAXFocusedWindowAttribute) ?? AXReader.element(app, kAXMainWindowAttribute),
+        guard let current = AXReader.window(of: pid),
               CFEqual(window, current), let bounds = AXReader.frame(window) else { return nil }
         return WindowTarget(pid: pid, bounds: bounds, title: AXReader.read(window, kAXTitleAttribute) as? String,
                             element: window)

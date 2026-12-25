@@ -46,14 +46,41 @@ struct StreamingPlannerTests {
         #expect(ChatPlanner.session(for: settings).configuration.timeoutIntervalForRequest == 1_800)
     }
 
-    private func planner(_ settings: Settings = Settings(), apiKey: String = "",
+    private func planner(_ settings: Settings = Settings(), apiKey: String = "", goal: String = "test",
                          onEvent: @escaping Trail = { _ in }, respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [Stub.self]
         config.timeoutIntervalForRequest = 3
         Stub.respond = respond
-        return try ChatPlanner(goal: "test", settings: settings, apiKey: apiKey, session: URLSession(configuration: config),
+        return try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, session: URLSession(configuration: config),
                                onEvent: onEvent)
+    }
+
+    @Test func earlyDoneRequiresAClarificationOrBlocker() async throws {
+        for (summary, allowed) in [
+            ("Created the Permissions note.", false), ("I created the note. Anything else?", false),
+            ("Saved the failed builds list.", false), ("I created the note you need today.", false),
+            ("Blocked the sender.", false), ("Blocked: no account selected.", true),
+            ("Which report.pdf should I use?", true),
+            ("Which account should I use?", true), ("Blocked by missing permission.", true),
+            ("I can't create the note without access.", true), ("Permission denied.", true)
+        ] {
+            let fixture = Fixture([])
+            let chat = try planner(goal: "Create a note called Permissions") { stub in
+                stub.start(type: "application/json")
+                stub.send(#"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"done","arguments":"{\"message\":\"\#(summary)\"}"}}]}}]}"#)
+                stub.end()
+            }
+            let finished = await fixture.run(planner: chat)
+            #expect(finished == allowed, "\(summary)")
+            #expect(fixture.actions.isEmpty)
+            if allowed {
+                #expect(fixture.completion == summary)
+            } else {
+                #expect(fixture.completion == nil)
+                #expect(fixture.reason == "The requested desktop action was not attempted.")
+            }
+        }
     }
 
     @Test func dispatchesBeforeDoneOrEndOfConnection() async throws {
@@ -175,7 +202,6 @@ struct StreamingPlannerTests {
                 #expect(fragments.joined() == "safe ")
             } else {
                 #expect(try await planner.next() == .listApps)
-                #expect(fragments.joined() == "safe MARKET")
                 #expect(fragments == ["safe ", "MARKET"])
             }
         }
@@ -448,8 +474,8 @@ struct StreamingPlannerTests {
                 if case .firstToolDispatch(_, let streamed) = event { modes.append(streamed) }
             }) { stub in
                 requests += 1
-                #expect(!String(describing: stub.body).contains(Fake.openAI))
                 let body = stub.body
+                #expect(!String(describing: body).contains(Fake.openAI))
                 #expect((body["stream"] as? Bool ?? false) == (requests == 1))
                 if requests == (reject ? 3 : 2) {
                     let messages = body["messages"] as? [[String: Any]]

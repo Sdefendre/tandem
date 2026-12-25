@@ -39,10 +39,6 @@ struct WindowState: Equatable {
     var incomplete = false
 }
 
-extension UITree {
-    var ordered: [UIAttributes] { lines.indices.compactMap { descriptions["e\($0 + 1)"] } }
-}
-
 /// A bounded, local comparison of two window states. Only `summary` names elements or quotes values.
 enum UIDiff {
     static let unchanged = "No change detected."
@@ -177,9 +173,7 @@ enum UIDiff {
                !(unique && (!sample.title.isEmpty || !sample.identifier.isEmpty)) {
                 // Claim nothing about these leftovers, including focus, unless one side has none.
                 if gone.contains(where: \.focused) || fresh.contains(where: \.focused) { focusSettled = true }
-                if gone.isEmpty { for now in fresh { add(.added, "added " + describe(now, quoting: true)) } }
-                if fresh.isEmpty { for was in gone { add(.removed, "removed " + describe(was, quoting: true)) } }
-                continue
+                if !gone.isEmpty && !fresh.isEmpty { continue }
             }
             switch (gone.count, fresh.count) {
             case (0, _): for now in fresh { add(.added, "added " + describe(now, quoting: true)) }

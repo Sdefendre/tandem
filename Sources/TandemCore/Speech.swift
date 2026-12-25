@@ -195,11 +195,7 @@ public final class AppleSpeechTranscriber: SpeechTranscriber {
         case .authorized:
             return true
         case .notDetermined:
-            return await withCheckedContinuation { continuation in
-                AVCaptureDevice.requestAccess(for: .audio) { granted in
-                    continuation.resume(returning: granted)
-                }
-            }
+            return await AVCaptureDevice.requestAccess(for: .audio)
         case .denied, .restricted:
             return false
         @unknown default:

@@ -93,7 +93,6 @@ private final class Trial {
     }
 
     private func finish(_ text: String) {
-        guard !finished else { return }
         let finish = elapsed
         finished = true
         let result: [String: Any] = [
