@@ -13,6 +13,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: swift build
-      - run: swift test
+      # Let SwiftPM schedule production and test targets in the same build graph.
+      - run: swift build --build-tests --force-resolved-versions
+      - run: swift test --skip-build --force-resolved-versions
       - run: scripts/bundle-app.sh debug
