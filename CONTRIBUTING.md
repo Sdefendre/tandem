@@ -34,6 +34,8 @@ If you already have an authorized ad-hoc build, run `TANDEM_OUTPUT_DIR="$PWD/dis
 
 For bundle script changes, run `scripts/test-app-only.sh` to [compare the two signed previews](docs/research/app-only-2026-12-25.md) in temporary directories. Start in a checkout without the debug CLI to also verify that `--app-only` leaves it unbuilt.
 
+Run `scripts/test-bundle-guards.sh` to check argument errors and stale or missing products in a disposable directory. See the [debug packaging measurements](docs/research/reuse-debug-2026-12-25.md) for the signed bundle comparison.
+
 ### Focused checks while editing
 
 Run one SwiftPM command at a time per build directory. On a busy Mac, start with `-j 2` and queue additional worktrees. When checking multiple suites with the same build flags and environment, combine their filters in one invocation so SwiftPM plans and builds once.
