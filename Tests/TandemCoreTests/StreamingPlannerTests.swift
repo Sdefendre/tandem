@@ -399,6 +399,33 @@ struct StreamingPlannerTests {
         }
     }
 
+    @Test func providerFailuresGiveSafeGuidanceWithoutRetrying() async throws {
+        let key = "fixture-api-key"
+        for streaming in [true, false] {
+            for (status, guidance) in [(401, "Check the API key"), (429, "Wait before retrying")] {
+                var settings = Settings()
+                settings.streaming = streaming
+                var requests = 0
+                let planner = try planner(settings, apiKey: key) { stub in
+                    requests += 1
+                    #expect(stub.request.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)")
+                    stub.start(status, type: "application/json")
+                    stub.send("private-response: streaming is unsupported. Authorization: Bearer \(key)")
+                    stub.end()
+                }
+                let run = Fixture([])
+                #expect(await !run.run(planner: planner))
+                #expect(requests == 1)
+                #expect(run.actions.isEmpty && run.calls.isEmpty)
+                #expect(run.reason.contains("HTTP \(status)"))
+                #expect(run.reason.contains(guidance))
+                for sensitive in ["private-response", "streaming is unsupported", "Authorization", "Bearer", key] {
+                    #expect(!run.reason.contains(sensitive))
+                }
+            }
+        }
+    }
+
     @Test func unrelatedBadRequestsDoNotDisableStreaming() async throws {
         for (first, message, retry) in [
             (true, "context length exceeded", false),
