@@ -26,6 +26,28 @@ final class CacheFixture {
 
 @MainActor
 struct AXLiveCacheTests {
+    @Test func localTreesSkipRenderingWithoutChangingMaskingOrTargets() {
+        let nodes = [UIAttributes(role: "AXWindow", title: "Form"),
+                     UIAttributes(role: "AXTextField", value: Fake.openAI, focused: true),
+                     UIAttributes(role: "AXMenuItem", title: "Save")]
+        func tree(render: Bool, limit: Int = 160) -> UITree<Int> {
+            UITree(root: 0, countLimit: limit, renderText: render, attributes: { nodes[$0] },
+                   children: { $0 == 0 ? [1, 2] : [] })
+        }
+        let local = tree(render: false), inspection = tree(render: true)
+        #expect(local.lines.isEmpty && local.text.isEmpty)
+        #expect(inspection.text.contains("[REDACTED_API_KEY]"))
+        #expect(inspection.text.contains(#"[e3] AXMenuItem "Save""#))
+        #expect(local.masked == inspection.masked)
+        #expect(local.elements == inspection.elements)
+        #expect(local.descriptions == inspection.descriptions)
+        let short = tree(render: false, limit: 2)
+        #expect(short.incomplete && short.text.isEmpty)
+        #expect(tree(render: true, limit: 2).text.hasPrefix("[UI tree truncated]"))
+        let selection = FocusedSelection.read(in: local) { _ in NSRange(location: 4, length: 0) }
+        #expect(selection == .range(NSRange(location: 4, length: 0)))
+    }
+
     @Test func entriesExpireAfterTTL() async {
         let fixture = CacheFixture()
         _ = await fixture.cache.snapshot(for: 1)

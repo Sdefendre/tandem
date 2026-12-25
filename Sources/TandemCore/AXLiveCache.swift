@@ -229,7 +229,8 @@ public final class AXLiveCache {
     nonisolated static func live(_ pid: pid_t) async -> Snapshot? {
         guard AXIsProcessTrusted() else { return nil }
         guard let window = AXReader.window(of: pid) else { return nil }
-        let tree = UITree(root: window, attributes: AXReader.attributes, children: { AXReader.children($0) })
+        let tree = UITree(root: window, renderText: false, attributes: AXReader.attributes,
+                          children: { AXReader.children($0) })
         return Snapshot(pid: pid, window: window, tree: tree)
     }
 }

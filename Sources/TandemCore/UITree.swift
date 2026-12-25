@@ -29,18 +29,20 @@ struct UITree<Node> {
     var masked = [UIAttributes]()
     var lines = [String]()
     var incomplete = false
-    private var truncated = false
+    private var showTruncationMarker = false
 
     // Keep the marker outside the element IDs and ahead of the planner's text limit.
     var text: String {
-        let rows = truncated ? ["[UI tree truncated]"] + lines : lines
+        let rows = showTruncationMarker ? ["[UI tree truncated]"] + lines : lines
         return rows.joined(separator: "\n")
     }
 
     /// `children` returns nil when the read failed. The tree is `incomplete` when anything was left out:
     /// a failed read, children past `childLimit` or `depthLimit`, the node budget, or cancellation.
+    /// Local lookups and change checks use the same masked nodes without rendering provider text.
     init(root: Node, depthLimit: Int = 10, countLimit: Int = 160, childLimit: Int = 80,
-         attributes: (Node) -> UIAttributes, children: (Node) -> [Node]?) {
+         renderText: Bool = true, attributes: (Node) -> UIAttributes, children: (Node) -> [Node]?) {
+        var truncated = false
         var budget = countLimit
         var visited = 0
         var shown = [(depth: Int, info: UIAttributes, parent: Int)]()
@@ -74,6 +76,7 @@ struct UITree<Node> {
         }
         visit(root, 0, 0)
         if truncated { incomplete = true }
+        showTruncationMarker = renderText && truncated
         // Redact before formatting and truncating, including secrets split across sibling elements
         // or across one element's title and value.
         var fragments = [String](), parents = [Int](), owners = [Int]()
@@ -89,15 +92,16 @@ struct UITree<Node> {
             fields[owners[offset]].append(SecretRedactor.mask(fragments[offset], found))
         }
         for (index, entry) in shown.enumerated() {
-            var line = String(repeating: " ", count: entry.depth) + "[e\(index + 1)] " + entry.info.role
-            if entry.info.focused { line += " focused" }
-            for field in fields[index] { line += " " + String(field.prefix(240)).debugDescription }
             var safe = entry.info
             if !safe.title.isEmpty { safe.title = fields[index].first ?? "" }
             if !safe.value.isEmpty { safe.value = fields[index].last ?? "" }
             if safe.value != entry.info.value { safe.originalValue = entry.info.value }
             if safe.title != entry.info.title { safe.originalTitle = entry.info.title }
             masked.append(safe)
+            guard renderText else { continue }
+            var line = String(repeating: " ", count: entry.depth) + "[e\(index + 1)] " + entry.info.role
+            if entry.info.focused { line += " focused" }
+            for field in fields[index] { line += " " + String(field.prefix(240)).debugDescription }
             lines.append(line)
         }
     }
@@ -138,11 +142,11 @@ enum FocusedSelection: Equatable {
 }
 
 enum AXReader {
-    nonisolated static func snapshot(_ window: WindowReference, includeSelection: Bool) async -> AXSnapshot {
-        let tree = UITree(root: window.element, attributes: attributes, children: treeChildren)
-        let selection = includeSelection ? FocusedSelection.read(in: tree) { node in
+    nonisolated static func snapshot(_ window: WindowReference, forInspection: Bool) async -> AXSnapshot {
+        let tree = UITree(root: window.element, renderText: forInspection, attributes: attributes, children: treeChildren)
+        let selection: FocusedSelection = forInspection ? .unavailable : FocusedSelection.read(in: tree) { node in
             selectedRange(read(node, kAXSelectedTextRangeAttribute))
-        } : .unavailable
+        }
         return AXSnapshot(tree: tree, selection: selection)
     }
 
