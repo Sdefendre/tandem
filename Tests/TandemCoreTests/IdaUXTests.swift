@@ -12,6 +12,14 @@ struct IdaUXTests {
         #expect(long.hasSuffix("focused control"))
     }
 
+    @Test func repeatedSpellingLookupsKeepNumericComponentsAndAmbiguity() {
+        let nearby = NearbySpelling("Task_01_2 Task_0_12 Run_3 Run3 Build_42")
+        #expect(nearby.correct("task01_2") == "Task_01_2")
+        #expect(nearby.correct("run3") == "run3")
+        #expect(nearby.correct("task01_2 build42 task0_12") == "Task_01_2 Build_42 Task_0_12")
+        #expect(nearby.correct("task012 run3 task1_2") == "task012 run3 task1_2")
+    }
+
     @Test func preserveNumbersAndOrdinaryPhrases() {
         let nearby = NearbySpelling("sam2@example.com PR_1234 saveFile userID openWindow")
         for text in ["sam1@example.com", "PR_1235", "save file", "user id", "open window"] {
