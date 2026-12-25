@@ -28,6 +28,8 @@ import Foundation
             ("dense-paragraph", many, paragraph, 1),
             ("dense-long", many, String(repeating: paragraph, count: 11), 1),
             ("digits", many, String(repeating: "please review number 1045 tomorrow ", count: 40), 1),
+            ("single-number", (1...96).map { "WidgetName\($0)" }.joined(separator: " "), "widgetname1", 60),
+            ("single-name", many, "gethub", 60),
             ("unbroken", labels, String(repeating: "a", count: 2000), 1)
         ]
         let filter = CommandLine.arguments.dropFirst()

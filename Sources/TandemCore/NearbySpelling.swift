@@ -35,10 +35,10 @@ struct NearbySpelling {
         let digits: [Substring]
         let compound: Bool
 
-        init(_ token: String) {
+        init(_ token: String, digits: [Substring]? = nil) {
             self.token = token
             key = NearbySpelling.key(token)
-            digits = token.split { !$0.isNumber }
+            self.digits = digits ?? token.split { !$0.isNumber }
             compound = token.contains("_") || token.dropFirst().contains(where: \.isUppercase)
         }
     }
@@ -73,9 +73,8 @@ struct NearbySpelling {
     func correct(_ text: String) -> String {
         guard !tokens.isEmpty, text.count <= 2000 else { return text }
         let words = text.matches(of: /[\p{L}\p{N}_+.-]+@[\p{L}\p{N}.-]+\.\p{L}+|[\p{L}\p{N}_]+/)
-        // Both exact and near matches require the same first normalized character.
-        // Index once per correction, only if some phrase needs matching.
-        lazy var byInitial = Dictionary(grouping: tokens.map(Candidate.init), by: { $0.key.first })
+        // For repeated lookups, index by the initial shared by exact and near matches.
+        lazy var byInitial = Dictionary(grouping: tokens.map { Candidate($0) }, by: { $0.key.first })
         var result = "", start = text.startIndex
         for (index, word) in words.enumerated() where word.range.lowerBound >= start {
             for length in [3, 2, 1] where index + length <= words.count {
@@ -87,10 +86,19 @@ struct NearbySpelling {
                 else { continue }
                 let key = Self.key(phrase)
                 guard key.count >= 4, length > 1 || !Self.ordinary(phrase.lowercased()) else { continue }
-                guard let candidates = byInitial[key.first] else { continue }
                 // Preserve every numeric component, including leading zeroes and boundaries.
                 let digits = phrase.split { !$0.isNumber }
-                let eligible = candidates.filter { $0.digits == digits }
+                let eligible: [Candidate]
+                if words.count == 1, !digits.isEmpty {
+                    // A single word cannot reuse the index. Discard numeric mismatches first.
+                    eligible = tokens.compactMap { token in
+                        let components = token.split { !$0.isNumber }
+                        return components == digits ? Candidate(token, digits: components) : nil
+                    }
+                } else {
+                    guard let candidates = byInitial[key.first] else { continue }
+                    eligible = candidates.filter { $0.digits == digits }
+                }
                 let exact = eligible.filter { $0.key == key }
                 // An exact match to a plain Title-Case label prevents falling through to a
                 // fuzzy compound identifier, while still staying unchanged itself.
