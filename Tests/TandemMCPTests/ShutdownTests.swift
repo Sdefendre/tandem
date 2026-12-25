@@ -107,9 +107,16 @@ struct ShutdownTests {
     @Test func cancellationWakesTheModalLoopAndDeniesALateApprove() async {
         // Exercise the same nested run-loop mode without showing or clicking a real dialog.
         let mode = RunLoop.Mode.modalPanel.rawValue as CFString
+        let (readiness, worker) = AsyncStream<Void>.makeStream()
+        let entered = DispatchSemaphore(value: 0)
+        defer { entered.signal() } // Release the worker even if the dialog never opens.
         var aborted = false
         let pending = Task {
-            await ApprovalDialog.runModal {
+            // Keep worker startup outside the modal loop's two-second deadline.
+            var ready = readiness.makeAsyncIterator()
+            _ = await ready.next()
+            return await ApprovalDialog.runModal {
+                CFRunLoopPerformBlock(CFRunLoopGetMain(), mode) { entered.signal() }
                 let timer = Timer(fire: .distantFuture, interval: 0, repeats: false) { _ in }
                 RunLoop.main.add(timer, forMode: .modalPanel)
                 defer { timer.invalidate() }
@@ -121,10 +128,11 @@ struct ShutdownTests {
                 CFRunLoopStop(CFRunLoopGetMain())
             }
         }
-        // Start cancellation off-main once the modal loop is pumping. A busy shared
-        // queue can otherwise delay the worker past the two-second timeout.
-        CFRunLoopPerformBlock(CFRunLoopGetMain(), mode) {
-            Thread.detachNewThread { pending.cancel() }
+        Thread.detachNewThread {
+            worker.yield()
+            worker.finish()
+            entered.wait()
+            pending.cancel()
         }
         let approved = await pending.value
         #expect(aborted)
