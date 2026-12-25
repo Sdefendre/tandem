@@ -149,15 +149,17 @@ struct SettingsView: View {
                     HStack {
                         Text("Show or hide panel")
                         Spacer()
-                        Text(model.isRecordingHotKey ? "Type a shortcut…" : model.hotKey.label).monospaced()
+                        Text(model.isRecordingHotKey ? "Type a shortcut…" : (model.hotKey?.label ?? "None")).monospaced()
                         Button(model.isRecordingHotKey ? "Cancel" : "Record") {
                             if model.isRecordingHotKey { model.cancelHotKeyRecording() } else { model.recordHotKey() }
                         }
-                        Button("Reset") { model.resetHotKey() }.disabled(model.hotKey == HotKeySpec())
+                        Button("Reset") { model.resetHotKey() }
+                            .disabled(model.isRecordingHotKey || model.hotKey == HotKeySpec())
                     }
                     .accessibilityElement(children: .contain)
-                    if let error = model.hotKeyError {
+                    if !model.isRecordingHotKey, let error = model.hotKeyError {
                         Text(error).font(.caption).foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Text("Press Esc twice within a second to stop a running task from any app.")
                         .font(.caption).foregroundStyle(.secondary)

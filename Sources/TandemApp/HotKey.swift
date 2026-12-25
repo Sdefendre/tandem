@@ -42,37 +42,49 @@ struct HotKeySpec: Codable, Equatable, Sendable {
 
 /// One app-wide Carbon hot key. Works without Accessibility access.
 @MainActor
-enum HotKey {
-    static var onPress: () -> Void = {}
-    private static var ref: EventHotKeyRef?
-    private static var handlerInstalled = false
+final class HotKey {
+    static let shared = HotKey(install: installHandler, acquire: acquireKey)
+    enum Failure { case handler, unavailable }
 
-    /// Replaces the current registration. On failure nothing is registered.
-    static func register(_ spec: HotKeySpec) -> Bool {
-        installHandler()
-        unregister()
+    var onPress: () -> Void = {}
+    private let install: @MainActor () -> Bool
+    private let acquire: @MainActor (HotKeySpec) -> (() -> Void)?
+    private var handlerInstalled = false
+    private var release: (() -> Void)?
+
+    init(install: @escaping @MainActor () -> Bool, acquire: @escaping @MainActor (HotKeySpec) -> (() -> Void)?) {
+        self.install = install
+        self.acquire = acquire
+    }
+
+    func register(_ spec: HotKeySpec) -> Failure? {
+        if !handlerInstalled {
+            guard install() else { return .handler }
+            handlerInstalled = true
+        }
+        // Keep the old shortcut live until Carbon has accepted the replacement.
+        guard let releaseNew = acquire(spec) else { return .unavailable }
+        release?()
+        release = releaseNew
+        return nil
+    }
+
+    private static func acquireKey(_ spec: HotKeySpec) -> (() -> Void)? {
         var newRef: EventHotKeyRef?
         let id = EventHotKeyID(signature: 0x544E_444D, id: 1) // 'TNDM'
         guard RegisterEventHotKey(spec.keyCode, spec.modifiers, id, GetApplicationEventTarget(), 0, &newRef) == noErr,
-              let newRef else { return false }
-        ref = newRef
-        return true
+              let newRef else { return nil }
+        return { _ = UnregisterEventHotKey(newRef) }
     }
 
-    static func unregister() {
-        if let ref { _ = UnregisterEventHotKey(ref) }
-        ref = nil
-    }
-
-    private static func installHandler() {
-        guard !handlerInstalled else { return }
+    private static func installHandler() -> Bool {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        handlerInstalled = InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &type, nil, nil) == noErr
+        return InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &type, nil, nil) == noErr
     }
 }
 
 private func hotKeyHandler(_: EventHandlerCallRef?, _: EventRef?, _: UnsafeMutableRawPointer?) -> OSStatus {
-    Task { @MainActor in HotKey.onPress() }
+    Task { @MainActor in HotKey.shared.onPress() }
     return noErr
 }
 

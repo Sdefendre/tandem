@@ -45,7 +45,7 @@ private struct MenuContent: View {
     let model: AppModel
 
     var body: some View {
-        Button("Show or Hide Tandem  \(model.hotKey.label)") { model.togglePanel() }
+        Button("Show or Hide Tandem" + (model.hotKey.map { "  \($0.label)" } ?? "")) { model.togglePanel() }
         Button("Dictate a Task") {
             model.showPanel()
             model.toggleListening()
