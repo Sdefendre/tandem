@@ -3,7 +3,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 configuration="${1:-release}"
 case "$configuration" in debug|release) ;; *) echo 'Expected debug or release' >&2; exit 2 ;; esac
-swift build -c "$configuration" -j 2
+products=(TandemApp TandemScript)
+if [[ $# -gt 2 || ( $# -eq 2 && "${2:-}" != --app-only ) ]]; then
+    echo 'Usage: scripts/bundle-app.sh [debug|release [--app-only]]' >&2
+    exit 2
+fi
+if [[ "${2:-}" == --app-only ]]; then
+    # SwiftPM selects just the last --product if the option is repeated.
+    for name in "${products[@]}"; do
+        swift build -c "$configuration" -j 2 --product "$name"
+    done
+else
+    swift build -c "$configuration" -j 2
+fi
 bin="$(swift build -c "$configuration" --show-bin-path)"
 destination="${TANDEM_OUTPUT_DIR:-$PWD/dist}"
 identity="${TANDEM_SIGN_IDENTITY:--}"
@@ -12,7 +24,7 @@ stage=$(mktemp -d "$destination/.stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Tandem.app"
 mkdir -p "$app/Contents/MacOS"
-for name in TandemApp TandemScript; do
+for name in "${products[@]}"; do
     install -m 755 "$bin/$name" "$app/Contents/MacOS/$name"
 done
 cat > "$app/Contents/Info.plist" <<'PLIST'
