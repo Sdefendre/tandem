@@ -7,12 +7,14 @@ import TandemMCP
 struct CLI {
     static let usage = """
     tandem --permissions
+    tandem --list-tools
     tandem mcp [--tools NAME,NAME] [--vision]
     tandem vision-bench [--base-url URL] [--model NAME] [--max-edges 448,768,1280] [--frames 5]
     tandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision | --live-vision] [--no-stream] [--timings]
            [--live-fps 2] [--live-max-edge 768] [--live-threshold 8] [--live-quality 0.75]
            [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] "goal"
     Live vision is read-only and loopback-only. Inspect one window and review each image.
+    --list-tools prints all planner tools and their required arguments offline.
     Agent runs write JSONL to stdout. Use a terminal for interactive review. No blanket approval.
     mcp (macOS 15+) uses JSON-RPC on stdio and logs to stderr. --tools limits calls and never enables done.
     Include get_ui_tree in --tools for press, set_value, highlight or screenshot.
@@ -179,6 +181,13 @@ struct CLI {
 
     @MainActor static func main() async {
         var args = CommandLine.arguments.dropFirst()
+        if args.first == "--list-tools" {
+            guard args.count == 1 else { say(usage); exit(2) }
+            for tool in Tool.all {
+                print("\(tool.name)(\(tool.requiredArguments.joined(separator: ", ")))")
+            }
+            return
+        }
         if args.first == "--permissions" { Permissions.report(); return }
         if args.first == "mcp" { exit(await serveMCP(args.dropFirst())) }
         let benchmark = args.first == "vision-bench"
