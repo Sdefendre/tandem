@@ -27,7 +27,8 @@ struct PendingApproval: Identifiable {
 @MainActor @Observable
 final class AppModel {
     private(set) var settings: AgentSettings
-    private(set) var hotKey: HotKeySpec
+    private(set) var hotKey: HotKeySpec?
+    private let shortcut: HotKey
     var guideOnly = false {
         didSet { if oldValue != guideOnly { draftPointer = nil; Agent.resetLocalHistory() } }
     }
@@ -111,14 +112,13 @@ final class AppModel {
         static let hotKey = "hotKey"
     }
 
-    init(defaults: UserDefaults = .standard, replies: SpokenReplies = SpokenReplies()) {
+    init(defaults: UserDefaults = .standard, replies: SpokenReplies = SpokenReplies(), shortcut: HotKey = .shared) {
+        self.shortcut = shortcut
         self.replies = replies
         self.defaults = defaults
         runAfterSpeaking = defaults.object(forKey: Keys.runAfterSpeaking) as? Bool ?? true
         settings = defaults.data(forKey: Keys.settings)
             .flatMap { try? JSONDecoder().decode(AgentSettings.self, from: $0) } ?? AgentSettings()
-        hotKey = defaults.data(forKey: Keys.hotKey)
-            .flatMap { try? JSONDecoder().decode(HotKeySpec.self, from: $0) } ?? HotKeySpec()
     }
 
     var panel: FloatingPanel {
@@ -131,10 +131,7 @@ final class AppModel {
 
     func launch() {
         NSApp.setActivationPolicy(.accessory)
-        HotKey.onPress = { [weak self] in self?.hotKeyPressed() }
-        if !HotKey.register(hotKey) {
-            hotKeyError = "\(hotKey.label) is taken by another app. Record a different shortcut."
-        }
+        startHotKey()
         installEscapeMonitors()
         installTakeoverMonitor()
         AXLiveCache.shared.startObserving()
@@ -145,6 +142,8 @@ final class AppModel {
 
     /// During a run the shortcut starts or cancels a spoken correction. Otherwise it shows or hides the panel.
     func hotKeyPressed() {
+        // Pressing the existing binding while recording keeps it without toggling the panel.
+        if isRecordingHotKey { return cancelHotKeyRecording() }
         guard isRunning else { return togglePanel() }
         showPanel()
         toggleListening()
@@ -711,10 +710,15 @@ final class AppModel {
         if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }
     }
 
+    func startHotKey() {
+        shortcut.onPress = { [weak self] in self?.hotKeyPressed() }
+        let saved = defaults.data(forKey: Keys.hotKey)
+            .flatMap { try? JSONDecoder().decode(HotKeySpec.self, from: $0) } ?? HotKeySpec()
+        setHotKey(saved, save: false)
+    }
+
     func recordHotKey() {
         guard recorder == nil else { return }
-        HotKey.unregister() // otherwise the current shortcut fires instead of being recorded
-        hotKeyError = nil
         isRecordingHotKey = true
         recorder = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let cancelled = event.keyCode == escapeKeyCode
@@ -735,18 +739,25 @@ final class AppModel {
         if let recorder { NSEvent.removeMonitor(recorder) }
         recorder = nil
         isRecordingHotKey = false
-        setHotKey(spec ?? hotKey)
+        if let spec { setHotKey(spec) }
         if rejected { hotKeyError = "Use ⌃ or ⌘ with a key. Esc is reserved for stopping." }
     }
 
-    private func setHotKey(_ spec: HotKeySpec) {
-        if HotKey.register(spec) {
+    private func setHotKey(_ spec: HotKeySpec, save: Bool = true) {
+        if hotKey?.keyCode == spec.keyCode && hotKey?.modifiers == spec.modifiers {
+            hotKeyError = nil
+            return
+        }
+        let status = hotKey.map { "\($0.label) is still active." } ?? "No shortcut is active."
+        switch shortcut.register(spec) {
+        case .handler:
+            hotKeyError = "Tandem couldn't install the shortcut handler. \(status) Try again or restart Tandem."
+        case .unavailable:
+            hotKeyError = "\(spec.label) is unavailable. \(status) Try another shortcut."
+        case nil:
             hotKey = spec
             hotKeyError = nil
-            if let data = try? JSONEncoder().encode(spec) { defaults.set(data, forKey: Keys.hotKey) }
-        } else {
-            hotKeyError = "\(spec.label) is unavailable. Try another shortcut."
-            _ = HotKey.register(hotKey)
+            if save, let data = try? JSONEncoder().encode(spec) { defaults.set(data, forKey: Keys.hotKey) }
         }
     }
 }

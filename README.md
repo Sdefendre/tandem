@@ -76,6 +76,8 @@ In **Settings → Provider → Locals preset**, choose the model you started, th
 
 ### Using the panel
 
+To change the panel shortcut, choose **Settings → Shortcut → Record**. If macOS rejects a combination, Settings shows which shortcut remains active. If Tandem cannot install its shortcut handler, use the menu bar to show the panel and try **Reset** or restart Tandem.
+
 Open Tandem again to show the panel. Choose **Guide** to inspect the front window and point to controls without changing them. **Act** enables the task tools and their approval prompts. Press **Command–D** or click the microphone, say “Can you open my calendar?” and pause. With **Run After Speaking** enabled by default, Tandem waits for about 400 ms of quiet on device. A trailing word like “and” or an unfinished clause can extend the wait to 700 ms. Server recognition always waits 700 ms. Each microphone activation uses one request. Automatic runs and spoken corrections wait for Apple’s final transcript. Normal approval prompts still apply.
 
 A pause after a complete phrase can end your turn. To give yourself more time, run `defaults write com.sdefendre.Tandem SpeechSilenceMilliseconds -int 700` and restart Tandem. On-device waits are clamped to 350–700 ms. Missing or invalid settings use 400 ms. To restore the default, run `defaults delete com.sdefendre.Tandem SpeechSilenceMilliseconds` and restart.
