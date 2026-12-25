@@ -187,37 +187,33 @@ extension IdaUXTests {
         #expect(planner.heard == ["get hub", "GitHub"])
     }
 
+    @MainActor private func spellingSession(for tree: AXLiveCache.Snapshot) async throws -> (DictationPreload, AXLiveCache) {
+        // Await the fixture read and keep it fresh regardless of how long the test runner is busy.
+        let instant = ContinuousClock.now
+        let cache = AXLiveCache(cachesUnobserved: true, now: { instant },
+                                focused: { (tree.pid, WindowID(tree.window)) }, read: { _ in tree })
+        _ = await cache.snapshot(for: tree.pid)
+        try #require(cache.cached(tree.pid) != nil)
+        let session = DictationPreload(cache: cache, now: { instant }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        session.start()
+        return (session, cache)
+    }
+
     @MainActor @Test func spellingExcludesSecureAndMaskedFields() async throws {
         let tree = snapshot([UIAttributes(role: "AXStaticText", value: "fetchData"),
                              UIAttributes(role: "AXTextField", value: "Katelyn", secure: true),
                              UIAttributes(role: "AXStaticText", value: "GitHub sk-" + String(repeating: "x", count: 32))])
         #expect(tree.tree.masked.last?.originalValue != nil)
-        // Main-actor contention must not age the snapshot past the routing TTL.
-        let instant = ContinuousClock.now
-        let cache = AXLiveCache(cachesUnobserved: true, now: { instant },
-                                focused: { (tree.pid, WindowID(tree.window)) },
-                                read: { _ in tree })
-        let session = DictationPreload(cache: cache, now: { instant }, pointer: { .zero }, hitTest: { _, _, _ in nil })
-        session.start()
+        let (session, _) = try await spellingSession(for: tree)
         defer { session.finish(.cancelled) }
-        for _ in 0..<100 where cache.cached(tree.pid) == nil { await Task.yield() }
-        try #require(cache.cached(tree.pid) != nil)
         #expect(session.spelled("fetch data") == "fetchData")
         #expect(session.spelled("kaitlin get hub") == "kaitlin get hub")
     }
 
     @MainActor @Test func spellingRequiresCurrentWindow() async throws {
         let tree = snapshot([UIAttributes(role: "AXTextField", value: "Katelyn", focused: true)])
-        let instant = ContinuousClock.now
-        let cache = AXLiveCache(cachesUnobserved: true, now: { instant },
-                                focused: { (tree.pid, WindowID(tree.window)) },
-                                read: { _ in tree })
-        let session = DictationPreload(cache: cache, now: { instant }, pointer: { .zero },
-                                       hitTest: { _, _, _ in nil })
-        session.start()
+        let (session, cache) = try await spellingSession(for: tree)
         defer { session.finish(.cancelled) }
-        for _ in 0..<100 where cache.cached(tree.pid) == nil { await Task.yield() }
-        try #require(cache.cached(tree.pid) != nil)
         #expect(session.spelled("kaitlin") == "Katelyn")
         cache.invalidate()
         #expect(session.spelled("kaitlin") == "kaitlin")
