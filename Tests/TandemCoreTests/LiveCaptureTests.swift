@@ -1,7 +1,6 @@
 import ApplicationServices
 import CoreVideo
 import Foundation
-import ImageIO
 import ScreenCaptureKit
 import Testing
 @testable import TandemCore
@@ -35,19 +34,17 @@ struct LiveCaptureTests {
         #expect(throws: AgentError.windowChanged) { try own.uniqueMatch(in: [own]) }
     }
 
-    @Test func queuedFramesKeepOnlyTheNewestSelectedJPEG() async throws {
+    @Test func queuedChangesKeepOnlyTheNewestSelection() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync {
             try output.process(buffer(32), at: 1)
             try output.process(buffer(200), at: 2)
             try output.process(buffer(200), at: 3)
         }
-        let frame = try await output.next(after: 0)
-        #expect(frame.capturedAt == 2)
-        let source = try #require(CGImageSourceCreateWithData(frame.jpeg as CFData, nil))
-        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        #expect(image.width == 130 && image.height == 72)
-        #expect(frame.size == FrameSize(width: image.width, height: image.height))
+        let selection: FrameOutput.Selection = try await output.next(after: 0)
+        #expect(selection.capturedAt == 2)
+        #expect(selection.selectionMS.isFinite && selection.selectionMS >= 0)
+        #expect(try await output.nextSelected(after: selection.capturedAt) == nil)
         await output.finish()
     }
 
@@ -73,7 +70,7 @@ struct LiveCaptureTests {
     @Test func timeoutClosesTheSourceAndReleasesTheWait() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
         try output.queue.sync { try output.process(buffer(32), at: 1) }
-        // The unread image is still buffered, but its capture time predates the request.
+        // The unread signal is still buffered, but its capture time predates the request.
         await #expect(throws: AgentError.frameTimeout) { try await output.next(after: 2, timeout: .milliseconds(10)) }
         await #expect(throws: AgentError.frameTimeout) { try await output.latest() }
         await #expect(throws: AgentError.frameTimeout) { try await output.next(after: 2) }
@@ -102,7 +99,7 @@ struct LiveCaptureTests {
 
     @Test func cancellingARegisteredWaitAllowsAnotherRead() async throws {
         let output = FrameOutput(options: LiveVisionOptions(), onFailure: { _ in })
-        await withThrowingTaskGroup(of: LiveFrame.self) { group in
+        await withThrowingTaskGroup(of: FrameOutput.Selection.self) { group in
             // The second reader's rejection proves the other wait is registered.
             for _ in 0..<2 {
                 group.addTask { try await output.next(after: 0) }

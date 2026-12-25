@@ -162,8 +162,7 @@ final class LiveObservation: LiveSource {
         guard let frame = try await output.nextSelected(after: lastTaken) else { return nil }
         try await validate()
         guard let session, let window = session.target.element else { throw AgentError.windowChanged }
-        // The stream may hold a selected JPEG from an earlier turn. Use it only as a change
-        // signal. Capture the pixels for transmission between two reads of this same window.
+        // The stream signals a change. Capture pixels between two reads of this same window.
         let reviewed = try await Self.freshFrame(window: session.target.bounds, quality: options.jpegQuality,
             selectionMS: frame.selectionMS, masks: {
                 try await self.validate()

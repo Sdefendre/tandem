@@ -4,7 +4,7 @@ Live vision is an opt-in, read-only feature for macOS 15 or newer. It sends sele
 
 In the menu-bar app, open Settings and turn on **Live local window vision**. It enables the in-app screenshot option, still requires macOS Screen Recording access, only accepts a loopback provider, and exposes frame rate, maximum edge, and change-threshold controls. Tandem can guide you to an observed control in this mode. It cannot click, type, launch apps, or otherwise change your Mac.
 
-The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. The buffered stream image never goes to the provider. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
+The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. The stream queues only the time of the selected frame and the selection latency. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
 
 ## Start a local model
 
@@ -69,7 +69,7 @@ The agent needs a model and chat template that support tool calls as well as ima
 | `--live-threshold` | 8 | 1 to 255 luma levels of mean absolute difference per tile |
 | `--live-quality` | 0.75 | 0 to 1 JPEG quality |
 
-ScreenCaptureKit omits the cursor. Tandem compares a 64 × 64 luma grid in 8 × 8 tiles against the last selected frame. It selects the first complete frame and any frame where a tile meets the threshold. Minor changes may go undetected. Only the newest pending JPEG waits for review.
+ScreenCaptureKit omits the cursor. Tandem compares a 64 × 64 luma grid in 8 × 8 tiles against the last selected frame. It selects the first complete frame and any frame where a tile meets the threshold. Minor changes may go undetected. Only the newest pending change triggers the next fresh capture for review.
 
 A `screenshot` call uses a pending change to trigger a fresh capture. If there is no pending change, Tandem restarts capture on the same window so even a static scene can supply a new complete frame. Review the new image separately. If no complete frame arrives within five seconds, Tandem stops.
 

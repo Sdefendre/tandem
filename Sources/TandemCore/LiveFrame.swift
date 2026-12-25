@@ -1,6 +1,6 @@
 import Accelerate
-import CoreImage
-import ImageIO
+import CoreMedia
+import CoreVideo
 import ScreenCaptureKit
 
 typealias CaptureFailure = @MainActor @Sendable (AgentError) -> Void
@@ -27,12 +27,16 @@ struct LiveFrame: Sendable {
 
 // ScreenCaptureKit invokes the sample handler on queue. All selector state stays there.
 final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    /// Only the fresh capture between mask reads can supply pixels for review.
+    struct Selection: Sendable {
+        let capturedAt: UInt64
+        let selectionMS: Double
+    }
+
     let queue = DispatchQueue(label: "tandem.capture")
-    private typealias Frames = AsyncThrowingStream<LiveFrame, Error>
+    private typealias Frames = AsyncThrowingStream<Selection, Error>
     private var channel: (stream: Frames, continuation: Frames.Continuation)? =
         Frames.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private let context = CIContext(options: [.cacheIntermediates: false])
-    private let options: LiveVisionOptions
     private var selector: FrameSelector
     private var latestTime: UInt64 = 0
     private var waitID: UUID?
@@ -41,7 +45,6 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private let onFailure: CaptureFailure
 
     init(options: LiveVisionOptions, onFailure: @escaping CaptureFailure) {
-        self.options = options
         self.onFailure = onFailure
         selector = FrameSelector(threshold: options.threshold)
     }
@@ -65,7 +68,7 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     private func resetFrames(after time: UInt64) {
         guard let channel else { return }
         selector.requireFresh(after: time)
-        // A finished stream can drain its buffered JPEG, and a cancelled one can't accept new frames.
+        // A finished stream can drain its buffered signal, and a cancelled one can't accept new frames.
         channel.continuation.finish()
         self.channel = Frames.makeStream(bufferingPolicy: .bufferingNewest(1))
         waitID = nil
@@ -77,12 +80,12 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         resetFrames(after: latestTime)
     }
 
-    func nextSelected(after time: UInt64) async throws -> LiveFrame? {
+    func nextSelected(after time: UInt64) async throws -> Selection? {
         if time != 0, try await latest() == time { return nil }
         return try await next(after: time)
     }
 
-    func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> LiveFrame {
+    func next(after time: UInt64, timeout: DispatchTimeInterval = .seconds(5)) async throws -> Selection {
         try Task.checkCancellation()
         let id = UUID()
         let (stream, error) = await queued { output -> (Frames?, AgentError?) in
@@ -141,7 +144,7 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         failure = error ?? .captureFailed
         waitID = nil
         latestTime = 0
-        selector = FrameSelector(threshold: options.threshold)
+        selector = FrameSelector(threshold: selector.threshold)
         channel.continuation.finish(throwing: error)
         if let error {
             failureNotification = Task { @MainActor [onFailure] in onFailure(error) }
@@ -159,20 +162,11 @@ final class FrameOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
     }
 
     func process(_ buffer: CVPixelBuffer, at time: UInt64) throws {
-        let size = FrameSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
         let luma = try Self.grid(buffer)
         guard selector.select(luma, at: time) else { return }
-        let selected = mach_absolute_time()
-        let image = CIImage(cvPixelBuffer: buffer)
-        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
-        guard let jpeg = context.jpegRepresentation(of: image, colorSpace: CGColorSpaceCreateDeviceRGB(),
-                                                    options: [quality: options.jpegQuality])
-        else { throw AgentError.captureFailed }
-        let encoded = mach_absolute_time()
-        let frame = LiveFrame(jpeg: jpeg, size: size, capturedAt: time,
-                              selectionMS: Self.ms(time, selected), encodeMS: Self.ms(selected, encoded))
+        let selection = Selection(capturedAt: time, selectionMS: Self.ms(time, mach_absolute_time()))
         latestTime = time
-        channel?.continuation.yield(frame)
+        channel?.continuation.yield(selection)
     }
 
     private static func ms(_ start: UInt64, _ end: UInt64) -> Double {
