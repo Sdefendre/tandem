@@ -272,6 +272,24 @@ struct ChangeCheckTests {
         #expect(report.summary == "1 change: focus moved to button 'OK'")
     }
 
+    @Test func cappedReportsCountEveryChangeButQuoteOnlyDisplayedValues() {
+        let old = (1...80).map { UIAttributes(role: "AXTextField", title: "Label \($0)", value: "old") }
+        let new = old.map { node in var item = node; item.value = "new"; return item }
+        var quoted = [String]()
+        let report = UIDiff.report(window(old), window(new)) { quoted.append($0); return $0 }
+        #expect(report.counts == "80 changes (80 value)")
+        #expect(report.summary.hasSuffix("; and 75 more"))
+        #expect(quoted.filter { $0 == "old" }.count == UIDiff.listLimit)
+        #expect(quoted.filter { $0 == "new" }.count == UIDiff.listLimit)
+    }
+
+    @Test func identicalPartialAndUnknownSnapshotsStillReportUncertainty() {
+        let partial = window([button()], incomplete: true)
+        let unknown = window([UIAttributes(role: "AXButton", identityKnown: false)])
+        #expect(check(partial, partial).summary == UIDiff.partialUnchanged)
+        #expect(check(unknown, unknown).summary == UIDiff.partialUnchanged)
+    }
+
     @Test func identicalSnapshots() {
         let state = window([field("hello", focused: true), button()])
         #expect(check(state, state).summary == "No change detected.")
@@ -379,6 +397,17 @@ struct ChangeCheckTests {
                            window([untitled("c", focused: true), untitled("d")]))
         #expect(report.summary == "2 changes: 2 × text field changed")
         #expect(report.counts == "2 changes (2 changed)")
+    }
+
+    @Test func uniqueValuesMatchAcrossReorderingButDuplicateValuesRemainAmbiguous() {
+        var selected = untitled("unique")
+        selected.selected = true
+        let old = [untitled("duplicate"), untitled("unique"), untitled("duplicate")]
+        let new = [selected, untitled("replaced"), untitled("other")]
+        let report = check(window(old), window(new))
+        #expect(report.counts == "3 changes (1 selected, 2 changed)")
+        #expect(report.summary == "3 changes: text field selected; 2 × text field changed")
+        #expect(check(window(old), window(new, incomplete: true)).summary == UIDiff.partialUnchanged)
     }
 
     @Test func identifierMatchesUntitledControls() {
