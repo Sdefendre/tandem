@@ -699,7 +699,7 @@ public enum Agent {
         var route = try await local.route(localText, settings: settings, choose: choose)
         let matchedLocally = route != nil
         if localText == goal, !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
-           let phrase = await (decision ?? DecisionRouter()).phrase(for: goal) {
+           let phrase = await (decision ?? DecisionRouter()).phrase(for: goal, settings: settings) {
             route = try await local.route(phrase, settings: settings, choose: choose)
         }
         if let route {

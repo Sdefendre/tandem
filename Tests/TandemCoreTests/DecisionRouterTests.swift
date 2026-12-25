@@ -168,6 +168,28 @@ final class DecisionRouterTests {
         #expect(try await prepare().0 is ChatPlanner)
     }
 
+    @Test func restrictedTargetsSkipImpossibleDecisionsButAllowResolvableOnes() async throws {
+        for (tools, goal) in [(["open_app"], "copy that"), (["press"], "focus Notes"),
+                              (["open_app", "press", "wait"], "summarize this")] {
+            settings.allowedTools = Set(tools)
+            #expect(try await prepare(goal).0 is ChatPlanner)
+        }
+        #expect(requests.isEmpty)
+        #expect(providerLookups == 3)
+
+        settings.allowedTools = ["open_app"]
+        response = answer("open_app")
+        let (launch, _) = try await prepare("could you focus the Notes app")
+        #expect(try await launch.next() == .openApp("Notes"))
+        settings.allowedTools = ["press"]
+        response = answer("press")
+        onDecision = { [unowned self] in self.window = snapshot([UIAttributes(role: "AXButton", title: "Save")]) }
+        let (press, _) = try await prepare("tap the Save button")
+        #expect(try await press.next() == .press("e2"))
+        #expect(requests.count == 2)
+        #expect(providerLookups == 3)
+    }
+
     @Test func unconfiguredAndUnsafeRequestsSkipDecision() async throws {
         for key: String? in [nil, "", "  "] {
             #expect(try await prepare(key: key).0 is ChatPlanner)
