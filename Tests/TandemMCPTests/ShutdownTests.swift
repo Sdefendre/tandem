@@ -113,7 +113,8 @@ struct ShutdownTests {
                 let timer = Timer(fire: .distantFuture, interval: 0, repeats: false) { _ in }
                 RunLoop.main.add(timer, forMode: .modalPanel)
                 defer { timer.invalidate() }
-                CFRunLoopRunInMode(CFRunLoopMode(rawValue: mode), 2, false)
+                let result = CFRunLoopRunInMode(CFRunLoopMode(rawValue: mode), 2, false)
+                #expect(result == .stopped)
                 return .alertSecondButtonReturn
             } abort: {
                 aborted = true

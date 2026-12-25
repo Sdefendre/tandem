@@ -23,13 +23,16 @@ enum SecretRedactor {
         pattern: "-----BEGIN [A-Z0-9 ]*" + key + #"(?:[\s\S]*?-----END [A-Z0-9 ]*"# + key + #"|[\s\S]*)"#))
     // Consume proj- and ant- atomically. Counting the prefix as key material can make
     // the first half of a split key look complete.
-    private static let apiKey: Rule = ("API_KEY", try! NSRegularExpression(
-        pattern: start + #"(?:sk-(?:proj-|ant-)?+[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9]{20,}"#
+    private static let apiKeyBody =
+        #"(?:sk-(?:proj-|ant-)?+[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9]{20,}"#
             + #"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{22,}|(?:AKIA|ASIA)[A-Z0-9]{16}"#
             + #"|AIza[0-9A-Za-z_-]{35}|(?:xox[abposre]|xapp)-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}"#
-            + #"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36})"#))
+            + #"|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36})"#
+    private static let ssnBody = #"(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}"#
+    private static let apiKey: Rule = ("API_KEY", try! NSRegularExpression(pattern: start + apiKeyBody))
     private static let ssn: Rule = ("SSN", try! NSRegularExpression(
-        pattern: #"(?<![\d-])(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])"#))
+        pattern: #"(?<![\d-])"# + ssnBody + #"(?![\d-])"#))
+    private static let shortTokenCandidate = try! NSRegularExpression(pattern: apiKeyBody + "|" + ssnBody)
     private static let card: Rule = ("CARD", try! NSRegularExpression(
         pattern: #"(?<![0-9])[0-9](?:[ \-   ]?[0-9]){12,}+(?![0-9])"#))
 
@@ -239,6 +242,12 @@ enum SecretRedactor {
             guard siblings.contains(where: { index in
                 fragments[index].unicodeScalars.contains { $0 == "-" || $0 == "_" || $0 == "A" }
             }) else { return }
+            // Most groups have no possible key or SSN. Check once without outer
+            // boundaries: an adjacent label or digit must not hide a split token.
+            // Only the field-aware scan below decides which fragments to mask.
+            let joined = siblings.map { fragments[$0] }.joined()
+            let range = NSRange(location: 0, length: joined.utf16.count)
+            guard shortTokenCandidate.firstMatch(in: joined, range: range) != nil else { return }
             for first in siblings.indices.dropLast() {
                 let index = siblings[first]
                 let field = fragments[index]
