@@ -27,7 +27,8 @@ class PluginLookupTests(unittest.TestCase):
             return run.trace(home)
 
     def test_only_compiler_summaries_allow_plugin_recovery(self):
-        for response, expected in [("emit-plugin", 0), ("mixed-plugin-error", 1)]:
+        for response, expected in [("emit-plugin", 0), ("color-plugin", 0),
+                                   ("mixed-plugin-error", 1), ("mixed-build-error", 1)]:
             with self.subTest(response=response), tempfile.TemporaryDirectory() as name:
                 work = Path(name).resolve()
                 run.setup(work, "agent-check")

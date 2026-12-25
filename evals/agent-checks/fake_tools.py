@@ -23,6 +23,8 @@ RESPONSES = {
     "emit-plugin": (1, "error: emit-module command failed with exit code 1 (use -v to see invocation)\n"
                     + diagnostic("Test")),
     "mixed-plugin-error": (1, diagnostic("Test") + "\nOther.swift:3: error: invalid redeclaration"),
+    "color-plugin": (1, diagnostic("Test").replace("error: external", "\033[1;31merror: \033[1;39mexternal")),
+    "mixed-build-error": (1, diagnostic("Suite") + "\nCheck.swift:3: error: Build failed due to invalid input"),
     "suite-plugin": (1, diagnostic("Suite")),
     "foreign-plugin": (1, diagnostic("Test", "OtherMacros")),
     "unavailable": (69, "Compiling fixture\n" * 20 + "error: toolchain unavailable"),

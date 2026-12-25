@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -18,6 +19,8 @@ def run(args):
         for line in process.stdout:
             sys.stdout.buffer.write(line)
             sys.stdout.buffer.flush()
+            # CLT can color diagnostics even when the output is piped.
+            line = re.sub(rb"\x1b\[[0-9;]*m", b"", line)
             if (b"error: external macro implementation type 'TestingMacros." in line
                     and b"plugin for module 'TestingMacros' not found" in line):
                 missing = True
@@ -26,7 +29,7 @@ def run(args):
             elif (b"error: SwiftCompile " in line and b"nonzero exit code" in line
                   or line.strip() == (b"error: emit-module command failed with exit code 1 "
                                       b"(use -v to see invocation)")
-                  or b"error: Build failed" in line or line.strip() == b"error: fatalError"):
+                  or line.strip() in (b"error: Build failed", b"error: fatalError")):
                 continue
             elif b"error:" in line:
                 unrelated = True
