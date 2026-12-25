@@ -2,6 +2,22 @@ import Testing
 @testable import TandemCore
 
 struct IdaUXTests {
+    @MainActor @Test func onlyPromptedChoicesNeedGeometryAndTheirLabelsStayMasked() {
+        let label = Fake.openAI
+        let button = UIAttributes(role: "AXButton", title: label)
+        let matches = LocalCommandRouter.candidates(label, in: ["e11": button, "e2": button])
+        #expect(matches.map(\.id) == ["e2", "e11"])
+        var reads = [String]()
+        let choices = LocalCommandRouter.choices(for: matches, app: "Demo") { id in
+            reads.append(id)
+            return id == "e2" ? .zero : nil
+        }
+        #expect(reads == ["e2", "e11"])
+        #expect(choices.first?.hint.hasPrefix("x ") == true)
+        #expect(choices.last?.hint == "Item 2")
+        #expect(choices.allSatisfy { $0.label == "[REDACTED_API_KEY]" })
+    }
+
     @Test func compactReviewKeepsEveryArgumentAndEscape() {
         let review = Action.setValue(id: "e7", value: "Project update").reviewText(compact: true)
         #expect(review == "action: set_value\nelement (2 characters): e7\nvalue (14 characters): Project update")

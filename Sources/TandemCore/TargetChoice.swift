@@ -25,9 +25,10 @@ package struct TargetChoice: Identifiable, Sendable {
 package typealias ChooseTarget = @MainActor ([TargetChoice]) async -> String?
 
 extension LocalCommandRouter {
+    typealias Control = (id: String, info: UIAttributes)
+
     static func candidates(_ label: String, in descriptions: [String: UIAttributes],
-                           app: String, exactRole: String? = nil, allowPrefix: Bool = true,
-                           position: (String) -> CGPoint?) -> [TargetChoice] {
+                           exactRole: String? = nil, allowPrefix: Bool = true) -> [Control] {
         let target = normalized(label)
         guard !target.isEmpty else { return [] }
         // An exact title wins over longer labels. Prefixes only group similar
@@ -44,13 +45,18 @@ extension LocalCommandRouter {
             matches = eligible.filter { name($0.value).hasPrefix(target + " ") }
             if matches.count < 2 { return [] }
         }
-        let hits = matches.sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
+        return matches.map { (id: $0.key, info: $0.value) }
+            .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+    }
+
+    /// Reading frame hints can require multiple AX calls per control. Wait until a prompt is needed.
+    static func choices(for hits: [Control], app: String, position: (String) -> CGPoint?) -> [TargetChoice] {
         return hits.enumerated().map { index, hit in
-            let info = hit.value
-            let hint = hits.count > 1 ? position(hit.key).map {
+            let info = hit.info
+            let hint = position(hit.id).map {
                 "x \($0.x.rounded().formatted()), y \($0.y.rounded().formatted())"
-            } : nil
-            return TargetChoice(id: hit.key, label: SecretRedactor.redact(info.title.isEmpty ? info.value : info.title),
+            }
+            return TargetChoice(id: hit.id, label: SecretRedactor.redact(info.title.isEmpty ? info.value : info.title),
                                 role: info.role, app: app, hint: hint ?? "Item \(index + 1)")
         }
     }
