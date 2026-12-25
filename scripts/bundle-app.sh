@@ -4,19 +4,41 @@ cd "$(dirname "$0")/.."
 configuration="${1:-release}"
 case "$configuration" in debug|release) ;; *) echo 'Expected debug or release' >&2; exit 2 ;; esac
 products=(TandemApp TandemScript)
-if [[ $# -gt 2 || ( $# -eq 2 && "${2:-}" != --app-only ) ]]; then
-    echo 'Usage: scripts/bundle-app.sh [debug|release [--app-only]]' >&2
+if [[ $# -gt 2 || ( $# -eq 2 && "$2" != --app-only && "$2" != --skip-build ) ]]; then
+    echo 'Usage: scripts/bundle-app.sh [debug|release [--app-only|--skip-build]]' >&2
     exit 2
 fi
-if [[ "${2:-}" == --app-only ]]; then
-    # SwiftPM selects just the last --product if the option is repeated.
+if [[ "${2:-}" == --skip-build ]]; then
+    # Reuse SwiftPM's local products only after an unchanged debug build.
+    if [[ "$configuration" != debug ]]; then
+        echo '--skip-build requires debug' >&2
+        exit 2
+    fi
+    bin="$PWD/.build/debug"
     for name in "${products[@]}"; do
-        swift build -c "$configuration" -j 2 --product "$name"
+        inputs=(Package.swift Package.resolved "Sources/$name")
+        if [[ "$name" == TandemApp ]]; then inputs+=(Sources/TandemCore); fi
+        if [[ ! -x "$bin/$name" ]]; then
+            echo "Missing $bin/$name. Build debug first." >&2
+            exit 1
+        fi
+        newer=$(find "${inputs[@]}" -newer "$bin/$name" -print -quit)
+        if [[ -n "$newer" ]]; then
+            echo "$newer is newer than $name. Rebuild without --skip-build." >&2
+            exit 1
+        fi
     done
 else
-    swift build -c "$configuration" -j 2
+    if [[ "${2:-}" == --app-only ]]; then
+        # SwiftPM selects just the last --product if the option is repeated.
+        for name in "${products[@]}"; do
+            swift build -c "$configuration" -j 2 --product "$name"
+        done
+    else
+        swift build -c "$configuration" -j 2
+    fi
+    bin="$(swift build -c "$configuration" --show-bin-path)"
 fi
-bin="$(swift build -c "$configuration" --show-bin-path)"
 destination="${TANDEM_OUTPUT_DIR:-$PWD/dist}"
 identity="${TANDEM_SIGN_IDENTITY:--}"
 mkdir -p "$destination"

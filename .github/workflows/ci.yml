@@ -16,4 +16,4 @@ jobs:
       # Let SwiftPM schedule production and test targets in the same build graph.
       - run: swift build --build-tests --force-resolved-versions
       - run: swift test --skip-build --force-resolved-versions
-      - run: scripts/bundle-app.sh debug
+      - run: scripts/bundle-app.sh debug --skip-build
