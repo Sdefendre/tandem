@@ -33,6 +33,9 @@ jobs:
         run: rm -rf .build
       # Let SwiftPM schedule production and test targets in the same build graph.
       - run: swift build --build-tests --force-resolved-versions
+      - name: Refresh restored product timestamps after verified build
+        if: steps.swiftpm.outputs.cache-hit == 'true'
+        run: touch -c .build/debug/TandemApp .build/debug/TandemScript
       - run: swift test --skip-build --force-resolved-versions
       - run: scripts/bundle-app.sh debug --skip-build
       - name: Seed the SwiftPM cache
