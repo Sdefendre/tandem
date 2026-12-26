@@ -149,7 +149,7 @@ enum AgentLoop {
                     onEvent(.result(action.name, status: result.failed ? .failed : .ok, change: result.change))
                     if Self.isDesktopAction(action) {
                         lastActionSucceeded = !result.failed
-                        evidence.record(result.failed ? nil : result.change)
+                        evidence.record(result)
                     }
                     if case .createNote(let text) = action, !result.failed { createdNoteTexts.insert(text) }
                     try check()
@@ -201,9 +201,14 @@ enum AgentLoop {
         private var lastVerifiedChange: String?
         private var finalActionUnverified = false
 
-        // Record only the report shared with the trail, after any withholding.
-        mutating func record(_ change: ChangeReport?) {
-            if let change, change.hasChanges {
+        // Never copy raw tool output into the completion. Only use a verified
+        // app switch or the change report shared with the trail after withholding.
+        mutating func record(_ result: ActionResult) {
+            guard !result.failed else { finalActionUnverified = true; return }
+            if result.switchedApplication {
+                lastVerifiedChange = "the requested app came to the front."
+                finalActionUnverified = false
+            } else if let change = result.change, change.hasChanges {
                 lastVerifiedChange = SecretRedactor.redact(change.summary)
                 finalActionUnverified = false
             } else {

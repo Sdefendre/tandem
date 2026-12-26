@@ -128,6 +128,25 @@ struct LoopTests {
         #expect(fixture.completion == "Opened Notes.\n\(unverified)")
     }
 
+    @Test @MainActor func launchRequiresAConfirmedSwitchToReportChange() async {
+        for prior: pid_t? in [21, 42, nil] {
+            let fixture = Fixture([])
+            fixture.responses = [ActionResult(frontmostApp: "Private display name", pid: 42, previousPID: prior)]
+            #expect(await fixture.run(planner: LocalFastPathPlanner(.openApp("Notes"))))
+            let evidence = prior == 21 ? "Finished — last verified change: the requested app came to the front." : unverified
+            #expect(fixture.completion == "Opened Notes.\n\(evidence)")
+        }
+    }
+
+    @Test @MainActor func launchEvidenceDoesNotVerifyALaterAction() async {
+        let fixture = Fixture([.openApp("Notes"), .keyCombo("tab"), .done("Done")])
+        fixture.responses = [ActionResult(frontmostApp: "Notes", pid: 42, previousPID: 21)]
+        #expect(await fixture.run())
+        #expect(fixture.results.first?.text == "Verified frontmost: Notes")
+        #expect(fixture.completion == "Done\nFinished — last verified change: the requested app came to the front."
+                + "\nFinal desktop action: no observed change.")
+    }
+
     @Test @MainActor func testUnadvertisedActionCannotExecute() async {
         let fixture = Fixture([.runAppleScript("return 1")])
         fixture.settings.allowedTools = ["list_apps"]

@@ -100,6 +100,20 @@ During on-device Apple Speech dictation, Tandem preloads the front window's Acce
 
 In Act mode, Tandem tries local commands before looking up a provider key. These include shortcuts such as “copy”, scrolling and pressing a uniquely matched control. The usual approval prompts still apply. Simple launch requests such as “Open Calendar” use a local list of known applications. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
 
+### Launcher, routines and clipboard
+
+In the Mac app, switch to **Act** and press **Command–K** in the task panel, click the grid icon or say “Show launcher.” The menu bar also has **Show Launcher**. Press Escape to return to your task. The launcher runs locally in Swift and takes inspiration from [Bloodcast](https://github.com/ChloeVPin/Bloodcast).
+
+- **Find apps.** Type part of a name or initials like `vsc`, move with ↑ and ↓ and press Return. Star an app to favor it. Exact names win, then favorites and match quality, then successful launch counts. Use **Manage → Reset ranking** to clear the counts. Refresh scans the system and user Applications folders, running apps and apps you picked under **Manage → Add app**.
+- **Use your voice.** In the regular task field, say “Open Calculator” or “Open cal.” A unique exact match launches directly. When a partial name matches or multiple copies have the same name, pick a result or click the mic and say its number. Tandem checks the selected app came to the front. Requests outside the local commands can still go to your configured provider.
+- **Start a routine.** Choose **Manage → New routine**, name it `Coding`, then add Codex, Terminal and a project folder. Arrange the steps with the arrows and save. Say “Start coding” or “Run routine coding.” Review the full list before approving. Up to 12 steps can open apps or show folders in Finder, subject to the configured step limit. Stop skips the remaining steps. Completed steps stay in effect.
+- **Recall copied text.** Under **Manage**, turn on **Remember copied text**. Focus an editable field in another app, bring up Tandem and say “Paste the second-to-last thing I copied” or “Paste clip two.” You can also say “Show clipboard history” or use the **Clipboard** tab. Review the text before it replaces the selection. This uses Accessibility and requires a field that supports replacing selected text. Switching fields during review cancels insertion. The system clipboard stays unchanged.
+- **Get a quick answer.** Try “What is 18 plus 4?”, `12 * 8` or “Convert 5 miles to km.” Two-number arithmetic and common length, weight and temperature conversions work without a model. “Open Downloads,” “Open Documents,” “Open Desktop” and “Open Home” open standard Finder folders.
+
+Clipboard history is off by default. When enabled, it samples new copies about every 400 ms and keeps up to 20 distinct plain-text entries of up to 8 KiB each in memory. Rapid copies may be missed. Tandem skips clips marked concealed or transient and recognized secrets. Unmarked passwords and other private text may still be captured. **Clear**, turning history off or quitting removes the history. Clipboard recall does not send entries to the planner, add them to conversation history or read their text aloud. Text inserted into another app can be visible in later window inspections. Favorites, app usage counts, added app paths and routines persist in local preferences. The CLI and MCP server cannot query this history or launch saved routines.
+
+See the [launcher verification notes](docs/research/launcher-2026-12-25.md) for desktop checks and permission coverage.
+
 ### Voice Arrows
 
 Focus the window you want to control. In Act mode, choose **Start Voice Arrows** from the Tandem menu bar icon or the panel’s Act menu. Say “left” or “right and left,” then pause. Wait for the arrows in the pill before speaking again. Tandem restarts Apple Speech after each final transcript. It targets about 350 ms of quiet before asking for the final result. Recognition and microphone restart take additional time.
@@ -132,12 +146,14 @@ With the local Qwen server running on port 18642, use `TANDEM_LOCAL_E2E=1 swift 
 
 The build script stages and verifies the app before installing it. A changed ad-hoc build can invalidate macOS grants even if System Settings still shows the old switches enabled. Use `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh release` to try a separate build. To replace an existing ad-hoc build and keep a backup, set `TANDEM_REPLACE_ADHOC=1`. For ongoing development, set `TANDEM_SIGN_IDENTITY` to a valid code signing identity from your Keychain and use it consistently. Switching signing identities can require fresh approvals.
 
-### If a switch is on but Tandem says “Access needed for this copy”
+Choose **Permissions…** from the menu bar to check the running copy. **Open Task Panel** lets you type commands such as “Open Calculator” or “18 times 4” without granting any access. You can also launch with `--show-panel` to go straight to the panel. Features that need a grant still check for it.
 
-1. Quit Tandem, reopen the build you intend to use, then choose **Permissions…** from the menu bar. Check which rows still need access.
-2. Click **Show this copy in Finder** to locate the running app. In **System Settings → Privacy & Security**, open the affected category. For screen access choose the screen recording list. The system audio only list cannot grant screen access.
-3. If an old Tandem entry remains enabled, remove only that entry and add the copy you located. Approve the macOS request yourself. For microphone and speech, use **Request Access** in Tandem.
-4. Quit and reopen that copy. Verify **Allowed** in Tandem’s Permissions window. The terminal command `.build/debug/tandem --permissions` reports the CLI’s access separately.
+### If access is missing
+
+1. Use **Request Access** for the feature you want. Only you can approve the macOS prompt. For Accessibility and Screen Recording, **No access** means this process cannot use that feature. macOS may have already asked. If the request leaves access unchanged, Tandem offers **Open Settings…** for the rest of this session.
+2. Use **Open Settings…** to check the relevant category in **Privacy & Security**. For screen access, use the screen recording list. The system audio only list cannot grant screen access. A denied microphone or speech request also needs a change in Settings. A restriction imposed by macOS may require an administrator.
+3. If a switch is already on, quit and reopen the exact app shown at the bottom of the window. **Show in Finder** locates it. After a rebuild, if an old Accessibility or Screen Recording entry is still enabled, remove only that stale entry and add the copy you located.
+4. Verify **Allowed** in Tandem’s Permissions window. The terminal command `.build/debug/tandem --permissions` reports the CLI’s access separately.
 
 ### What each permission enables
 
@@ -145,7 +161,7 @@ The build script stages and verifies the app before installing it. A changed ad-
 | --- | --- |
 | Accessibility | Inspect and operate controls, post keyboard and pointer events, observe global Escape presses |
 | Screen Recording | Capture the inspected app’s windows on the main display. Live vision samples one inspected window locally before review. Each image requires approval before transfer |
-| Microphone and Speech Recognition | Transcribe dictation with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
+| Microphone and Speech Recognition | Transcribe dictation, spoken corrections and Voice Arrows with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
 | Automation | macOS may prompt separately for AppleScript control of another app |
 
 Use the onboarding window to check and request access, or go to **System Settings → Privacy & Security**. Grant access only to the app or terminal you intend to use. The CLI and app can have different grants.

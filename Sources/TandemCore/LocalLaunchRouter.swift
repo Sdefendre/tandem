@@ -3,7 +3,7 @@ import Foundation
 /// Narrow offline handling for a spoken or typed request to launch one common
 /// macOS app. This intentionally accepts no paths, URLs, arguments, or follow-up
 /// clauses. Everything outside this grammar remains the planner's responsibility.
-enum LocalLaunchRouter {
+package enum LocalLaunchRouter {
     private static let applications = [
         "app store": "App Store",
         "calendar": "Calendar",
@@ -34,6 +34,10 @@ enum LocalLaunchRouter {
     }
 
     static func action(for request: String) -> Action? {
+        requestedName(request).flatMap { applications[$0] }.map(Action.openApp)
+    }
+
+    package static func requestedName(_ request: String) -> String? {
         var normalized = request
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .lowercased()
@@ -59,6 +63,6 @@ enum LocalLaunchRouter {
             break
         }
         if app.hasSuffix(" app") { app.removeLast(4) }
-        return applications[app].map(Action.openApp)
+        return app.isEmpty ? nil : app
     }
 }

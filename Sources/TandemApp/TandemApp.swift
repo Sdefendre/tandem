@@ -25,10 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Permissions.report()
             exit(0)
         }
-        model.launch()
-        if Permission.accessibility.status == .granted || CommandLine.arguments.contains("--show-panel") {
-            model.showPanel()
-        }
+        model.launch(showPanelImmediately: CommandLine.arguments.contains("--show-panel"))
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -46,6 +43,10 @@ private struct MenuContent: View {
 
     var body: some View {
         Button("Show or Hide Tandem" + (model.hotKey.map { "  \($0.label)" } ?? "")) { model.togglePanel() }
+        Button("Show Launcher") {
+            model.launcher.show()
+            model.showPanel()
+        }.disabled(model.isRunning || model.isListening || model.arrowApp != nil || model.guideOnly || model.settings.liveVision)
         Button("Dictate a Task") {
             model.showPanel()
             model.toggleListening()
@@ -66,6 +67,8 @@ private struct MenuContent: View {
         Divider()
         // Opening a window activates Tandem, which would steal focus from the target mid-task.
         Button("Permissions…") { model.showPermissions() }.disabled(model.isRunning || model.isListening || model.arrowApp != nil)
+        Button("Launcher Settings…") { model.showLauncherSettings() }
+            .disabled(model.isRunning || model.isListening || model.arrowApp != nil)
         Button("Settings…") { model.showSettings() }
             .keyboardShortcut(",")
             .disabled(model.isRunning || model.isListening || model.arrowApp != nil)
@@ -78,6 +81,8 @@ private struct MenuContent: View {
 @MainActor
 final class WindowHost {
     private var windows: [String: NSWindow] = [:]
+
+    func close(_ id: String) { windows[id]?.close() }
 
     func show<Content: View>(_ id: String, title: String, @ViewBuilder content: () -> Content) {
         let window: NSWindow

@@ -42,6 +42,7 @@ final class LocalCommandRouter {
     }
 
     func resetHistory() { last = nil }
+    func rememberLaunch(_ name: String) { last = .open(name) }
 
     func routeLaunch(_ goal: String, settings: Settings) -> Action? {
         guard case .openApp(let name)? = LocalLaunchRouter.permittedAction(for: goal, settings: settings)

@@ -321,6 +321,7 @@ struct VoiceTests {
         partial("Can you open my calendar")
         #expect(!app.isRunning)
         let finish = try #require(source.onFinish)
+        let previousPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let start = ContinuousClock.now
         finish("Can you please open my calculator?")
         #expect(app.isRunning && !app.isListening)
@@ -329,9 +330,12 @@ struct VoiceTests {
         print("Voice fixture final to verified Calculator focus", start.duration(to: .now))
         #expect(!app.isRunning)
         #expect(app.trail.filter { $0.kind == .call }.map(\.detail) == ["Calculator"])
-        #expect(app.trail.last?.detail == "Opened Calculator.\n"
-                + "Finished — no observed change: no desktop action produced a verified UI change.")
-        #expect(NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.calculator")
+        let front = try #require(NSWorkspace.shared.frontmostApplication)
+        #expect(front.bundleIdentifier == "com.apple.calculator")
+        let switched = previousPID != nil && previousPID != front.processIdentifier
+        let evidence = switched ? "Finished — last verified change: the requested app came to the front."
+            : "Finished — no observed change: no desktop action produced a verified UI change."
+        #expect(app.trail.last?.detail == "Opened Calculator.\n" + evidence)
         finish("Open Calendar")
         #expect(!app.isRunning)
     }

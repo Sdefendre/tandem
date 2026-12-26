@@ -164,6 +164,8 @@ public struct ActionResult: Sendable {
     private(set) var screenshot: SecretRedactor.Screenshot?
     public let failed: Bool
     public let change: ChangeReport?
+    /// A verified switch between processes is independent of window text and UI diffs.
+    private(set) var switchedApplication = false
 
     public init(_ text: String, image: Data? = nil, failed: Bool = false, change: ChangeReport? = nil) {
         self.text = text
@@ -175,6 +177,11 @@ public struct ActionResult: Sendable {
     init(_ text: String, screenshot: SecretRedactor.Screenshot) {
         self.init(text)
         self.screenshot = screenshot
+    }
+
+    init(frontmostApp name: String, pid: pid_t, previousPID: pid_t?) {
+        self.init("Verified frontmost: " + name)
+        if let previousPID { switchedApplication = previousPID != pid }
     }
 }
 

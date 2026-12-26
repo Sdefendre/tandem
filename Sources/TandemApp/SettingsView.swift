@@ -145,6 +145,13 @@ struct SettingsView: View {
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
                     }
                 }
+                Section("Launcher") {
+                    HStack {
+                        Text("Apps, routines and clipboard history")
+                        Spacer()
+                        Button("Manage…") { model.showLauncherSettings() }
+                    }
+                }
                 Section("Shortcut") {
                     HStack {
                         Text("Show or hide panel")

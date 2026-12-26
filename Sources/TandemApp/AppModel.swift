@@ -17,6 +17,14 @@ struct PendingApproval: Identifiable {
     let id = UUID()
     let action: Action
     let control = ReviewTarget.title
+    var routine: Routine? = nil
+    var title: String { routine == nil ? action.confirmTitle(control: control) : "Run routine" }
+    var arguments: String {
+        guard let routine else { return action.reviewText(compact: true) }
+        return routine.steps.enumerated().map { index, step in
+            "\(index + 1). \(step.bundleID == nil ? "Finder" : "App") · \(Action.reveal(step.id))"
+        }.joined(separator: "\n")
+    }
     let reason: String
     /// Shown on its own line, outside the truncated reason.
     let disclosure: String?
@@ -75,6 +83,7 @@ final class AppModel {
     /// Spoken corrections the running task has not reached yet. Stop discards them.
     let corrections = Corrections()
     let choice = TargetPrompt()
+    let launcher: Launcher
     /// A prompt arriving mid-utterance must not take ownership of an ongoing correction.
     private(set) var listeningChoiceID: UUID?
     /// Revise stays on screen for the whole run, including while a correction is spoken.
@@ -104,6 +113,7 @@ final class AppModel {
     @ObservationIgnored private var activeScope: ConversationScope?
     @ObservationIgnored private var reviseAfterStopping = false
     private let windows = WindowHost()
+    private let permissionRequests = PermissionRequests()
 
     private enum Keys {
         static let runAfterSpeaking = "runAfterSpeaking"
@@ -112,6 +122,7 @@ final class AppModel {
     }
 
     init(defaults: UserDefaults = .standard, replies: SpokenReplies = SpokenReplies(), shortcut: HotKey = .shared) {
+        launcher = Launcher(defaults: defaults)
         self.shortcut = shortcut
         self.replies = replies
         self.defaults = defaults
@@ -128,13 +139,19 @@ final class AppModel {
         return created
     }
 
-    func launch() {
+    func launch(showPanelImmediately: Bool) {
         NSApp.setActivationPolicy(.accessory)
+        launcher.refresh()
+        launcher.clips.start()
         startHotKey()
         installEscapeMonitors()
         installTakeoverMonitor()
         AXLiveCache.shared.startObserving()
-        if Permission.accessibility.status != .granted { showPermissions() }
+        if showPanelImmediately || Permission.accessibility.status == .granted {
+            showPanel()
+        } else {
+            showPermissions()
+        }
     }
 
     // MARK: Panel
@@ -167,6 +184,7 @@ final class AppModel {
     func hidePanel() {
         replies.interrupt()
         stopListening()
+        launcher.close()
         panelStorage?.orderOut(nil)
     }
 
@@ -192,10 +210,34 @@ final class AppModel {
         targetName = front.localizedName
     }
 
+    func showLauncherSettings() {
+        windows.show("launcher", title: "Tandem Launcher") { LauncherSettings(launcher: self.launcher, form: LauncherForm()) }
+    }
+
+    func toggleLauncher() {
+        guard !isRunning, !isListening, arrowApp == nil, !guideOnly, !settings.liveVision else { return }
+        if launcher.visible { launcher.close() } else { launcher.show() }
+        showPanel()
+    }
+
     func showSettings() {
         windows.show("settings", title: "Tandem Settings") { SettingsView(model: self, form: SettingsForm(model: self)) }
     }
-    func showPermissions() { windows.show("permissions", title: "Tandem Permissions") { PermissionsView() } }
+
+    func showPermissions() {
+        guard !isRunning, !isListening, arrowApp == nil else { return }
+        windows.show("permissions", title: "Tandem Permissions") {
+            PermissionsView(requests: permissionRequests) { [weak self] in
+                self?.openPanelFromPermissions()
+            }
+        }
+    }
+
+    func openPanelFromPermissions() {
+        guard !isRunning, !isListening, arrowApp == nil else { return }
+        windows.close("permissions")
+        showPanel()
+    }
 
     // MARK: Running
 
@@ -221,9 +263,10 @@ final class AppModel {
         }
     }
 
-    func submit() {
+    func submit(_ selected: QuickAction? = nil) {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isRunning, arrowApp == nil else { return }
+        launcher.close()
         replies.interrupt()
         annotations.clear()
         notice = nil
@@ -246,6 +289,30 @@ final class AppModel {
         isStopping = false
         panel.allowsKey = false
         runTask = Task {
+            let local: QuickAction?
+            if let selected { local = selected }
+            else { local = await launcher.match(text, settings: settings) }
+            if let local {
+                // Neither clipboard text nor routine paths belong in a later provider request.
+                activeScope = nil
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(max(1, min(1800, settings.timeoutSeconds))))
+                    self.notice = "Local command timed out."
+                    self.stop()
+                }
+                defer { timeout.cancel() }
+                if case .paste = local, settings.permits("type_text"), !Task.isCancelled {
+                    await handFocusToTarget()
+                }
+                let success = await launcher.run(local, settings: settings, target: target?.processIdentifier,
+                    choose: { items in await self.choice.ask(items) { self.showPanel() } },
+                    review: { action, reason, routine in
+                        await self.requestApproval(action, reason, nil, routine: routine)
+                    }, event: { self.record($0) })
+                runEnded(succeeded: success)
+                if launcher.visible { trail.removeAll(); showPanel() }
+                return
+            }
             // An app launch establishes its own focus. Avoid activating the previous
             // app and waiting for it before opening the app the user asked for.
             if !Agent.handlesLocally(text, settings: settings) {
@@ -481,8 +548,9 @@ final class AppModel {
     // MARK: Approval
 
     /// Suspends the agent until the user decides. Cancellation, Stop or a newer request resolve it as declined.
-    private func requestApproval(_ action: Action, _ reason: String, _ disclosure: String?) async -> Bool {
-        let request = PendingApproval(action: action, reason: reason, disclosure: disclosure)
+    private func requestApproval(_ action: Action, _ reason: String, _ disclosure: String?,
+                                 routine: Routine? = nil) async -> Bool {
+        let request = PendingApproval(action: action, routine: routine, reason: reason, disclosure: disclosure)
         let id = request.id
         let approved = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -549,7 +617,8 @@ final class AppModel {
             return true
         }
         guard let panel = panelStorage, panel.isVisible, window == panel.windowNumber, pending == nil else { return false }
-        hidePanel()
+        if launcher.visible { launcher.close(); focusRequest += 1 }
+        else { hidePanel() }
         return true
     }
 
@@ -599,6 +668,7 @@ final class AppModel {
         replies.interrupt()
         annotations.clear()
         draftPointer = nil
+        launcher.close()
         arrowApp = name
         arrowFeedback = "Say left, right, up or down"
         notice = nil
@@ -710,6 +780,7 @@ final class AppModel {
     func beginListening(with source: any SpeechTranscriber, session: DictationPreload = DictationPreload()) {
         guard !isListening, !isStopping else { return }
         replies.interrupt()
+        launcher.close()
         let correcting = isRunning
         // Keep the editable draft verbatim so a cancelled or empty final result
         // can undo transient partial text without changing its whitespace.
@@ -814,6 +885,7 @@ final class AppModel {
     func updateSettings(_ new: AgentSettings) {
         if !new.speakReplies { replies.interrupt() }
         if settings != new { draftPointer = nil; Agent.resetLocalHistory() }
+        if new.liveVision { launcher.close() }
         settings = new
         if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }
     }

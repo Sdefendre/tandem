@@ -468,19 +468,27 @@ final class MacExecutor: Executor {
             ?? installed.first(where: { FileManager.default.fileExists(atPath: $0.path) })
     }
 
+    // Set only by the native launcher for a single local action. Never taken from a tool argument.
+    var selectedApplication: URL?
+
     private func open(_ name: String) async throws -> ActionResult {
         guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
-        guard let url = Self.applicationURL(named: name), url.pathExtension == "app" else {
+        guard let url = selectedApplication ?? Self.applicationURL(named: name), url.pathExtension == "app" else {
             return failure("Application not found.")
         }
         do {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
+            let previousPID = workspace.frontmostApplication?.processIdentifier
             let app = try await workspace.openApplication(at: url, configuration: config)
+            if selectedApplication != nil, app.bundleURL?.resolvingSymlinksInPath() != url.resolvingSymlinksInPath() {
+                return failure("macOS activated a different copy of the app.")
+            }
             for _ in 0..<30 {
                 try await Task.sleep(for: .milliseconds(100))
                 if workspace.frontmostApplication?.processIdentifier == app.processIdentifier {
-                    return ActionResult("Verified frontmost: " + (app.localizedName ?? name))
+                    return ActionResult(frontmostApp: app.localizedName ?? name,
+                                        pid: app.processIdentifier, previousPID: previousPID)
                 }
             }
             return failure("Opened app but could not verify focus.")
@@ -641,6 +649,21 @@ private final class LiveDesktop: Desktop {
 public enum Agent {
     public static func resetLocalHistory() {
         LocalCommandRouter.shared.resetHistory()
+    }
+
+    /// Only the native panel supplies a pinned bundle or a standard folder. No provider fallback.
+    package static func launch(_ action: Action, bundle: URL? = nil, settings: Settings,
+                               onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
+        let executor = MacExecutor()
+        switch action {
+        case .openApp where bundle != nil: executor.selectedApplication = bundle
+        case .openFolder where bundle == nil: break
+        default: return false
+        }
+        let success = await AgentLoop.run(planner: LocalFastPathPlanner(action), executor: executor,
+                                          settings: settings, onEvent: onEvent, confirm: confirm)
+        if success, case .openApp(let name) = action { LocalCommandRouter.shared.rememberLaunch(name) }
+        return success
     }
 
     public static func handlesLocally(_ request: String, settings: Settings) -> Bool {
