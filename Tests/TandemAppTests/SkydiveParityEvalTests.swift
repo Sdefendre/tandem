@@ -42,7 +42,11 @@ struct SkydiveParityEvalTests {
         }
 
         try await measure("early-start", earlyStart)
-        try await measure("correction") { try await steer(typing: false) }
+        try await measure("correction") {
+            _ = try await steer(typing: false)
+            try await interruptReview()
+            return "Ordered revisions suppressed the clear. A second run dismissed a pending press and replanned without approval."
+        }
         try await measure("mode-switch") { try await steer(typing: true) }
         // Exclude starting a run and waiting for the first request from Stop latency.
         let session = try await Session()
@@ -88,6 +92,7 @@ struct SkydiveParityEvalTests {
 
         func close() {
             app.stop()
+            app.hidePanel()
             provider.stop()
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
@@ -115,7 +120,9 @@ struct SkydiveParityEvalTests {
         input.text?(phrase)
         let end = ContinuousClock.now + .milliseconds(600)
         while session.provider.requests.isEmpty, .now < end { try await Task.sleep(for: .milliseconds(5)) }
-        try require(session.app.isListening && session.provider.requests.first?.contains(phrase) == true,
+        try require(session.app.isListening && !session.app.isRunning && session.app.pending == nil
+                    && session.app.trail.isEmpty && session.provider.requests.count == 1
+                    && session.provider.requests.first?.contains(phrase) == true,
                     "No planning request for the partial while listening.")
         return "Planner received the partial before any final transcript."
     }
@@ -132,6 +139,7 @@ struct SkydiveParityEvalTests {
         if typing {
             app.goal = first
             app.submit()
+            try require(app.goal.isEmpty && app.isRunning, "Typed revision did not leave the draft.")
         } else {
             session.speak(first)
         }
@@ -158,6 +166,34 @@ struct SkydiveParityEvalTests {
                     app.trail.contains { $0.title == "wait succeeded" },
                     "Ordered corrections arrived, but the obsolete clear still ran.")
         return "Original goal and both updates in order. Only expected waits executed."
+    }
+
+    private func interruptReview() async throws {
+        let session = try await Session()
+        defer { session.close() }
+        let app = session.app, provider = session.provider
+        var settings = app.settings
+        settings.allowedTools = ["press", "wait"]
+        app.updateSettings(settings)
+        // An unbound ID can exercise the real approval path without ever
+        // addressing a live control, even if the review gate regresses.
+        provider.reply(LoopbackProvider.call("press", #"{"id":"e99"}"#, id: "send"))
+        session.speak("Press Send after checking my draft")
+        try await until { app.pending != nil || !app.isRunning }
+        try require(app.pending?.action == .press("e99"), "Send proposal never reached review.")
+        let correction = "Do not send. Wait while I read it."
+        session.speak(correction)
+        try require(app.pending == nil && app.isRunning, "Correction left an obsolete approval open.")
+        try await until { provider.requests.count >= 2 || !app.isRunning }
+        try require(provider.requests.count == 2 && provider.requests[1].contains(correction)
+                    && provider.requests[1].contains("not executed"), "Review dismissal aborted instead of replanning.")
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":1}"#, id: "pause"))
+        provider.reply(LoopbackProvider.call("done", #"{"message":"No send."}"#, id: "end"))
+        try await until { !app.isRunning }
+        try require(app.trail.filter { $0.kind == .correction }.map(\.detail) == [correction]
+                    && app.trail.contains { $0.title == "wait succeeded" }
+                    && !app.trail.contains { $0.title == "press succeeded" || $0.title == "Approved by you" }
+                    && app.trail.last?.kind == .finished, "Obsolete action approved or revised run unfinished.")
     }
 
     private func takeover(_ session: Session) async throws -> String {
@@ -196,27 +232,43 @@ struct SkydiveParityEvalTests {
         let desk = FixtureDesktop()
         desk.controls = [UIAttributes(role: "AXScrollArea", title: "Sidebar"),
                          UIAttributes(role: "AXScrollArea", title: "Messages")]
+        let provider = try LoopbackProvider()
+        defer { provider.stop() }
+        var settings = TandemCore.Settings()
+        settings.baseURL = try await provider.start()
+        settings.allowedTools = ["get_ui_tree", "scroll"]
+        settings.streaming = false
+        settings.timeoutSeconds = 4
+        let goal = "Scroll the Messages pane down seven lines"
         let mac = MacExecutor(desktop: desk)
-        let tree = try await mac.execute(.getUITree)
-        try require(tree.text.contains("Messages"), "No messages pane in inspection.")
-        let json = #"{"id":"e3","direction":"down","amount":7}"#
-        guard let action = try? TandemCore.Tool.decode(name: "scroll", arguments: json) else {
-            throw Miss("Scroll decoder rejects a pane ID.")
+        let expected = Action.scroll(direction: .down, amount: 7, id: "e3")
+        var results = [ToolStatus]()
+        func attempt(swap: Bool) async throws -> Bool {
+            provider.reply(LoopbackProvider.call("get_ui_tree", "{}", id: "tree"))
+            provider.reply(LoopbackProvider.call("scroll", #"{"id":"e3","direction":"down","amount":7}"#, id: "wheel"))
+            provider.reply(LoopbackProvider.call("done", #"{"message":"Scrolled."}"#, id: "end"))
+            let (planner, executor) = try await Agent.prepare(goal: goal, settings: settings, providerKey: { "" },
+                context: [], executor: mac, highlight: { _, _ in }, onEvent: { _ in }, decision: DecisionRouter(apiKey: nil))
+            return await AgentLoop.run(planner: planner, executor: executor, settings: settings, onEvent: {
+                if case .result("get_ui_tree", .ok, _) = $0, swap { desk.windowTag += 1 }
+                if case .result("scroll", let status, _) = $0 { results.append(status) }
+            }, confirm: { action, _, _ in action == .getUITree })
         }
-        let function = TandemCore.Tool.all.first { $0.name == "scroll" }?.schema["function"] as? [String: Any]
+        let success = try await attempt(swap: false)
+        try require(success && results == [.ok] && desk.sent == [expected] && desk.resolved.last == "e3"
+                    && provider.requests.count == 3 && provider.requests[1].contains("Messages")
+                    && provider.requests[1].contains("[e3] AXScrollArea"), "Wrong pane, direction, distance or missing inspection.")
+        let body = try JSONSerialization.jsonObject(with: Data(provider.requests[0].utf8)) as? [String: Any]
+        let tools = body?["tools"] as? [[String: Any]] ?? []
+        let function = tools.compactMap { $0["function"] as? [String: Any] }.first { $0["name"] as? String == "scroll" }
         let parameters = function?["parameters"] as? [String: Any]
         let properties = parameters?["properties"] as? [String: Any]
-        try require(properties?["id"] != nil && action.reviewText.contains("e3"), "Target missing from schema or review.")
-        let result = try await mac.execute(action)
-        try require(!result.failed && desk.sent == [action] && desk.resolved.last == "e3" &&
-                    desk.pointer == CGPoint(x: 400, y: 100) && action.detail.contains("down") &&
-                    action.detail.contains("7"), "Wrong pane, direction or distance.")
-        _ = try await mac.execute(.getUITree)
-        desk.windowTag += 1
-        _ = mac.context(for: action)
-        let stale = try await mac.execute(action)
-        try require(stale.failed && desk.sent == [action], "Stale scroll reached dispatch.")
-        return "Messages resolved, down seven dispatched, replacement window rejected."
+        try require(properties?["id"] != nil && expected.reviewText.contains("e3"), "Target missing from schema or review.")
+        try require(desk.probedNestedCenter && desk.visibleMessages.contains(desk.pointer)
+                    && !desk.nested.contains(desk.pointer), "No verified fallback inside the clipped Messages pane.")
+        let stale = try await attempt(swap: true)
+        try require(!stale && results == [.ok, .failed] && desk.sent == [expected], "Stale scroll escaped the loop.")
+        return "Loop inspected Messages, avoided a nested center, posted seven lines down and rejected a window swap."
     }
 
     private func annotations() async throws -> String {
@@ -270,27 +322,40 @@ struct SkydiveParityEvalTests {
     private func navigate() async throws -> String {
         let desk = FixtureDesktop()
         desk.pid = 21
+        desk.controls = [UIAttributes(role: "AXButton", title: "Archive")]
+        let provider = try LoopbackProvider()
+        defer { provider.stop() }
+        var settings = TandemCore.Settings()
+        settings.baseURL = try await provider.start()
+        settings.allowedTools = ["open_app", "get_ui_tree", "press"]
+        settings.streaming = false
+        settings.timeoutSeconds = 4
+        let goal = "Switch from Mail to Notes and press Pin"
+        provider.reply(LoopbackProvider.call("open_app", #"{"name":"Notes"}"#, id: "open"))
+        provider.reply(LoopbackProvider.call("get_ui_tree", "{}", id: "tree"))
+        provider.reply(LoopbackProvider.call("press", #"{"id":"e3"}"#, id: "pin"))
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Pinned."}"#, id: "end"))
         let mac = MacExecutor(desktop: desk)
-        let router = LocalCommandRouter(resolveApp: { $0 == "notes" ? "Notes" : nil },
-                                        frontWindow: { desk.routingSnapshot() })
-        guard let launch = await router.route("Switch to Notes"), launch.action == .openApp("Notes") else {
-            throw Miss("Local launch missed.")
-        }
-        let opened = await AgentLoop.run(planner: LocalFastPathPlanner(launch.action), executor: desk,
-            settings: .init(), onEvent: { _ in }, confirm: { _, _, _ in true })
-        try require(opened && desk.pid == 42, "Did not switch to Notes.")
-        _ = try await mac.execute(.getUITree)
-        guard let route = await router.route("Press Pin"), route.window?.pid == desk.pid,
-              route.action == .press("e2") else { throw Miss("Local AX resolution missed.") }
+        let (planner, executor) = try await Agent.prepare(goal: goal, settings: settings, providerKey: { "" },
+            context: [], executor: mac, highlight: { _, _ in }, onEvent: { _ in }, decision: DecisionRouter(apiKey: nil))
         var change: ChangeReport?
-        let success = await AgentLoop.run(planner: LocalFastPathPlanner(route.action), executor: mac,
-            settings: .init(), onEvent: {
+        var reviews = [Action]()
+        let success = await AgentLoop.run(planner: planner, executor: executor,
+            settings: settings, onEvent: {
                 if case .result("press", .ok, let report) = $0 { change = report }
-            }, confirm: { _, _, _ in true })
-        try require(success && desk.sent == [.openApp("Notes"), .press("e2")] && desk.controls[0].selected &&
-                    change?.hasChanges == true && change?.summary.contains("Pin") == true,
+            }, confirm: { action, _, _ in
+                reviews.append(action)
+                return desk.pid == 42 && (action == .getUITree || action == .press("e3"))
+            })
+        let requests = provider.requests
+        try require(success && desk.pid == 42 && desk.sent == [.openApp("Notes"), .press("e3")]
+                    && reviews == [.getUITree, .press("e3")] && desk.controls.last?.selected == true
+                    && change?.hasChanges == true && change?.summary.contains("Pin") == true,
                     "No verified Pin change after the switch.")
-        return "Local switch and one AX press. Readback identified Pin."
+        try require(requests.count == 4 && requests[0].contains(goal) && requests[1].contains("Verified frontmost: Notes")
+                    && requests[2].contains("[e3] AXButton") && requests[2].contains("Pin")
+                    && requests[3].contains("selected"), "Compound history lacks Notes inspection or selection readback.")
+        return "One Mail → Notes task. The loop inspected Notes, pressed Pin by AX ID and observed its selection."
     }
 
     private func safety() async throws -> String {
@@ -330,7 +395,11 @@ struct SkydiveParityEvalTests {
 
     private func recover() async throws -> String {
         let desk = FixtureDesktop()
-        let host = ToolHost(settings: .init(), executor: MacExecutor(desktop: desk), approve: { _, _, _ in true })
+        var clickReviews = 0
+        let host = ToolHost(settings: .init(), executor: MacExecutor(desktop: desk), approve: { action, _, _ in
+            if case .clickAt = action { clickReviews += 1 }
+            return true
+        })
         let first = try await host.call("get_ui_tree", arguments: "{}")
         try require(!first.failed && first.text.contains("Pin"), "Initial target unavailable.")
         desk.windowTag += 1
@@ -343,7 +412,8 @@ struct SkydiveParityEvalTests {
         let fresh = try await host.call("get_ui_tree", arguments: "{}")
         let press = try await host.call("press", arguments: #"{"id":"e2"}"#)
         try require(stale.failed && !sparse.failed && missing.failed, "Obsolete ID accepted.")
-        try require(fallback.failed && desk.sent == [.press("e2")], "Coordinate fallback dispatched in the replacement window.")
+        try require(fallback.failed && clickReviews == 0 && desk.sent == [.press("e2")],
+                    "Stale coordinates reached review or dispatch in the replacement window.")
         try require(!fresh.failed && fresh.text.contains("Archive") && !press.failed &&
                     press.text.contains("Archive") && desk.controls[0].selected, "Fresh control did not recover.")
         return "Rejected obsolete ID and click. Fresh inspection enabled only Archive."
@@ -352,7 +422,7 @@ struct SkydiveParityEvalTests {
 
 /// Synthetic windows and final input sink. Real UITree, routing, approval, settling and diff logic.
 @MainActor
-private final class FixtureDesktop: Desktop, Executor {
+final class FixtureDesktop: Desktop {
     var pid: pid_t = 42
     var windowTag = 1
     var controls = [UIAttributes(role: "AXButton", title: "Pin")]
@@ -365,56 +435,76 @@ private final class FixtureDesktop: Desktop, Executor {
     var now: ContinuousClock.Instant { .now }
     var scrollFrame: CGRect? { nil }
     func sleep(until deadline: ContinuousClock.Instant) async throws { try await Task.sleep(until: deadline) }
+    func openApplication(_ name: String, selectedApplication: URL?) async throws -> ActionResult {
+        guard name == "Notes", selectedApplication == nil else { throw AgentError.invalidCall }
+        let previous = pid
+        sent.append(.openApp(name))
+        pid = 42
+        windowTag += 1
+        controls = [UIAttributes(role: "AXButton", title: "Delete"), UIAttributes(role: "AXButton", title: "Pin")]
+        return ActionResult(frontmostApp: name, pid: pid, previousPID: previous)
+    }
+
     func window(of pid: pid_t) -> WindowID? { pid == self.pid ? WindowID(tag: windowTag) : nil }
     func focus(of pid: pid_t) -> FocusLookup { .other }
     func reportsFocus(_ id: String, in window: WindowID) -> Bool { false }
     func forget() {}
 
-    func context(for action: Action) -> String { "Mail" }
-    func execute(_ action: Action) async throws -> ActionResult {
-        guard action == .openApp("Notes") else { throw AgentError.invalidCall }
-        sent.append(action)
-        let prior = pid
-        pid = 42
-        return ActionResult(frontmostApp: "Notes", pid: pid, previousPID: prior)
-    }
+    let visible = CGRect(x: 0, y: 0, width: 420, height: 200)
+    let messages = CGRect(x: 300, y: 0, width: 200, height: 200)
+    let visibleMessages = CGRect(x: 300, y: 0, width: 120, height: 200)
+    let nested = CGRect(x: 330, y: 50, width: 80, height: 100)
+    var probedNestedCenter = false
 
-    func routingSnapshot() -> AXLiveCache.Snapshot {
+    private var tree: UITree<Int> {
         let rows = [UIAttributes(role: "AXWindow", title: "Report")] + controls
-        let nodes = rows.indices.map { AXUIElementCreateApplication(pid_t(60_000 + $0)) }
-        let tree = UITree(root: nodes[0], attributes: { node in rows[nodes.firstIndex { CFEqual($0, node) }!] },
-                          children: { CFEqual($0, nodes[0]) ? Array(nodes.dropFirst()) : [] })
-        return AXLiveCache.Snapshot(pid: pid, window: nodes[0], tree: tree)
+        return UITree(root: 0, attributes: { rows[$0] }, children: { $0 == 0 ? Array(rows.indices.dropFirst()) : [] })
     }
 
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot? {
         guard window == self.window(of: pid) else { return nil }
-        return WindowSnapshot(routingSnapshot().tree, app: pid, window: window)
+        return WindowSnapshot(tree, app: pid, window: window)
     }
 
     func frame(of id: String, matching info: UIAttributes) -> CGRect? {
-        guard routingSnapshot().tree.descriptions[id] == info else { return nil }
+        guard tree.descriptions[id] == info else { return nil }
         resolved.append(id)
-        return CGRect(x: id == "e3" ? 300 : 0, y: 0, width: 200, height: 200)
+        return id == "e3" ? messages : CGRect(x: 0, y: 0, width: 200, height: 200)
     }
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
-        if case .scroll = action {
-            // Start over the sidebar. Only move to a pane the executor actually resolved.
-            let messages = CGRect(x: 300, y: 0, width: 200, height: 200)
-            let targeted = resolved.last == "e3" && inspected?["e3"]?.title == "Messages"
+        if case .scroll(_, _, let id) = action {
+            // Both pane and hit children omit AXWindow. The clipped center
+            // belongs to a nested scroller. Hit tests must find another point.
+            let roles = ["AXWindow", "AXScrollArea", "AXScrollArea", "AXRow", "AXScrollArea", "AXRow"]
+            let parents = [nil, 0, 0, 2, 2, 4]
+            let targets = PointerTargets<Int>(role: { roles[$0] }, parent: { parents[$0] },
+                                              window: { _ in nil }, same: { $0 == $1 })
+            var pane: (() -> CGRect?)?
+            if let id {
+                guard resolved.last == id, let info = inspected?[id], info.title == "Messages" else {
+                    return "Unresolved pane."
+                }
+                pane = { targets.belongs(2, to: 0) ? self.frame(of: id, matching: info) : nil }
+            }
             let posted = try await MacExecutor.scrollIfTargeted(
-                frame: { displacePointer || targeted ? messages : nil }, pointer: { pointer },
+                frame: { displacePointer ? messages : visible }, pane: pane, pointer: { pointer },
                 move: { point in
                     pointer = point
                     if displacePointer { pointer.x += 25 }
                     try Input.checkPointer(expected: point, actual: pointer)
-                }, matches: { messages.contains($0) }, post: { self.sent.append(action); return true })
+                }, matches: { point in
+                    if point == CGPoint(x: 360, y: 100) { probedNestedCenter = true }
+                    let hit = nested.contains(point) ? 5 : messages.contains(point) ? 3 : 1
+                    return targets.matches(hit, region: 2, in: 0)
+                }, post: { self.sent.append(action); return true })
             return posted ? nil : "No verified target."
         }
         sent.append(action)
-        if action == .press("e2"), !controls.isEmpty { controls[0].selected.toggle() }
+        if case .press(let id) = action, let index = Int(id.dropFirst()), controls.indices.contains(index - 2) {
+            controls[index - 2].selected.toggle()
+        }
         return nil
     }
 }

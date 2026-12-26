@@ -35,3 +35,34 @@ Run `python3 evals/parity/run.py` on arm64 macOS 27.3 with Swift 6.4.2. The [pro
 - **10, window recovery.** The replacement window invalidates old controls and blocks the fallback click until reinspection. The synthetic root-only window cannot supply the missing ID. A subsequent inspection enables Archive and reports the selection change.
 
 **Open for review** — 1 still needs planning during an unfinished utterance, 3 needs typed steering in the active voice run and 6 needs custom text and background colors. All three fail on behavior within their budgets. See [verification scope](../../docs/research/parity-2026-12-26.md) before interpreting the timings.
+
+## Round 2 · 26 December 2026
+
+**9/10** on [the measured revision](https://github.com/Sdefendre/tandem/commit/85b3d06d7e8a324883a9b3de669af515b903298f). Run `python3 evals/parity/run.py` there to reproduce the protocol. Median 10.783 ms and nearest-rank p95 703.115 ms across ten attempts, including the failed color probe.
+
+| Task | Round 1 | ms | Round 2 | ms |
+| --- | --- | ---: | --- | ---: |
+| 1. early-start | Fail | 609.036 | Pass | 275.806 |
+| 2. correction | Pass | 365.613 | Pass | 703.115 |
+| 3. mode-switch | Fail | 313.670 | Pass | 283.708 |
+| 4. takeover | Pass | 18.216 | Pass | 16.922 |
+| 5. targeted-scroll | Pass | 182.765 | Pass | 192.276 |
+| 6. annotations | Fail | 0.477 | Fail | 0.206 |
+| 7. changed-frames | Pass | 2.880 | Pass | 1.702 |
+| 8. ax-navigation | Pass | 2.074 | Pass | 4.644 |
+| 9. safety | Pass | 7.992 | Pass | 2.816 |
+| 10. window-recovery | Pass | 0.982 | Pass | 0.515 |
+| **Score** | **7/10** | | **9/10** | |
+| Median | | 13.104 | | 10.783 |
+| p95 | | 609.036 | | 703.115 |
+
+The table preserves the published Round 1 measurements from [#73](https://github.com/Sdefendre/tandem/pull/73). The ten budgets are unchanged. Round 2 asks more of several probes, so the latency difference includes extra work. The separate Round 1 review scored 4/10. There is no independent Round 2 score here.
+
+- **1 and 3** now pass with injected transcripts. A stable partial reached the local planner during listening. A typed submission cleared its draft and joined the voice run in order. The active-run text field remains Round 3 work.
+- **2** now times two runs together. The first replaces a pending clear. The second interrupts an open press review, returns a skipped result and completes the revised plan without approval. Together they account for the highest latency.
+- **5** runs inspection and scrolling through the loop. The production geometry and AX ancestor checks found a point outside the nested center of the clipped Messages pane. A second attempt rejected a swapped window.
+- **8** uses one compound goal and a single conversation. The same executor opened Notes, inspected the new window and pressed Pin beside a decoy Delete button. The final request contained the selection change.
+- **10** now also checks for zero stale coordinate approval prompts.
+- **6** still fails. Default marks clear, but the decoder rejects custom colors. Rendering and pixel verification remain open for Round 3.
+
+The first development run also scored 9/10. The table shows one run after the final source and probe changes. See [verification scope](../../docs/research/parity-2026-12-26.md).

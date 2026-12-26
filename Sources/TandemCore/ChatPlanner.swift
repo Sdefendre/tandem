@@ -20,12 +20,13 @@ private func checkProviderResponse(_ response: URLResponse) throws {
 final class ChatTransport {
     private let endpoint: URL
     private let apiKey: String
-    private let session = URLSession(configuration: .ephemeral)
+    private let session: URLSession
 
-    init(settings: Settings, apiKey: String) throws {
+    init(settings: Settings, apiKey: String, session: URLSession = URLSession(configuration: .ephemeral)) throws {
         guard SecretRedactor.matches(in: settings.model).isEmpty else { throw AgentError.secretInModel }
         endpoint = try settings.provider().completions
         self.apiKey = apiKey
+        self.session = session
     }
 
     static func image(_ jpeg: Data) -> [String: Any] {
@@ -62,6 +63,7 @@ final class ChatPlanner: LivePlanner {
     private let settings: Settings
     private let endpoint: URL
     private let apiKey: String
+    var speculativePlan: SpeculativePlan?
     private var pendingImage: Data?
     private var hasPendingScreenshot = false
     private(set) var executionRequests = 0
@@ -288,6 +290,16 @@ final class ChatPlanner: LivePlanner {
 
     private func dispatch() async throws -> Action {
         try Task.checkCancellation()
+        if let plan = speculativePlan {
+            speculativePlan = nil
+            if apiKey.isEmpty,
+               let (data, elapsed) = try await plan.take(settings: settings, request: requestBody(liveImage: pendingImage)),
+               let action = try? consume(data) {
+                onEvent(.firstToolDispatch(elapsed, streaming: false))
+                return action
+            }
+            plan.cancel()
+        }
         let request = try makeRequest()
         let first = callID.isEmpty
         let start = ContinuousClock.now

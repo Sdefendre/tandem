@@ -38,10 +38,13 @@ final class AppModel {
     private(set) var hotKey: HotKeySpec?
     private let shortcut: HotKey
     var guideOnly = false {
-        didSet { if oldValue != guideOnly { draftPointer = nil; Agent.resetLocalHistory() } }
+        didSet { if oldValue != guideOnly { cancelPlanning(); draftPointer = nil; Agent.resetLocalHistory() } }
     }
     var runAfterSpeaking: Bool {
-        didSet { defaults.set(runAfterSpeaking, forKey: Keys.runAfterSpeaking) }
+        didSet {
+            if !runAfterSpeaking { cancelPlanning() }
+            defaults.set(runAfterSpeaking, forKey: Keys.runAfterSpeaking)
+        }
     }
     private let defaults: UserDefaults
     private let replies: SpokenReplies
@@ -59,6 +62,7 @@ final class AppModel {
     var goal = "" {
         didSet {
             localSpelling = nil
+            if oldValue != goal { cancelPlanning() }
             // Re-typing a removed reference must not resurrect an abandoned target.
             if draftPointer?.matches(goal) == false { draftPointer = nil }
         }
@@ -80,7 +84,7 @@ final class AppModel {
     /// Dictation started during a run. Its final transcript joins the running task instead of starting one.
     private(set) var isCorrecting = false
     private(set) var correctionDraft = ""
-    /// Spoken corrections the running task has not reached yet. Stop discards them.
+    /// Typed and spoken corrections the running task has not reached yet. Stop discards them.
     let corrections = Corrections()
     let choice = TargetPrompt()
     let launcher: Launcher
@@ -96,6 +100,8 @@ final class AppModel {
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var target: NSRunningApplication?
     @ObservationIgnored private var transcriber: (any SpeechTranscriber)?
+    @ObservationIgnored private var planningDelay: Task<Void, Never>?
+    @ObservationIgnored private var speculativePlan: SpeculativePlan?
     @ObservationIgnored private var preload: DictationPreload?
     @ObservationIgnored private var draftPointer: PointerContext?
     @ObservationIgnored private var lastEscape: TimeInterval = 0
@@ -241,6 +247,11 @@ final class AppModel {
 
     // MARK: Running
 
+    @MainActor
+    private final class LauncherRunState {
+        var superseded = false
+    }
+
     /// Only model-backed requests need a provider. A failed lookup keeps the draft editable.
     private func providerKey(for settings: AgentSettings, draft: String) -> String? {
         func fail(_ message: String, openSettings: Bool = true) -> String? {
@@ -265,7 +276,15 @@ final class AppModel {
 
     func submit(_ selected: QuickAction? = nil) {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isRunning, arrowApp == nil else { return }
+        guard !text.isEmpty, !isStopping, arrowApp == nil else { return }
+        if isRunning {
+            guard selected == nil, text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
+            goal = ""
+            acceptCorrection(text, pointer: nil, local: nil)
+            return
+        }
+        let plan = speculativePlan
+        speculativePlan = nil
         launcher.close()
         replies.interrupt()
         annotations.clear()
@@ -289,6 +308,7 @@ final class AppModel {
         isStopping = false
         panel.allowsKey = false
         runTask = Task {
+            defer { plan?.cancel() }
             let local: QuickAction?
             if let selected { local = selected }
             else { local = await launcher.match(text, settings: settings) }
@@ -304,18 +324,30 @@ final class AppModel {
                 if case .paste = local, settings.permits("type_text"), !Task.isCancelled {
                     await handFocusToTarget()
                 }
+                let state = LauncherRunState()
                 let success = await launcher.run(local, settings: settings, target: target?.processIdentifier,
-                    choose: { items in await self.choice.ask(items) { self.showPanel() } },
+                    choose: { items in
+                        let choice = await self.chooseTarget(items)
+                        state.superseded = !self.corrections.pending.isEmpty
+                        return state.superseded ? nil : choice
+                    },
                     review: { action, reason, routine in
-                        await self.requestApproval(action, reason, nil, routine: routine)
-                    }, event: { self.record($0) })
-                runEnded(succeeded: success)
-                if launcher.visible { trail.removeAll(); showPanel() }
-                return
+                        let approved = await self.requestApproval(action, reason, nil, routine: routine)
+                        state.superseded = !self.corrections.pending.isEmpty
+                        return approved && !state.superseded
+                    }, event: { if !state.superseded { self.record($0) } })
+                if !state.superseded || Task.isCancelled {
+                    runEnded(succeeded: success)
+                    if launcher.visible { trail.removeAll(); showPanel() }
+                    return
+                }
             }
+            // Only the correction may leave the app after a launcher review.
+            // Do not include the original draft, picked item or saved routine.
+            let request = local == nil ? text : "The local command was cancelled. Follow the updated request only."
             // An app launch establishes its own focus. Avoid activating the previous
             // app and waiting for it before opening the app the user asked for.
-            if !Agent.handlesLocally(text, settings: settings) {
+            if !Agent.handlesLocally(request, settings: settings) {
                 await handFocusToTarget()
             }
             let succeeded: Bool
@@ -324,12 +356,12 @@ final class AppModel {
                 succeeded = false
             } else {
                 succeeded = await Agent.run(
-                    goal: text, settings: settings, providerKey: { self.providerKey(for: settings, draft: draft) },
+                    goal: request, settings: settings, providerKey: { self.providerKey(for: settings, draft: draft) },
                     context: activeScope.flatMap { conversations[$0] } ?? [],
-                    corrections: corrections, pointer: pointer,
+                    corrections: corrections, pointer: local == nil ? pointer : nil, speculativePlan: local == nil ? plan : nil,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
                     overlay: annotations,
-                    localGoal: spelled, choose: { items in await self.choice.ask(items) { self.showPanel() } },
+                    localGoal: local == nil ? spelled : nil, choose: chooseTarget,
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
             }
@@ -366,6 +398,11 @@ final class AppModel {
         stop()
     }
 
+    private func chooseTarget(_ items: [TargetChoice]) async -> String? {
+        guard corrections.pending.isEmpty else { return nil }
+        return await choice.ask(items) { showPanel() }
+    }
+
     func resolveChoice(_ target: String?, request: UUID) {
         if listeningChoiceID == request { stopListening() }
         choice.resolve(target, request: request)
@@ -383,6 +420,8 @@ final class AppModel {
                     choice.resolve(choice.items[number - 1].id, request: request)
                 } else if words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
                     choice.resolve(nil, request: request)
+                } else if let correction = Self.dictatedWords(words), !TargetChoice.isNumberAttempt(correction) {
+                    acceptCorrection(correction, pointer: nil, local: nil)
                 } else { choice.retry = true }
                 return
             }
@@ -448,7 +487,13 @@ final class AppModel {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains(where: { $0.isLetter || $0.isNumber }) else { return }
         guard isRunning else { return offerAsFollowUp([String(trimmed.prefix(1_000))]) }
+        guard !isStopping else { return }
         corrections.add(trimmed, pointer: pointer, local: local)
+        // Queue first. The suspended loop must distinguish this dismissal from
+        // a user rejection, without ever granting the obsolete action approval.
+        if listeningChoiceID != nil { stopListening() }
+        choice.cancel()
+        resolveApproval(false)
     }
 
     private func offerAsFollowUp(_ texts: [String]) {
@@ -550,6 +595,7 @@ final class AppModel {
     /// Suspends the agent until the user decides. Cancellation, Stop or a newer request resolve it as declined.
     private func requestApproval(_ action: Action, _ reason: String, _ disclosure: String?,
                                  routine: Routine? = nil) async -> Bool {
+        guard corrections.pending.isEmpty else { return false }
         let request = PendingApproval(action: action, routine: routine, reason: reason, disclosure: disclosure)
         let id = request.id
         let approved = await withTaskCancellationHandler {
@@ -777,6 +823,34 @@ final class AppModel {
         return ["cancel", "stop", "never mind", "nevermind"].contains(command) ? nil : words
     }
 
+    private func cancelPlanning() {
+        planningDelay?.cancel()
+        planningDelay = nil
+        speculativePlan?.cancel()
+        speculativePlan = nil
+    }
+
+    // Only prefetch a first model response. Focus handoff, target resolution,
+    // approval and every tool (including local shortcuts) still require submit.
+    private func planPartial(_ words: String) {
+        guard planningDelay == nil, runAfterSpeaking, Self.dictatedWords(words) != nil else { return }
+        let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
+        let settings = runSettings
+        guard !settings.liveVision, let endpoint = ProviderEndpoint(settings.baseURL), endpoint.isLoopback else { return }
+        planningDelay = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+                guard let self, self.isListening, !self.isRunning,
+                      await self.launcher.match(text, settings: settings) == nil,
+                      !Task.isCancelled, self.runSettings == settings else { return }
+                let context = ConversationScope(settings: settings).flatMap { self.conversations[$0] } ?? []
+                self.speculativePlan = try SpeculativePlan(goal: text, settings: settings, context: context)
+            } catch {
+                // Cancellation or a cold provider leaves the normal submission path intact.
+            }
+        }
+    }
+
     func beginListening(with source: any SpeechTranscriber, session: DictationPreload = DictationPreload()) {
         guard !isListening, !isStopping else { return }
         replies.interrupt()
@@ -829,6 +903,7 @@ final class AppModel {
                         session.heard(text)
                         if correcting { self.correctionDraft = text; return }
                         self.goal = prefix.isEmpty ? text : prefix + " " + text
+                        if automatic { self.planPartial(text) }
                         // The submit arrow can accept this partial. Only spell its spoken suffix.
                         self.localSpelling = { [weak session] in session?.draftSpelling(text, prefix: prefix)?() }
                     },
@@ -867,6 +942,7 @@ final class AppModel {
     }
 
     private func finishListening(_ outcome: DictationPreload.Outcome) -> PointerContext? {
+        cancelPlanning()
         let source = transcriber
         transcriber = nil
         let pointer = preload?.finish(outcome)
@@ -884,7 +960,7 @@ final class AppModel {
 
     func updateSettings(_ new: AgentSettings) {
         if !new.speakReplies { replies.interrupt() }
-        if settings != new { draftPointer = nil; Agent.resetLocalHistory() }
+        if settings != new { cancelPlanning(); draftPointer = nil; Agent.resetLocalHistory() }
         if new.liveVision { launcher.close() }
         settings = new
         if let data = try? JSONEncoder().encode(new) { defaults.set(data, forKey: Keys.settings) }

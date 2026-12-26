@@ -57,7 +57,7 @@ package struct Tool {
         Tool("set_value", "Replace an editable value.", ["id": "string", "value": "string"]),
         Tool("type_text", "Type literal text into the focused field.", ["text": "string"]),
         Tool("key_combo", "One US shortcut, e.g. cmd+n, cmd+shift+g, return.", ["keys": "string"]),
-        Tool("click_at", "Fallback click in global screen points.", ["x": "integer", "y": "integer"]),
+        Tool("click_at", "Fallback click in global screen points. Requires a fresh get_ui_tree after any change or scroll.", ["x": "integer", "y": "integer"]),
         Tool("highlight", "Point to a recently inspected accessibility element without clicking or changing anything.", ["id": "string"]),
         Tool("annotate", "Add marks until cleared or the run ends. Use a recent element id or global x,y in points "
              + "(primary top left, y down). Coordinate circles need width,height. Arrows start at from_x,from_y "

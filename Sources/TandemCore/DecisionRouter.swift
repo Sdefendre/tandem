@@ -43,7 +43,8 @@ struct DecisionRouter {
 
         // Simple scroll commands already went through LocalCommandRouter. The
         // fixed choices here would discard an explicit pane or line count.
-        guard !text.split(separator: " ").contains("scroll") else { return nil }
+        if text.contains(/\b(?:scroll(?:s|ing|ed)?|page[ -]?(?:up|down))\b/) { return nil }
+        if text.contains(/\b(?:lines?|rows?)\b/), text.contains(/\b(?:move|up|down|left|right)\b/) { return nil }
 
         // Shortcuts and generic motion can be paraphrased. The other two choices
         // require an explicit target, so skip the request if none could be used.

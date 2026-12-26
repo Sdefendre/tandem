@@ -50,7 +50,7 @@ package final class ToolHost {
     /// become a tool accepting arbitrary arguments.
     package nonisolated static func specs(for settings: Settings) throws -> [Spec] {
         if let requested = settings.allowedTools, !requested.contains("get_ui_tree") {
-            let dependent = ["press", "set_value", "highlight", "screenshot"].filter(requested.contains)
+            let dependent = ["press", "set_value", "highlight", "screenshot", "click_at"].filter(requested.contains)
             guard dependent.isEmpty else { throw MissingInspection(tools: dependent) }
         }
         return try Tool.all.filter { $0.name != "done" && settings.permits($0.name) }.map { tool in
@@ -98,6 +98,9 @@ package final class ToolHost {
         defer { busy = false }
 
         let target = executor.context(for: action)
+        if let problem = (executor as? MacExecutor)?.inspectionFailure(for: action) {
+            return Output(problem.text, failed: true)
+        }
         let disclosure = Policy.changeDisclosure(for: action, settings: settings)
         if action.requiresApproval {
             let reason = switch action {

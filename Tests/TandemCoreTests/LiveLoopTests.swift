@@ -134,6 +134,19 @@ struct LiveLoopTests {
         #expect(fixture.executed == [.getUITree, .wait(milliseconds: 1), .listApps])
     }
 
+    @Test func correctionInterruptsFrameReviewWithoutSharingTheFrame() async {
+        let fixture = LiveFixture([.getUITree, .done("No image needed.")])
+        let corrections = Corrections()
+        let success = await fixture.run(corrections: corrections) { action, _, _ in
+            if action == .getUITree { return true }
+            corrections.add("Skip the image")
+            return false
+        }
+        #expect(success && fixture.stopped)
+        #expect(fixture.corrected == ["Skip the image"])
+        #expect(fixture.requests == [nil, nil])
+    }
+
     @Test func denialRevocationAndCancellationDuringReviewSendNothing() async {
         for mode in ["declined", "revoked", "cancelled", "streamError"] {
             let fixture = LiveFixture([.getUITree, .done("read")])
