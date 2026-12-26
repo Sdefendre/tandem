@@ -41,7 +41,11 @@ struct DecisionRouter {
         guard !Task.isCancelled, let key = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines),
               !key.isEmpty, let text = LocalCommandRouter.singleRequest(goal) else { return nil }
 
-        // Shortcuts and scrolling can be paraphrased freely. The other two choices
+        // Simple scroll commands already went through LocalCommandRouter. The
+        // fixed choices here would discard an explicit pane or line count.
+        guard !text.split(separator: " ").contains("scroll") else { return nil }
+
+        // Shortcuts and generic motion can be paraphrased. The other two choices
         // require an explicit target, so skip the request if none could be used.
         lazy var launch: String? = {
             guard settings.permits("open_app"),

@@ -63,7 +63,8 @@ package struct Tool {
              + "(primary top left, y down). Coordinate circles need width,height. Arrows start at from_x,from_y "
              + "(optional for IDs). Labels require text. Set replace to discard prior marks.", ["marks": "array"]),
         Tool("clear_annotations", "Remove all teaching marks without changing the desktop."),
-        Tool("scroll", "Scroll the front window up, down, left or right by 1 to 50 lines.",
+        Tool("scroll", "Scroll up, down, left or right by 1 to 50 lines. For a specific pane, supply its "
+             + "AXScrollArea id from the latest get_ui_tree. Omit id for ordinary front-window scrolling.",
              ["direction": "string", "amount": "integer"]),
         Tool("screenshot", "Inspect main display only when the UI tree is insufficient."),
         Tool("run_applescript", "Run AppleScript with approval. Never use a shell.", ["script": "string"]),
@@ -77,6 +78,11 @@ package struct Tool {
             "required": requiredArguments, "additionalProperties": false
         ]
         if name == "annotate" { parameters["properties"] = Self.annotationProperties }
+        if name == "scroll" {
+            var properties = fields.mapValues { ["type": $0] }
+            properties["id"] = ["type": "string", "pattern": "^e[1-9][0-9]{0,5}$"]
+            parameters["properties"] = properties
+        }
         return ["type": "function", "function": ["name": name, "description": description, "parameters": parameters]]
     }
 
@@ -103,7 +109,9 @@ package struct Tool {
         guard !data.hasTrailingJSONComma, let tool = all.first(where: { $0.name == name }),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw AgentError.invalidCall }
         if name == "annotate" { return try annotations(object) }
-        guard Set(object.keys) == Set(tool.fields.keys) else { throw AgentError.invalidCall }
+        var keys = Set(object.keys)
+        if name == "scroll" { keys.remove("id") }
+        guard keys == Set(tool.fields.keys) else { throw AgentError.invalidCall }
 
         func string(_ key: String) throws -> String {
             guard let value = object[key] as? String else { throw AgentError.invalidCall }
@@ -136,7 +144,11 @@ package struct Tool {
             guard let direction = ScrollDirection(rawValue: try string("direction")) else {
                 throw InvalidValue("Use up, down, left or right for direction.")
             }
-            return try .scroll(direction: direction, amount: integer("amount", in: 1...50))
+            let id = try object["id"] == nil ? nil : string("id")
+            if let id, id.wholeMatch(of: /e[1-9][0-9]{0,5}/) == nil {
+                throw InvalidValue("Use a recent AXScrollArea id such as e2.")
+            }
+            return try .scroll(direction: direction, amount: integer("amount", in: 1...50), id: id)
         case "screenshot": return .screenshot
         case "run_applescript": return .runAppleScript(try string("script"))
         case "wait": return .wait(milliseconds: try integer("milliseconds", in: 1...5000))

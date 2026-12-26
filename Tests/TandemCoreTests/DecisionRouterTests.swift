@@ -147,6 +147,13 @@ final class DecisionRouterTests {
         #expect(requests.isEmpty)
     }
 
+    @Test func aRequestedPaneAndDistanceCannotBecomeAGenericWheelCommand() async throws {
+        response = answer("scroll_down")
+        let (planner, _) = try await prepare("Scroll the Messages pane down seven lines")
+        #expect(planner is ChatPlanner)
+        #expect(requests.isEmpty)
+    }
+
     @Test func targetsMustResolveLocallyAndBePermitted() async throws {
         response = answer("open_app")
         let (launch, _) = try await prepare("focus Notes")

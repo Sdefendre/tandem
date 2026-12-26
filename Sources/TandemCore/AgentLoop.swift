@@ -48,6 +48,19 @@ enum AgentLoop {
                         if let live, live.active { try await live.validate() }
                     }
                 }
+                // A spoken correction can arrive while the model, target picker or review
+                // is pending. Close the old tool call before folding the new user turn.
+                // Wait is a harmless step boundary. A terminal reply leaves a follow-up draft.
+                @MainActor func superseded(_ action: Action) -> Bool {
+                    guard planner is ChatPlanner, corrections?.pending.isEmpty == false else { return false }
+                    switch action {
+                    case .wait, .done: return false
+                    default:
+                        planner.observe(ActionResult("Action not executed. Replan with the user's correction.", failed: true))
+                        if Self.isDesktopAction(action) { lastActionSucceeded = nil }
+                        return true
+                    }
+                }
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
                     var action: Action
@@ -68,11 +81,13 @@ enum AgentLoop {
                         corrections?.applied(onEvent: onEvent)
                     }
                     try check()
+                    if superseded(action) { continue }
                     let proposed = action
                     if !(planner is LocalFastPathPlanner), let mac = executor as? MacExecutor,
                        settings.permits(action.name) {
                         action = try await mac.resolvePress(action)
                         try check()
+                        if superseded(action) { continue }
                     }
                     onEvent(.call(action))
                     try check()
@@ -124,6 +139,11 @@ enum AgentLoop {
                     }
                     try check()
                     if let live, live.active { try await live.validate() }
+                    try check()
+                    if superseded(action) {
+                        onEvent(.result(action.name, status: .failed))
+                        continue
+                    }
                     var result: ActionResult
                     do {
                         result = try await executor.execute(action)

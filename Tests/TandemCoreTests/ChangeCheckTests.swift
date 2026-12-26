@@ -590,6 +590,51 @@ struct ChangeCheckTests {
         }
     }
 
+    @Test func paneScrollRequiresFreshMatchingInspection() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let pane = UIAttributes(role: "AXScrollArea", title: "Messages")
+        desktop.windows[1] = [field(""), pane]
+        let scroll = try Tool.decode(name: "scroll", arguments: #"{"direction":"right","amount":4,"id":"e3"}"#)
+        #expect(scroll.reviewText.contains("e3"))
+        #expect(try await executor.execute(scroll).failed)
+        _ = try await executor.execute(.getUITree)
+        desktop.windows[1] = [field(""), button()]
+        #expect(try await executor.execute(scroll).failed)
+        _ = try await executor.execute(.getUITree)
+        #expect(try await executor.execute(scroll).failed)
+        desktop.windows[1] = [field(""), pane]
+        _ = try await executor.execute(.getUITree)
+        #expect(try await !executor.execute(scroll).failed)
+        #expect(try await executor.execute(scroll).failed)
+        _ = try await executor.execute(.getUITree)
+        desktop.frontWindow = 2
+        _ = executor.context(for: scroll)
+        #expect(try await executor.execute(scroll).failed)
+        #expect(desktop.dispatched == [scroll])
+    }
+
+    @Test func freshApprovalCannotRebindOldCoordinatesOrReviveAnOldID() async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        let click = Action.clickAt(x: 120, y: 80)
+        _ = try await executor.execute(.getUITree)
+        desktop.frontWindow = 2
+        _ = executor.context(for: click)
+        #expect(try await executor.execute(click).failed)
+        desktop.frontWindow = 1
+        _ = executor.context(for: .press("e3"))
+        #expect(try await executor.execute(.press("e3")).failed)
+        #expect(try await executor.execute(click).failed)
+        desktop.unreadable.insert(desktop.reads.count + 1)
+        #expect(try await executor.execute(.getUITree).failed)
+        #expect(try await executor.execute(click).failed)
+        #expect(desktop.dispatched.isEmpty)
+        #expect(try await !executor.execute(.getUITree).failed)
+        #expect(try await !executor.execute(click).failed)
+        #expect(desktop.dispatched == [click])
+    }
+
     @Test func scrollSettlesWithoutAChangeReport() async throws {
         let desktop = FormDesktop()
         desktop.onWake = { $0.scrollFrame?.origin.y -= 20 }
