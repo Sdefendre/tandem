@@ -87,7 +87,13 @@ final class AppModel {
     private(set) var isCorrecting = false
     private(set) var correctionDraft = ""
     /// Unsent text belongs to the user, independently of both dictation and the follow-up goal.
-    var steeringDraft = ""
+    var steeringDraft = "" {
+        didSet {
+            if isCorrecting, steeringDraft != oldValue, !steeringDraft.isEmpty {
+                stopListening()
+            }
+        }
+    }
     var canSendSteering: Bool {
         isRunning && !isStopping && steeringDraft.contains { $0.isLetter || $0.isNumber }
     }
@@ -115,6 +121,8 @@ final class AppModel {
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
     @ObservationIgnored private var panelStorage: FloatingPanel?
+    @ObservationIgnored var keyboardPanelOverride: (any KeyboardPanel)?
+    private var activeKeyboardPanel: (any KeyboardPanel)? { keyboardPanelOverride ?? panelStorage }
     @ObservationIgnored let annotations = AnnotationOverlay()
     @ObservationIgnored private var conversations: [ConversationScope: [ConversationTurn]] = [:]
     @ObservationIgnored private var activeRequest = ""
@@ -291,6 +299,27 @@ final class AppModel {
         } else {
             acceptCorrection(text, pointer: nil, local: nil)
         }
+        if !choice.active { releaseSteeringKeyboard() }
+    }
+
+    private func releaseSteeringKeyboard() {
+        guard let panel = activeKeyboardPanel else { return }
+        let wasAllowed = panel.allowsKey
+        panel.allowsKey = false
+        defer { panel.allowsKey = wasAllowed }
+        if panel.isKeyWindow {
+            panel.releaseKeyboard(to: steeringReleasePID())
+        } else if let floating = panel as? FloatingPanel, floating.isVisible {
+            floating.makeFirstResponder(nil)
+        }
+    }
+
+    private func steeringReleasePID() -> pid_t {
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != getpid(), front.bundleIdentifier != "com.apple.loginwindow" {
+            return front.processIdentifier
+        }
+        return target?.processIdentifier ?? 0
     }
 
     func submit(_ selected: QuickAction? = nil) {
@@ -315,6 +344,7 @@ final class AppModel {
         appliedCorrections = []
         activeScope = ConversationScope(settings: settings)
         goal = ""
+        steeringDraft = ""
         trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
         lastEscape = 0
         isRunning = true

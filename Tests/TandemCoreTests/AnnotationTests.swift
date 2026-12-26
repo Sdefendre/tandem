@@ -70,6 +70,22 @@ struct AnnotationTests {
         }
     }
 
+    @Test func schemaDescribesCaptionColorHexFormat() throws {
+        let annotate = try #require(Tool.all.first { $0.name == "annotate" })
+        let function = try #require(annotate.schema["function"] as? [String: Any])
+        let parameters = try #require(function["parameters"] as? [String: Any])
+        let properties = try #require(parameters["properties"] as? [String: Any])
+        let marks = try #require(properties["marks"] as? [String: Any])
+        let items = try #require(marks["items"] as? [String: Any])
+        let fields = try #require(items["properties"] as? [String: Any])
+        for key in ["text_color", "background_color"] {
+            let field = try #require(fields[key] as? [String: Any])
+            let description = try #require(field["description"] as? String)
+            #expect(description.contains("#RGB") && description.contains("#RRGGBB"))
+            #expect(field["pattern"] as? String != nil)
+        }
+    }
+
     @Test func rejectsInvalidCallsBeforeDispatch() {
         let id = #"{"kind":"circle","id":"e1"}"#
         let overLimit = Array(repeating: id, count: AnnotationStore.limit + 1).joined(separator: ",")

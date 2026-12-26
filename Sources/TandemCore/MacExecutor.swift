@@ -435,7 +435,10 @@ final class MacExecutor: Executor {
         defer { if let wasAllowed { panel?.allowsKey = wasAllowed } }
         if let panel {
             panel.allowsKey = false
-            if panel.isKeyWindow { panel.releaseKeyboard(to: pid) }
+            if panel.isKeyWindow {
+                panel.releaseKeyboard(to: pid)
+                try await desktop.sleep(until: desktop.now + .milliseconds(80))
+            }
         }
         var baseline: WindowSnapshot?
         if let approved { baseline = await desktop.snapshot(approved, of: pid, keep: false) }

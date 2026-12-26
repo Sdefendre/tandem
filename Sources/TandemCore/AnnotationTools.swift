@@ -5,13 +5,16 @@ extension Tool {
         let coordinate: [String: Any] = ["type": "number", "minimum": -Annotation.coordinateLimit,
                                           "maximum": Annotation.coordinateLimit]
         let size: [String: Any] = ["type": "number", "minimum": 1, "maximum": Annotation.sizeLimit]
-        let color = ["type": "string", "pattern": "^#[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$"]
+        func color(_ description: String) -> [String: Any] {
+            ["type": "string", "pattern": "^#[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$", "description": description]
+        }
         let fields: [String: Any] = [
             "kind": ["type": "string", "enum": ["circle", "arrow", "label"]],
             "id": ["type": "string", "pattern": "^e[1-9][0-9]{0,5}$"],
             "x": coordinate, "y": coordinate, "width": size, "height": size,
             "from_x": coordinate, "from_y": coordinate,
-            "text_color": color, "background_color": color,
+            "text_color": color("Hex color #RGB or #RRGGBB for caption text."),
+            "background_color": color("Hex color #RGB or #RRGGBB for caption background."),
             "text": ["type": "string", "minLength": 1, "maxLength": Annotation.textLimit]
         ]
         let item: [String: Any] = ["type": "object", "properties": fields, "required": ["kind"],

@@ -233,6 +233,71 @@ struct CorrectionFlowTests {
         try await finishStopped()
     }
 
+    @Test func staleSteeringDraftIsClearedWhenNewRunStarts() async throws {
+        try await startRun("First task")
+        app.steeringDraft = "Unsent from earlier run"
+        provider.reply(LoopbackProvider.call("done", #"{"message":"First done."}"#, id: "d1"))
+        try await until { !app.isRunning }
+        #expect(app.steeringDraft == "Unsent from earlier run")
+
+        app.goal = "Second task"
+        app.submit()
+        #expect(app.isRunning && app.steeringDraft.isEmpty && !app.canSendSteering)
+        try await until { provider.requests.count == 2 }
+        app.submitSteering()
+        #expect(app.corrections.pending.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func firstSteeringEditStopsActiveCorrectionDictation() async throws {
+        try await startRun()
+        let mic = SpokenCorrection()
+        app.beginListening(with: mic)
+        try await until { mic.text != nil }
+        let late = try #require(mic.onFinish)
+        mic.text?("Spoken partial")
+        #expect(app.isListening && app.isCorrecting && app.correctionDraft == "Spoken partial")
+
+        app.steeringDraft = "U"
+        #expect(mic.stopped && !app.isListening && !app.isCorrecting && app.correctionDraft.isEmpty)
+        late("Late silence callback")
+        #expect(app.corrections.pending.isEmpty && app.steeringDraft == "U")
+
+        app.steeringDraft = "Use March"
+        app.submitSteering()
+        #expect(app.corrections.pending == ["Use March"] && app.steeringDraft.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func submitSteeringReleasesPanelKeyFocus() async throws {
+        try await startRun()
+        let panel = FixtureKeyboardPanel()
+        panel.keepsFocus = false
+        app.keyboardPanelOverride = panel
+
+        panel.isKeyWindow = true
+        panel.releasedTo = nil
+        app.steeringDraft = "Only cover the totals"
+        app.submitSteering()
+        #expect(panel.releasedTo != nil && !panel.isKeyWindow && panel.allowsKey)
+        #expect(app.corrections.pending == ["Only cover the totals"])
+
+        let answer = Task { await app.choice.ask(choices) {} }
+        defer { answer.cancel() }
+        try await until { app.choice.active }
+        panel.isKeyWindow = true
+        panel.releasedTo = nil
+        app.steeringDraft = "9"
+        app.submitSteering()
+        #expect(app.choice.active && app.choice.retry && panel.isKeyWindow && panel.releasedTo == nil)
+
+        app.steeringDraft = "2"
+        app.submitSteering()
+        #expect(!app.choice.active && !panel.isKeyWindow && panel.releasedTo != nil && panel.allowsKey)
+        #expect(await answer.value == "e3")
+        try await finishStopped()
+    }
+
     @Test(arguments: [true, false])
     func keyboardDispatchRequiresReleasedFocus(keepsFocus: Bool) async throws {
         defer { provider.stop() }
