@@ -43,6 +43,7 @@ struct ToolCallTests {
             (.keyCombo("return"), ["keys": "return"]),
             (.clickAt(x: 3, y: 4), ["x": 3, "y": 4]),
             (.scroll(direction: .up, amount: 1), ["direction": "up", "amount": 1]),
+            (.scroll(direction: .left, amount: 4, id: "e3"), ["direction": "left", "amount": 4, "id": "e3"]),
             (.screenshot, [:]),
             (.runAppleScript("return 1"), ["script": "return 1"])
         ]
@@ -149,6 +150,11 @@ extension ToolCallTests {
                     let marks = try #require(fields["marks"]?.objectValue)
                     #expect(marks["maxItems"] == .int(AnnotationStore.limit))
                     #expect(marks["items"]?.objectValue?["additionalProperties"] == false)
+                } else if tool.name == "scroll" {
+                    #expect(schema["properties"] == [
+                        "direction": ["type": "string"], "amount": ["type": "integer"],
+                        "id": ["type": "string", "pattern": "^e[1-9][0-9]{0,5}$"]
+                    ])
                 } else {
                     #expect(schema["properties"] == .object(original.fields.mapValues { ["type": .string($0)] }))
                 }

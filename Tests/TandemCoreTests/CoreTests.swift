@@ -109,6 +109,7 @@ struct CoreTests {
             ("annotate", #"{"marks":[{"kind":"circle","id":"e2"}]}"#, .annotate([.circle(id: "e2")])),
             ("clear_annotations", "{}", .clearAnnotations),
             ("scroll", #"{"direction":"down","amount":5}"#, .scroll(direction: .down, amount: 5)),
+            ("scroll", #"{"direction":"left","amount":50,"id":"e15"}"#, .scroll(direction: .left, amount: 50, id: "e15")),
             ("screenshot", "{}", .screenshot),
             ("run_applescript", #"{"script":"return 2"}"#, .runAppleScript("return 2")),
             ("wait", #"{"milliseconds":50}"#, .wait(milliseconds: 50)),
@@ -130,6 +131,10 @@ struct CoreTests {
                              ("highlight", #"{"id":3}"#),
                              ("scroll", #"{"direction":"sideways","amount":5}"#),
                              ("scroll", #"{"direction":"up","amount":0}"#),
+                             ("scroll", #"{"direction":"up","amount":1,"id":"e0"}"#),
+                             ("scroll", #"{"direction":"up","amount":1,"id":null}"#),
+                             ("scroll", #"{"direction":"up","amount":1,"id":"e1","x":2}"#),
+                             ("scroll", #"{"direction":"up","amount":51,"id":"e1"}"#),
                              ("scroll", #"{"direction":"up","amount":51}"#)] {
             #expect(throws: (any Error).self) { try Tool.decode(name: name, arguments: args) }
         }

@@ -207,6 +207,42 @@ struct StreamingPlannerTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func correctionSupersedesTypingBeforeDispatch(duringReview: Bool) async throws {
+        let corrections = Corrections()
+        let fixture = Fixture([])
+        let revision = "Do not type anything"
+        var requests = 0, reviews = 0
+        var applied = [String]()
+        let chat = try planner(goal: "Type a draft") { stub in
+            requests += 1
+            stub.start()
+            if requests == 1 {
+                if !duringReview { corrections.add(revision) }
+                stub.send(sensitive + finish)
+            } else {
+                let messages = stub.body["messages"] as? [[String: Any]] ?? []
+                #expect(messages.suffix(3).compactMap { $0["role"] as? String } == ["assistant", "tool", "user"])
+                let result = messages.dropLast().last
+                #expect(result?["tool_call_id"] as? String == "b")
+                #expect((result?["content"] as? String)?.contains("not executed") == true)
+                #expect((messages.last?["content"] as? String)?.contains(revision) == true)
+                stub.send(#"data: {"choices":[{"delta":{"content":"Left untouched."},"finish_reason":"stop"}]}"# + "\n\n")
+            }
+            stub.end()
+        }
+        let ok = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), corrections: corrections,
+            onEvent: { if case .corrected(let text) = $0 { applied.append(text) } },
+            confirm: { _, _, _ in
+                reviews += 1
+                if duringReview { corrections.add(revision) }
+                return true
+            })
+        #expect(ok && fixture.actions.isEmpty)
+        #expect(reviews == (duringReview ? 1 : 0))
+        #expect(requests == 2 && applied == [revision])
+    }
+
     @Test func sensitiveCallRequiresApprovalAfterFinish() async throws {
         let planner = try planner { stub in
             stub.start()

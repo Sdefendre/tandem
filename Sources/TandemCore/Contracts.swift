@@ -79,7 +79,8 @@ public enum ScrollDirection: String, Sendable, Equatable, CaseIterable {
 public enum Action: Sendable, Equatable {
     case openFolder(String), createNote(String), openURL(String)
     case listApps, openApp(String), getUITree, press(String), setValue(id: String, value: String)
-    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int), scroll(direction: ScrollDirection, amount: Int)
+    case typeText(String), keyCombo(String), clickAt(x: Int, y: Int)
+    case scroll(direction: ScrollDirection, amount: Int, id: String? = nil)
     case highlight(String), screenshot
     case annotate([AnnotationRequest], replace: Bool = false), clearAnnotations
     case runAppleScript(String), wait(milliseconds: Int), done(String)
@@ -136,7 +137,8 @@ public enum Action: Sendable, Equatable {
         case .highlight(let id): id
         case .setValue(let id, let value): "\(id) → \(value)"
         case .clickAt(let x, let y): "(\(x), \(y))"
-        case .scroll(let direction, let amount): "\(direction.rawValue) \(amount)"
+        case .scroll(let direction, let amount, let id):
+            "\(direction.rawValue) \(amount)" + (id.map { " in \($0)" } ?? "")
         case .wait(let ms): "\(ms) ms"
         }
     }

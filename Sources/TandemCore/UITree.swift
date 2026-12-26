@@ -57,7 +57,8 @@ struct UITree<Node> {
                 incomplete = true
             }
             guard !info.secure else { return }
-            let grouping = ["AXGroup", "AXUnknown", "AXSplitGroup", "AXScrollArea"].contains(info.role)
+            // Even unnamed scroll areas need IDs so callers can distinguish adjacent panes.
+            let grouping = ["AXGroup", "AXUnknown", "AXSplitGroup"].contains(info.role)
             if !grouping || info.focused || !info.title.isEmpty || !info.value.isEmpty {
                 let id = "e\(shown.count + 1)"
                 elements[id] = node

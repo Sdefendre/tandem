@@ -231,6 +231,19 @@ struct LocalCommandRouterTests {
         }
     }
 
+    @Test func scrollTargetsIncludeUnnamedPanesAndUseOnlyTheNearestAncestor() {
+        let rows = [UIAttributes(role: "AXWindow"), UIAttributes(role: "AXScrollArea"),
+                    UIAttributes(role: "AXScrollArea"), UIAttributes(role: "AXRow")]
+        let tree = UITree(root: 0, attributes: { rows[$0] }, children: { $0 == 3 ? [] : [$0 + 1] })
+        #expect(tree.elements["e2"] == 1 && tree.elements["e3"] == 2)
+        let hit = MacExecutor.nearestScrollArea(from: 3, role: { rows[$0].role }, parent: { $0 - 1 })
+        #expect(hit == 2)
+        let missing = MacExecutor.nearestScrollArea(from: 3, role: { _ in nil }, parent: { _ in 2 })
+        #expect(missing == nil)
+        let cycle = MacExecutor.nearestScrollArea(from: 3, role: { rows[$0].role }, parent: { $0 })
+        #expect(cycle == nil)
+    }
+
     @Test func scrollRequiresVerifiedWindowUnderPointer() async throws {
         var bounds: CGRect?
         var pointer = CGPoint(x: 120, y: 120)

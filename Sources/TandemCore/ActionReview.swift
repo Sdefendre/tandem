@@ -25,7 +25,7 @@ public extension Action {
         case .getUITree: return "Share window text"
         case .screenshot: return "Share screenshot"
         case .runAppleScript: return "Run AppleScript"
-        case .scroll(let direction, _): return "Scroll " + direction.rawValue
+        case .scroll(let direction, _, _): return "Scroll " + direction.rawValue
         default: return name.replacingOccurrences(of: "_", with: " ").capitalized
         }
     }
@@ -58,7 +58,8 @@ public extension Action {
         case .keyCombo(let keys): [("keys", keys)]
         case .clickAt(let x, let y): [("x", "\(x)"), ("y", "\(y)")]
         case .highlight(let id): [("element", id)]
-        case .scroll(let direction, let amount): [("direction", direction.rawValue), ("amount", "\(amount)")]
+        case .scroll(let direction, let amount, let id):
+            [("direction", direction.rawValue), ("amount", "\(amount)")] + (id.map { [("element", $0)] } ?? [])
         case .runAppleScript(let script): [("script", script)]
         case .wait(let milliseconds): [("milliseconds", "\(milliseconds)")]
         case .done(let summary): [("summary", summary)]

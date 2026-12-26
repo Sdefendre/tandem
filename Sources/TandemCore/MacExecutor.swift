@@ -125,6 +125,8 @@ final class MacExecutor: Executor {
     private var window: WindowID?
     private var owner: pid_t?
     private var inspected: pid_t?
+    // An approval for the new front window cannot make old screen points current.
+    private var needsReinspection = false
     /// Windows named in approval contexts, in first-seen order. Their position is the window's label.
     private var seen = [WindowID]()
     /// The app and window the latest context named. A step runs only against them.
@@ -144,6 +146,18 @@ final class MacExecutor: Executor {
         reviewedFocus = nil
         descriptions = nil
         desktop.forget()
+    }
+
+    private func invalidateInspection() {
+        forget()
+        owner = nil
+        window = nil
+        inspected = nil
+        needsReinspection = true
+    }
+
+    private func checkInspection(pid: pid_t, current: WindowID?) {
+        if let owner, owner != pid || window != current { invalidateInspection() }
     }
 
     var chooseTarget: ChooseTarget?
@@ -191,13 +205,17 @@ final class MacExecutor: Executor {
         reviewedFocus = nil
         guard let app = desktop.front else {
             // Approved with no app in front: an app that appears later was never approved.
-            if action.requiresForeground { bound = (nil, nil) }
+            if action.requiresForeground {
+                bound = (nil, nil)
+                if owner != nil { invalidateInspection() }
+            }
             return "No foreground app"
         }
         var target = "\(app.name) (\(app.pid))"
         if action.requiresForeground {
             // Naming the window binds approval to it: AgentLoop stops when the context changes during approval.
             let window = desktop.window(of: app.pid)
+            checkInspection(pid: app.pid, current: window)
             bound = (app.pid, window)
             if let window {
                 if !seen.contains(window) { seen.append(window) }
@@ -207,7 +225,7 @@ final class MacExecutor: Executor {
             }
         }
         switch action {
-        case .press(let id), .setValue(let id, _), .highlight(let id):
+        case .press(let id), .setValue(let id, _), .highlight(let id), .scroll(_, _, let id?):
             guard owner == app.pid, let window, window == bound?.window,
                   let info = descriptions?[id] else { return target + " unknown control" }
             return target + " " + info.role + " " + info.title + " " + String(info.value.prefix(120))
@@ -323,18 +341,21 @@ final class MacExecutor: Executor {
         default: break
         }
 
-        if action == .getUITree { inspected = nil }
+        if action == .getUITree { invalidateInspection() }
         guard desktop.trusted else { return failure("Accessibility required. AXIsProcessTrusted() = false.") }
         guard let pid = desktop.front?.pid, pid != ownPID else {
             return failure("Activate another app first.")
         }
         // Every read below is scoped to the app and window the step was approved for.
         let approved = desktop.window(of: pid)
+        checkInspection(pid: pid, current: approved)
         if let bound, bound.pid != pid || bound.window != approved {
             return failure("Target changed after approval.")
         }
+        if case .clickAt = action, needsReinspection {
+            return failure("Window changed or inspection failed. Inspect the current window with get_ui_tree before clicking.")
+        }
         if case .getUITree = action {
-            forget()
             guard let approved, let snapshot = await desktop.snapshot(approved, of: pid, keep: true) else {
                 return failure("No accessible front window.")
             }
@@ -344,6 +365,7 @@ final class MacExecutor: Executor {
                 return failure("Focus changed during inspection.")
             }
             inspected = pid
+            needsReinspection = false
             descriptions = snapshot.descriptions
             owner = pid
             window = approved
@@ -360,10 +382,19 @@ final class MacExecutor: Executor {
             }
             return ActionResult("Highlighted \(id). No click or other change was made.")
         }
-        if case .scroll = action {
+        if case .scroll(_, _, let id) = action {
             defer { forget() }
+            if let id {
+                guard inspected == pid, owner == pid, let window, window == approved,
+                      let info = descriptions?[id], info.role == kAXScrollAreaRole,
+                      let frame = desktop.frame(of: id, matching: info), !frame.isEmpty,
+                      desktop.front?.pid == pid, desktop.window(of: pid) == window else {
+                    return failure("Scroll area changed or unavailable. Inspect the UI again with get_ui_tree.")
+                }
+            }
             if let problem = try await desktop.dispatch(action, pid: pid, window: approved,
-                                                         inspected: nil, reviewedFocus: nil, highlight: highlight) {
+                                                         inspected: id == nil ? nil : descriptions,
+                                                         reviewedFocus: nil, highlight: highlight) {
                 return failure(problem)
             }
             let frame = desktop.scrollFrame
@@ -385,8 +416,14 @@ final class MacExecutor: Executor {
         let before = baseline?.state
         // The read above suspends, so focus may have moved meanwhile, even to another window of the same
         // app. Check both again right before input is sent.
-        guard desktop.front?.pid == pid else { return failure("Focus changed.") }
-        guard desktop.window(of: pid) == approved else { return failure("Front window changed. Inspect the UI again.") }
+        guard desktop.front?.pid == pid else {
+            invalidateInspection()
+            return failure("Focus changed.")
+        }
+        guard desktop.window(of: pid) == approved else {
+            invalidateInspection()
+            return failure("Front window changed. Inspect the UI again.")
+        }
         // AgentLoop and ToolHost have already reviewed the action and bound its target.
         // The baseline read can suspend after approval, even within the same window.
         if let reviewedFocus {
@@ -413,7 +450,9 @@ final class MacExecutor: Executor {
         }
         let report: ChangeReport
         let now = desktop.window(of: pid)
+        if now != approved { invalidateInspection() }
         if desktop.front?.pid != pid {
+            invalidateInspection()
             report = UIDiff.plain("Frontmost app changed; windows not compared.")
         } else if let before, let now, now == before.window {
             report = UIDiff.report(before, after)
@@ -441,6 +480,19 @@ final class MacExecutor: Executor {
             try await desktop.sleep(until: min(deadline, now + .milliseconds(25)))
             try Task.checkCancellation()
         }
+    }
+
+    // The deepest hit is often a row or a text view. A nested scroll area would
+    // consume the wheel event before its parent. Bound malformed parent chains.
+    static func nearestScrollArea<Node>(from hit: Node, role: (Node) -> String?, parent: (Node) -> Node?) -> Node? {
+        var node = hit
+        for _ in 0..<32 {
+            guard let kind = role(node) else { return nil }
+            if kind == kAXScrollAreaRole { return node }
+            guard kind != kAXWindowRole, let next = parent(node) else { return nil }
+            node = next
+        }
+        return nil
     }
 
     // Wheel events follow the pointer. Recheck after moving and after the AX hit test.
@@ -561,6 +613,15 @@ private final class LiveDesktop: Desktop {
         front?.pid == pid && self.window(of: pid) == window
     }
 
+    // A floating window can cover the target even inside its bounds.
+    private func hit(at point: CGPoint, in window: AXUIElement) -> AXUIElement? {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
+                  Float(point.y), &hit) == .success, let hit,
+              CFEqual(AXReader.element(hit, kAXWindowAttribute) ?? hit, window) else { return nil }
+        return hit
+    }
+
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
         switch action {
@@ -610,23 +671,28 @@ private final class LiveDesktop: Desktop {
         case .keyCombo(let keys):
             guard unchanged(pid, window) else { return "Shortcut interrupted." }
             return Input.shortcut(keys) ? nil : "Unsupported shortcut."
-        case .scroll(let direction, let amount):
+        case .scroll(let direction, let amount, let id):
             guard let current = window?.element else { return "No accessible scroll target." }
-            let app = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app, 0.4)
+            func bounds() -> CGRect? {
+                guard let id else { return AXReader.frame(current) }
+                guard let info = inspected?[id], let node = elements[id],
+                      let parent = AXReader.element(node, kAXWindowAttribute), CFEqual(parent, current),
+                      let rect = frame(of: id, matching: info), let visible = AXReader.frame(current)
+                else { return nil }
+                return visible.intersection(rect)
+            }
             let sent = try await MacExecutor.scrollIfTargeted(
-                frame: { AXReader.frame(current) }, pointer: { CGEvent(source: nil)?.location },
+                frame: bounds, pointer: { CGEvent(source: nil)?.location },
                 move: { try await Input.move(to: $0) },
                 matches: { point in
-                    // A floating window can cover the target even inside its bounds.
-                    var hit: AXUIElement?
-                    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
-                              Float(point.y), &hit) == .success, let hit,
-                          CFEqual(AXReader.element(hit, kAXWindowAttribute) ?? hit, current),
-                          let focused = AXReader.element(app, kAXFocusedWindowAttribute)
-                              ?? AXReader.element(app, kAXMainWindowAttribute)
-                    else { return false }
-                    guard CFEqual(focused, current), self.front?.pid == pid else { return false }
+                    guard let hit = self.hit(at: point, in: current) else { return false }
+                    if let id {
+                        guard let target = elements[id], let pane = MacExecutor.nearestScrollArea(from: hit,
+                            role: { AXReader.read($0, kAXRoleAttribute) as? String },
+                            parent: { AXReader.element($0, kAXParentAttribute) }),
+                            CFEqual(pane, target), bounds()?.contains(point) == true else { return false }
+                    }
+                    guard unchanged(pid, window) else { return false }
                     self.scrollTarget = hit
                     return true
                 },
@@ -635,10 +701,18 @@ private final class LiveDesktop: Desktop {
         case .clickAt(let x, let y):
             let point = CGPoint(x: x, y: y)
             guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return "Outside main display." }
+            guard let current = window?.element, let target = hit(at: point, in: current) else {
+                return "Click is outside the approved window. Inspect the UI again."
+            }
             highlight(point, "Click here")
             try await Input.move(to: point)
             try Task.checkCancellation()
-            guard unchanged(pid, window), Input.click(point) else { return "Invalid main display click." }
+            guard let latest = hit(at: point, in: current), CFEqual(latest, target), unchanged(pid, window) else {
+                return "Click target changed. Inspect the UI again."
+            }
+            try Input.checkPointer(expected: point, actual: CGEvent(source: nil)?.location)
+            try Task.checkCancellation()
+            guard Input.click(point) else { return "Invalid main display click." }
             return nil
         default: throw AgentError.invalidCall
         }
