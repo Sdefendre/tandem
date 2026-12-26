@@ -46,6 +46,10 @@ private struct MenuContent: View {
 
     var body: some View {
         Button("Show or Hide Tandem" + (model.hotKey.map { "  \($0.label)" } ?? "")) { model.togglePanel() }
+        Button("Show Launcher") {
+            model.launcher.show()
+            model.showPanel()
+        }.disabled(model.isRunning || model.isListening || model.arrowApp != nil || model.guideOnly || model.settings.liveVision)
         Button("Dictate a Task") {
             model.showPanel()
             model.toggleListening()
@@ -66,6 +70,8 @@ private struct MenuContent: View {
         Divider()
         // Opening a window activates Tandem, which would steal focus from the target mid-task.
         Button("Permissions…") { model.showPermissions() }.disabled(model.isRunning || model.isListening || model.arrowApp != nil)
+        Button("Launcher Settings…") { model.showLauncherSettings() }
+            .disabled(model.isRunning || model.isListening || model.arrowApp != nil)
         Button("Settings…") { model.showSettings() }
             .keyboardShortcut(",")
             .disabled(model.isRunning || model.isListening || model.arrowApp != nil)

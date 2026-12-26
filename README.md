@@ -100,6 +100,20 @@ During on-device Apple Speech dictation, Tandem preloads the front window's Acce
 
 In Act mode, Tandem tries local commands before looking up a provider key. These include shortcuts such as “copy”, scrolling and pressing a uniquely matched control. The usual approval prompts still apply. Simple launch requests such as “Open Calendar” use a local list of known applications. Tandem checks which app came to the foreground before reporting success. Guide mode does not allow this action.
 
+### Launcher, routines and clipboard
+
+In the Mac app, switch to **Act** and press **Command–K** in the task panel, click the grid icon or say “Show launcher.” The menu bar also has **Show Launcher**. Press Escape to return to your task. The launcher runs locally in Swift and takes inspiration from [Bloodcast](https://github.com/ChloeVPin/Bloodcast).
+
+- **Find apps.** Type part of a name or initials like `vsc`, move with ↑ and ↓ and press Return. Star an app to favor it. Exact names win, then favorites and match quality, then successful launch counts. Use **Manage → Reset ranking** to clear the counts. Refresh scans the system and user Applications folders, running apps and apps you picked under **Manage → Add app**.
+- **Use your voice.** In the regular task field, say “Open Calculator” or “Open cal.” A unique exact match launches directly. When a partial name matches or multiple copies have the same name, pick a result or click the mic and say its number. Tandem checks the selected app came to the front. Requests outside the local commands can still go to your configured provider.
+- **Start a routine.** Choose **Manage → New routine**, name it `Coding`, then add Codex, Terminal and a project folder. Arrange the steps with the arrows and save. Say “Start coding” or “Run routine coding.” Review the full list before approving. Up to 12 steps can open apps or show folders in Finder, subject to the configured step limit. Stop skips the remaining steps. Completed steps stay in effect.
+- **Recall copied text.** Under **Manage**, turn on **Remember copied text**. Focus an editable field in another app, bring up Tandem and say “Paste the second-to-last thing I copied” or “Paste clip two.” You can also say “Show clipboard history” or use the **Clipboard** tab. Review the text before it replaces the selection. This uses Accessibility and requires a field that supports replacing selected text. Switching fields during review cancels insertion. The system clipboard stays unchanged.
+- **Get a quick answer.** Try “What is 18 plus 4?”, `12 * 8` or “Convert 5 miles to km.” Two-number arithmetic and common length, weight and temperature conversions work without a model. “Open Downloads,” “Open Documents,” “Open Desktop” and “Open Home” open standard Finder folders.
+
+Clipboard history is off by default. When enabled, it samples new copies about every 400 ms and keeps up to 20 distinct plain-text entries of up to 8 KiB each in memory. Rapid copies may be missed. Tandem skips clips marked concealed or transient and recognized secrets. Unmarked passwords and other private text may still be captured. **Clear**, turning history off or quitting removes the history. Clipboard recall does not send entries to the planner, add them to conversation history or read their text aloud. Text inserted into another app can be visible in later window inspections. Favorites, app usage counts, added app paths and routines persist in local preferences. The CLI and MCP server cannot query this history or launch saved routines.
+
+See the [launcher verification notes](docs/research/launcher-2026-12-25.md) for desktop checks and permission coverage.
+
 ### Voice Arrows
 
 Focus the window you want to control. In Act mode, choose **Start Voice Arrows** from the Tandem menu bar icon or the panel’s Act menu. Say “left” or “right and left,” then pause. Wait for the arrows in the pill before speaking again. Tandem restarts Apple Speech after each final transcript. It targets about 350 ms of quiet before asking for the final result. Recognition and microphone restart take additional time.

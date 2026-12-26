@@ -50,12 +50,29 @@ struct PanelView: View {
     }
 
     private var height: CGFloat {
+        if model.launcher.visible { return 428 }
         if (model.isListening && !model.isCorrecting) || model.arrowApp != nil { return 76 }
         if model.pending != nil || model.choice.active { return 544 }
         return 76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
     }
 
     var body: some View {
+        Group {
+            if model.launcher.visible {
+                LauncherView(model: model, launcher: model.launcher)
+            } else {
+                taskPanel
+            }
+        }
+        .padding(8)
+        .frame(width: 560, height: height, alignment: .top)
+        .onAppear { fieldFocused = true; model.resizePanel(height: height) }
+        .onChange(of: height) { _, value in model.resizePanel(height: value) }
+        .onChange(of: model.focusRequest) { fieldFocused = true }
+        .onChange(of: model.isListening) { _, active in if !active { fieldFocused = true } }
+    }
+
+    private var taskPanel: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
                 Signal(animated: model.isListening || model.isRunning || model.arrowApp != nil)
@@ -201,12 +218,6 @@ struct PanelView: View {
                 .overlay(RoundedRectangle(cornerRadius: 20).stroke(.primary.opacity(0.12)))
             }
         }
-        .padding(8)
-        .frame(width: 560, height: height, alignment: .top)
-        .onAppear { fieldFocused = true }
-        .onChange(of: height) { _, value in model.resizePanel(height: value) }
-        .onChange(of: model.focusRequest) { fieldFocused = true }
-        .onChange(of: model.isListening) { _, active in if !active { fieldFocused = true } }
     }
 
     private var input: some View {
@@ -217,6 +228,15 @@ struct PanelView: View {
                 .font(.system(size: 15))
                 .focused($fieldFocused)
                 .onSubmit { model.submit() }
+            if !model.guideOnly && !model.settings.liveVision {
+                Button { model.toggleLauncher() } label: {
+                    Image(systemName: "square.grid.2x2").frame(width: 23, height: 34)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("k", modifiers: .command)
+                .accessibilityLabel("Open launcher")
+                .help("Apps, routines and clipboard (Command-K)")
+            }
             Button { model.showSettings() } label: {
                 Image(systemName: "gearshape").frame(width: 23, height: 34)
             }.buttonStyle(.plain).accessibilityLabel("Settings")
@@ -265,7 +285,7 @@ private struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Review: \(request.action.confirmTitle(control: request.control))", systemImage: "exclamationmark.shield.fill")
+            Label("Review: \(request.title)", systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(.orange)
             if let disclosure = request.disclosure {
@@ -275,7 +295,7 @@ private struct ApprovalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             let reason = Action.reveal(request.reason)
-            let arguments = request.action.reviewText(compact: true)
+            let arguments = request.arguments
             let lines = reason.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             // Repeat the reason in the scrollable area only if it may exceed the three-line summary.
             let fits = lines.count <= 3 && lines.allSatisfy {
@@ -300,7 +320,7 @@ private struct ApprovalCard: View {
                     Spacer()
                     Button("Deny") { model.resolveApproval(false, id: request.id) }
                         .controlSize(.large)
-                    HumanOnlyButton(title: request.action.confirmTitle(control: request.control), notBefore: request.unlocksAt, enabled: unlocked) {
+                    HumanOnlyButton(title: request.title, notBefore: request.unlocksAt, enabled: unlocked) {
                         model.resolveApproval(true, id: request.id)
                     }
                     .fixedSize()

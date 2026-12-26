@@ -7,6 +7,14 @@ package struct TargetChoice: Identifiable, Sendable {
     package let app: String
     package let hint: String
 
+    package init(id: String, label: String, role: String, app: String, hint: String) {
+        self.id = id
+        self.label = label
+        self.role = role
+        self.app = app
+        self.hint = hint
+    }
+
     package static func number(_ text: String, count: Int) -> Int? {
         var words = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if words.hasPrefix("number ") { words.removeFirst(7) }
