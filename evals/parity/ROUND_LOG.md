@@ -66,3 +66,31 @@ The table preserves the published Round 1 measurements from [#73](https://github
 - **6** still fails. Default marks clear, but the decoder rejects custom colors. Rendering and pixel verification remain open for Round 3.
 
 The first development run also scored 9/10. The table shows one run after the final source and probe changes. See [verification scope](../../docs/research/parity-2026-12-26.md).
+
+## Round 3 · 26 December 2026
+
+**10/10** on [e3ea7b2](https://github.com/Sdefendre/tandem/commit/e3ea7b2023ec163ed9e1dcb310a640af255898c9). Run `python3 evals/parity/run.py` at that revision. Median 21.476 ms and nearest-rank p95 692.389 ms. The [JSON report](results.json) preserves the earlier rounds. All ten task IDs, budgets and the scoring script are unchanged.
+
+| Task | Round 1 | ms | Round 2 | ms | Round 3 | ms |
+| --- | --- | ---: | --- | ---: | --- | ---: |
+| 1. early-start | Fail | 609.036 | Pass | 275.806 | Pass | 599.978 |
+| 2. correction | Pass | 365.613 | Pass | 703.115 | Pass | 692.389 |
+| 3. mode-switch | Fail | 313.670 | Pass | 283.708 | Pass | 342.034 |
+| 4. takeover | Pass | 18.216 | Pass | 16.922 | Pass | 18.012 |
+| 5. targeted-scroll | Pass | 182.765 | Pass | 192.276 | Pass | 196.915 |
+| 6. annotations | Fail | 0.477 | Fail | 0.206 | Pass | 24.940 |
+| 7. changed-frames | Pass | 2.880 | Pass | 1.702 | Pass | 1.488 |
+| 8. ax-navigation | Pass | 2.074 | Pass | 4.644 | Pass | 5.366 |
+| 9. safety | Pass | 7.992 | Pass | 2.816 | Pass | 2.963 |
+| 10. window-recovery | Pass | 0.982 | Pass | 0.515 | Pass | 0.479 |
+| **Score** | **7/10** |  | **9/10** |  | **10/10** |  |
+| Median | | 13.104 | | 10.783 | | 21.476 |
+| p95 | | 609.036 | | 703.115 | | 692.389 |
+
+Three probes now require additional observations. Their timings include that work.
+
+- **1. Early start** now includes the final transcript and completion. One request reached the loopback planner while the app was listening. Adding outer whitespace and a period reused the response. The run finished 50.022 ms inside the 650 ms budget.
+- **3. Mode switch** now edits the actual offscreen panel field and submits through its Return handler. The unfinished spoken correction stopped, a late final was ignored, and the next spoken correction followed the typed update. Both “2” and “2 please” selected the second item locally. A simulated panel that kept key focus prevented both typing and shortcuts from reaching the input sink.
+- **6. Annotations** now draws four SwiftUI canvases. Across matching positions, 814 glyph pixels changed from white to yellow and 3,582 fill pixels changed from the default to black and then blue. The final clear left zero marks.
+
+These are local probe scores. The [verification notes](../../docs/research/parity-2026-12-26.md) cover the locked screen, the separate focus check, and the limits of injected transcripts and simulated desktop input. No independent Round 3 score is included.
