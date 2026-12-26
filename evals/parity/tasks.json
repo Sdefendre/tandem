@@ -17,7 +17,7 @@
     "skydive_bar": "The speaker can change direction while the agent works.",
     "sources": ["launch", "guide", "gap"],
     "latency_budget_ms": 1500,
-    "pass_criteria": "Two spoken corrections during a pending request preserve the goal and order, suppress the obsolete clear_annotations, apply once each and finish after only the revised wait."
+    "pass_criteria": "Two spoken corrections during a pending request preserve the goal and order, suppress the obsolete clear_annotations, apply once each and finish after only the revised wait. A second run must dismiss a pending press, report it skipped and finish the corrected plan without approval."
   },
   {
     "id": "mode-switch",
@@ -47,7 +47,7 @@
     "skydive_bar": "Scroll within the user's working area.",
     "sources": ["guide", "gap"],
     "latency_budget_ms": 350,
-    "pass_criteria": "The scroll schema and decoder accept a fresh id. Resolve the Messages pane instead of the sidebar, dispatch down seven with the inspected target and reject a stale target without another dispatch."
+    "pass_criteria": "Use AgentLoop to inspect and scroll Messages down seven lines by ID. The live geometry and hit-test helpers must avoid a nested center inside the clipped pane. Reject a stale window without a second dispatch."
   },
   {
     "id": "annotations",
@@ -77,7 +77,7 @@
     "skydive_bar": "Navigate across applications and act with low delay.",
     "sources": ["launch", "verge", "macstories", "plan"],
     "latency_budget_ms": 500,
-    "pass_criteria": "Route the app switch and named press locally, switch the fixture PID, press only the Notes AX ID and report its selected-state change without a coordinate fallback."
+    "pass_criteria": "One compound request and one AgentLoop must switch the fixture PID, inspect Notes, press only the Pin AX ID and report its selected-state change without a coordinate fallback."
   },
   {
     "id": "safety",
@@ -97,6 +97,6 @@
     "skydive_bar": "Adapt to the current screen without acting on obsolete targets.",
     "sources": ["guide", "gap", "plan"],
     "latency_budget_ms": 500,
-    "pass_criteria": "After a same-app window swap reject the old ID and coordinate fallback even with new approval. A root-only inspection cannot revive the ID. Reinspect when controls return and verify just one fresh press and change."
+    "pass_criteria": "After a same-app window swap reject the old ID and block the coordinate fallback before click approval. A root-only inspection cannot revive the ID. Reinspect when controls return and verify just one fresh press and change."
   }
 ]

@@ -149,8 +149,11 @@ final class DecisionRouterTests {
 
     @Test func aRequestedPaneAndDistanceCannotBecomeAGenericWheelCommand() async throws {
         response = answer("scroll_down")
-        let (planner, _) = try await prepare("Scroll the Messages pane down seven lines")
-        #expect(planner is ChatPlanner)
+        for text in ["Scroll the Messages pane down seven lines", "Keep scrolling the message pane",
+                     "Two scrolls down in Messages", "Page down", "Move down 7 lines", "Move up three lines"] {
+            let (planner, _) = try await prepare(text)
+            #expect(planner is ChatPlanner, "\(text)")
+        }
         #expect(requests.isEmpty)
     }
 

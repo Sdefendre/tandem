@@ -15,6 +15,16 @@ package struct TargetChoice: Identifiable, Sendable {
         self.hint = hint
     }
 
+    /// Out-of-range answers should retry the picker, not become a new command.
+    package static func isNumberAttempt(_ text: String) -> Bool {
+        let words = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if words.hasPrefix("number ") || Int(words) != nil { return true }
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.numberStyle = .spellOut
+        return formatter.number(from: words) != nil
+    }
+
     package static func number(_ text: String, count: Int) -> Int? {
         var words = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         if words.hasPrefix("number ") { words.removeFirst(7) }

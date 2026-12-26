@@ -67,6 +67,182 @@ struct CorrectionFlowTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func correctionInterruptsDangerousReviewWithoutApproval(typed: Bool) async throws {
+        defer { app.stop(); app.hidePanel(); provider.stop() }
+        var settings = app.settings
+        settings.allowedTools = ["type_text", "wait"]
+        app.updateSettings(settings)
+        try await startRun("Type the message")
+        provider.reply(LoopbackProvider.call("type_text", #"{"text":"obsolete"}"#, id: "old"))
+        try await until { app.pending != nil || !app.isRunning }
+        let old = try #require(app.pending?.id)
+        let update = "Do not type that. Just wait."
+        if typed {
+            app.goal = "  " + update + "  "
+            app.submit()
+            #expect(app.goal.isEmpty)
+        } else { speak(update) }
+        try #require(app.pending == nil && app.isRunning)
+        app.resolveApproval(false, id: old)
+        try await until { provider.requests.count == 2 || !app.isRunning }
+        try #require(provider.requests.count == 2)
+        #expect(provider.requests[1].contains("not executed") && provider.requests[1].contains(update))
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":1}"#, id: "new"))
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Left untouched."}"#, id: "end"))
+        try await until { !app.isRunning }
+        #expect(app.trail.last?.kind == .finished)
+        #expect(app.trail.filter { $0.kind == .correction }.map(\.detail) == [update])
+        #expect(!app.trail.contains { $0.title == "type_text succeeded" || $0.kind == .stopped })
+    }
+
+    @Test(arguments: [true, false])
+    func correctingLocalReviewKeepsSavedDetailsPrivate(routine: Bool) async throws {
+        defer { app.stop(); app.hidePanel(); provider.stop() }
+        var settings = app.settings
+        settings.allowedTools = ["open_app", "wait"]
+        app.updateSettings(settings)
+        let appEntry = Destination(url: URL(filePath: "/Applications/PrivateFixture.app"),
+                                   name: "PrivateFixture", bundleID: "example.private")
+        app.goal = "PrivateFixture"
+        if routine {
+            let task = Routine(name: "Local fixture", steps: [appEntry])
+            try #require(app.launcher.save(task))
+            app.submit(.routine(task))
+            try await until { app.pending != nil || !app.isRunning }
+            try #require(app.pending != nil)
+        } else {
+            app.submit(.choose([appEntry]))
+            try await until { app.choice.active || !app.isRunning }
+            try #require(app.choice.active)
+        }
+        let revision = "Wait while I read the title"
+        speak(revision)
+        try #require(!app.choice.active && app.pending == nil)
+        try await until { !app.isRunning || !provider.requests.isEmpty }
+        try #require(provider.requests.first?.contains(revision) == true)
+        #expect(provider.requests.allSatisfy { !$0.contains("PrivateFixture") && !$0.contains("Local fixture") })
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Ready."}"#, id: "new"))
+        try await until { !app.isRunning }
+        #expect(app.trail.last?.kind == .finished)
+        #expect(!app.trail.contains { $0.kind == .stopped })
+        #expect(app.trail.filter { $0.kind == .correction }.map(\.detail) == [revision])
+    }
+
+    @Test func abandoningPartialDropsLatePlansAndManualDraftsStayLocal() async throws {
+        defer { app.stop(); provider.stop() }
+        let partial = SpokenCorrection()
+        app.beginListening(with: partial)
+        try await until { partial.text != nil }
+        partial.text?("Explain the report")
+        try await until { !provider.requests.isEmpty }
+        app.stopListening()
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Old response."}"#, id: "old"))
+        app.runAfterSpeaking = false
+        app.goal = ""
+        let manual = SpokenCorrection()
+        app.beginListening(with: manual)
+        try await until { manual.text != nil }
+        manual.text?("Explain the new report")
+        try await Task.sleep(for: .milliseconds(450))
+        manual.onFinish?("Explain the new report")
+        #expect(provider.requests.count == 1 && app.trail.isEmpty && !app.isRunning)
+        #expect(app.goal == "Explain the new report")
+    }
+
+    @Test func localShortcutCorrectionReplansWithoutApprovingTheShortcut() async throws {
+        defer { app.stop(); app.hidePanel(); provider.stop() }
+        var settings = app.settings
+        settings.allowedTools = ["key_combo", "wait"]
+        app.updateSettings(settings)
+        app.goal = "copy"
+        app.submit()
+        try await until { app.pending != nil || !app.isRunning }
+        try #require(app.pending?.action == .keyCombo("cmd+c"))
+        speak("Don't copy. Just explain.")
+        try #require(app.pending == nil)
+        try await until { !provider.requests.isEmpty || !app.isRunning }
+        try #require(provider.requests.first?.contains("Don't copy. Just explain.") == true)
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Left untouched."}"#, id: "new"))
+        try await until { !app.isRunning }
+        #expect(app.trail.last?.kind == .finished)
+        #expect(!app.trail.contains { $0.title == "key_combo succeeded" || $0.kind == .stopped })
+    }
+
+    @Test func choiceCorrectionReplansInsteadOfCancellingTheLoop() async throws {
+        defer { provider.stop() }
+        let desk = FixtureDesktop()
+        desk.controls = Array(repeating: UIAttributes(role: "AXButton", title: "Send"), count: 2)
+        let executor = MacExecutor(desktop: desk)
+        var settings = app.settings
+        settings.allowedTools = ["get_ui_tree", "press"]
+        let chat = try ChatPlanner(goal: "Press Send", settings: settings, apiKey: "")
+        let corrections = Corrections()
+        var applied = [String]()
+        executor.chooseTarget = { choices in
+            #expect(choices.count == 2)
+            corrections.add("Don't send. Explain the choices.")
+            return nil
+        }
+        provider.reply(LoopbackProvider.call("get_ui_tree", "{}", id: "tree"))
+        provider.reply(LoopbackProvider.call("press", #"{"id":"e2"}"#, id: "obsolete"))
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Two buttons."}"#, id: "new"))
+        let ok = await AgentLoop.run(planner: chat, executor: executor, settings: settings, corrections: corrections,
+            onEvent: { if case .corrected(let text) = $0 { applied.append(text) } },
+            confirm: { action, _, _ in action == .getUITree })
+        #expect(ok && desk.sent.isEmpty)
+        #expect(applied == ["Don't send. Explain the choices."])
+        #expect(provider.requests.last?.contains("not executed") == true)
+    }
+
+    @Test func typedAndSpokenRevisionsShareOneQueue() async throws {
+        try await startRun()
+        speak("Keep the report open")
+        app.goal = "  Only cover the totals  "
+        app.submit()
+        speak("Then wait")
+        #expect(app.goal.isEmpty)
+        #expect(app.corrections.pending == ["Keep the report open", "Only cover the totals", "Then wait"])
+        try await finishStopped()
+    }
+
+    @Test(arguments: [true, false])
+    func stablePartialPlansWithoutRunningAndOnlyMatchingFinalCanUseIt(refine: Bool) async throws {
+        defer { app.stop(); app.hidePanel(); provider.stop() }
+        var settings = app.settings
+        settings.allowedTools = ["type_text", "wait"]
+        app.updateSettings(settings)
+        let input = SpokenCorrection()
+        app.beginListening(with: input)
+        try await until { input.text != nil }
+        input.text?("Type obsolete")
+        input.text?("Type the first draft")
+        try await until { !provider.requests.isEmpty }
+        try #require(provider.requests.count == 1)
+        #expect(provider.requests[0].contains("Type the first draft"))
+        provider.reply(LoopbackProvider.call("type_text", #"{"text":"draft"}"#, id: "speculative"))
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(app.isListening && !app.isRunning && app.pending == nil && app.trail.isEmpty)
+        if refine {
+            input.text?("Explain the title")
+            input.onFinish?("Explain the report title")
+            try await until { provider.requests.count == 2 || app.pending != nil || !app.isRunning }
+            try #require(provider.requests.count == 2 && app.pending == nil)
+            #expect(provider.requests[1].contains("Explain the report title"))
+            #expect(!provider.requests[1].contains("first draft"))
+            provider.reply(LoopbackProvider.call("done", #"{"message":"Report."}"#, id: "final"))
+            try await until { !app.isRunning }
+            #expect(app.trail.last?.kind == .finished)
+        } else {
+            input.onFinish?("Type the first draft")
+            try await until { app.pending != nil || provider.requests.count > 1 || !app.isRunning }
+            #expect(provider.requests.count == 1 && app.pending?.action == .typeText("draft"))
+            app.resolveApproval(false)
+            try await until { !app.isRunning }
+            #expect(app.trail.last?.detail == "Approval declined.")
+        }
+    }
+
     @Test func correctionStartedBeforeChoiceStaysACorrection() async throws {
         try await startRun()
         let source = SpokenCorrection()
@@ -75,7 +251,7 @@ struct CorrectionFlowTests {
         try await until { app.choice.active }
         source.onFinish?("Actually, use the other window")
         #expect(app.corrections.pending == ["Actually, use the other window"])
-        #expect(app.choice.active)
+        #expect(!app.choice.active)
         answer.cancel()
         _ = await answer.value
         try await finishStopped()

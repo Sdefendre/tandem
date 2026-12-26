@@ -62,6 +62,7 @@ final class ChatPlanner: LivePlanner {
     private let settings: Settings
     private let endpoint: URL
     private let apiKey: String
+    var speculativePlan: SpeculativePlan?
     private var pendingImage: Data?
     private var hasPendingScreenshot = false
     private(set) var executionRequests = 0
@@ -288,6 +289,16 @@ final class ChatPlanner: LivePlanner {
 
     private func dispatch() async throws -> Action {
         try Task.checkCancellation()
+        if let plan = speculativePlan {
+            speculativePlan = nil
+            if apiKey.isEmpty,
+               let (data, elapsed) = try await plan.take(settings: settings, request: requestBody(liveImage: pendingImage)),
+               let action = try? consume(data) {
+                onEvent(.firstToolDispatch(elapsed, streaming: false))
+                return action
+            }
+            plan.cancel()
+        }
         let request = try makeRequest()
         let first = callID.isEmpty
         let start = ContinuousClock.now

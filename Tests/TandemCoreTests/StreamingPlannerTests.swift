@@ -243,6 +243,30 @@ struct StreamingPlannerTests {
         #expect(requests == 2 && applied == [revision])
     }
 
+    @Test func supersedingOnlyTheSecondActionPreservesTheFirstSuccess() async throws {
+        let corrections = Corrections()
+        let fixture = Fixture([])
+        var requests = 0
+        let chat = try planner(goal: "Type a draft") { stub in
+            requests += 1
+            stub.start()
+            switch requests {
+            case 1: stub.send(sensitive + finish)
+            case 2:
+                corrections.add("Wait, just tell me the title")
+                stub.send(sensitive.replacingOccurrences(of: #""id":"b""#, with: #""id":"c""#) + finish)
+            default:
+                stub.send(#"data: {"choices":[{"delta":{"content":"Report."},"finish_reason":"stop"}]}"# + "\n\n")
+            }
+            stub.end()
+        }
+        var stopped: String?
+        let ok = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), corrections: corrections,
+            onEvent: { if case .stopped(let reason) = $0 { stopped = reason } }, confirm: { _, _, _ in true })
+        #expect(ok && stopped == nil)
+        #expect(requests == 3 && fixture.actions == [.typeText("test")])
+    }
+
     @Test func sensitiveCallRequiresApprovalAfterFinish() async throws {
         let planner = try planner { stub in
             stub.start()

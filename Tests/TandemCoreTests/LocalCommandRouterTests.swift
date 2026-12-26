@@ -244,6 +244,39 @@ struct LocalCommandRouterTests {
         #expect(cycle == nil)
     }
 
+    @Test func hoverAndPaneIdentityUseTheContainingWindow() {
+        let roles = ["AXWindow", "AXScrollArea", "AXButton", "AXHelpTag", "AXScrollArea", "AXWindow"]
+        let parents = [nil, 0, 1, 2, 1, nil]
+        let hits = PointerTargets<Int>(role: { roles[$0] }, parent: { parents[$0] },
+            window: { $0 == 5 ? 5 : nil }, same: { $0 == $1 })
+        #expect(hits.belongs(1, to: 0))
+        #expect(hits.region(3, in: 0) == 1)
+        let original = hits.region(2, in: 0)
+        #expect(original == 1)
+        #expect(hits.matches(3, region: 1, in: 0))
+        #expect(!hits.matches(4, region: 1, in: 0))
+        #expect(!hits.matches(5, region: 1, in: 0))
+        #expect(!hits.belongs(5, to: 0))
+        let cycle = PointerTargets<Int>(role: { _ in "AXRow" }, parent: { $0 }, window: { _ in nil }, same: { $0 == $1 })
+        #expect(!cycle.belongs(1, to: 0))
+    }
+
+    @Test func clippedPaneAvoidsNestedCenterAndRefusesCoveredTargets() throws {
+        let visible = CGRect(x: 200, y: 0, width: 120, height: 200)
+        let pane = CGRect(x: 250, y: 40, width: 190, height: 200)
+        let geometry = try #require(ScrollGeometry(visible: visible, pane: { pane }))
+        let bounds = CGRect(x: 250, y: 40, width: 70, height: 160)
+        #expect(geometry.bounds == bounds)
+        let nested = CGRect(x: 270, y: 80, width: 30, height: 80)
+        for start in [CGPoint.zero, CGPoint(x: 285, y: 120)] {
+            let point = try #require(geometry.destination(from: start) { bounds.contains($0) && !nested.contains($0) })
+            #expect(bounds.contains(point) && !nested.contains(point))
+        }
+        #expect(geometry.destination(from: .zero) { _ in false } == nil)
+        #expect(ScrollGeometry(visible: visible, pane: { nil }) == nil)
+        #expect(ScrollGeometry(visible: visible, pane: { CGRect(x: 0, y: 0, width: 50, height: 50) }) == nil)
+    }
+
     @Test func scrollRequiresVerifiedWindowUnderPointer() async throws {
         var bounds: CGRect?
         var pointer = CGPoint(x: 120, y: 120)

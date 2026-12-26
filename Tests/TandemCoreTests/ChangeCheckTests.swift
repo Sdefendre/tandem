@@ -53,6 +53,11 @@ private final class FormDesktop: Desktop {
     var trusted: Bool { true }
     var front: (pid: pid_t, name: String)? { noApp ? nil : (frontPID, frontPID == pid ? "Form" : "Other") }
 
+    func openApplication(_ name: String, selectedApplication: URL?) async throws -> ActionResult {
+        dispatched.append(.openApp(name))
+        return ActionResult(frontmostApp: name, pid: pid, previousPID: pid)
+    }
+
     func window(of pid: pid_t) -> WindowID? { pid == self.pid ? WindowID(tag: frontWindow) : nil }
 
     func snapshot(_ window: WindowID, of pid: pid_t, keep: Bool) async -> WindowSnapshot? {
@@ -614,6 +619,49 @@ struct ChangeCheckTests {
         #expect(desktop.dispatched == [scroll])
     }
 
+    @Test func uninspectedClicksNeverAskForApproval() async throws {
+        var restricted = Settings()
+        restricted.allowedTools = ["click_at"]
+        #expect(throws: ToolHost.MissingInspection.self) { try ToolHost.specs(for: restricted) }
+        let click = Action.clickAt(x: 120, y: 80)
+        let loop = Loop([click, .getUITree, click, click])
+        _ = await loop.run()
+        #expect(loop.reasons.count == 2)
+        #expect(loop.desktop.dispatched == [click])
+        #expect(loop.observed.first?.contains("get_ui_tree") == true)
+        #expect(loop.observed.last?.contains("get_ui_tree") == true)
+
+        let desktop = FormDesktop()
+        let mac = MacExecutor(desktop: desktop)
+        var approvals = [Action]()
+        let host = ToolHost(settings: .init(), executor: mac, approve: { action, _, _ in
+            approvals.append(action)
+            return true
+        })
+        let args = #"{"x":120,"y":80}"#
+        #expect(try await host.call("click_at", arguments: args).failed)
+        #expect(try await !host.call("get_ui_tree", arguments: "{}").failed)
+        desktop.frontWindow = 2
+        #expect(try await host.call("click_at", arguments: args).failed)
+        #expect(approvals == [.getUITree] && desktop.dispatched.isEmpty)
+    }
+
+    @Test func layoutChangesInvalidateCoordinatesEvenInTheSameWindow() async throws {
+        for action: Action in [.scroll(direction: .down, amount: 3), .press("e3"), .setValue(id: "e2", value: "Ada"),
+                               .typeText("Draft"), .keyCombo("tab"), .clickAt(x: 1, y: 2),
+                               .openApp("Form"), .openFolder("not-a-standard-folder")] {
+            let desktop = FormDesktop()
+            let mac = MacExecutor(desktop: desktop)
+            let click = Action.clickAt(x: 120, y: 80)
+            #expect(try await !mac.execute(.getUITree).failed)
+            _ = try await mac.execute(action)
+            #expect(try await mac.execute(click).failed, "Stale after \(action.name)")
+            #expect(!desktop.dispatched.contains(click))
+            #expect(try await !mac.execute(.getUITree).failed)
+            #expect(try await !mac.execute(click).failed)
+        }
+    }
+
     @Test func freshApprovalCannotRebindOldCoordinatesOrReviveAnOldID() async throws {
         let desktop = FormDesktop()
         let executor = MacExecutor(desktop: desktop)
@@ -958,9 +1006,10 @@ struct ChangeCheckTests {
     }
 
     /// Another window of the same app comes forward while the user reviews a typing step.
-    @Test func approvalBindsTheWindow() async {
+    @Test func approvalBindsTheWindow() async throws {
         for action: Action in [.typeText("hello"), .keyCombo("cmd+delete"), .clickAt(x: 10, y: 10)] {
             let loop = Loop([action])
+            if case .clickAt = action { _ = try await loop.executor.execute(.getUITree) }
             loop.whileDeciding = { $0.frontWindow = 2 }
             _ = await loop.run()
             #expect(loop.reasons.count == 1)

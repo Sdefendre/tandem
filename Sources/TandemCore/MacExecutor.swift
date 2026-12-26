@@ -27,6 +27,7 @@ enum FocusLookup {
 @MainActor protocol Desktop: AnyObject {
     var trusted: Bool { get }
     var front: (pid: pid_t, name: String)? { get }
+    func openApplication(_ name: String, selectedApplication: URL?) async throws -> ActionResult
     /// The focused or main window of `pid`.
     func window(of pid: pid_t) -> WindowID?
     /// Reads `window`, which belongs to `pid`, whatever is frontmost meanwhile. With `keep`, the element
@@ -108,6 +109,7 @@ final class MacExecutor: Executor {
     }
     func adopt(_ snapshot: AXLiveCache.Snapshot) {
         guard let live = desktop as? LiveDesktop else { return }
+        invalidateInspection()
         live.adopt(snapshot.tree.elements)
         descriptions = snapshot.tree.descriptions
         window = WindowID(snapshot.window)
@@ -126,7 +128,7 @@ final class MacExecutor: Executor {
     private var owner: pid_t?
     private var inspected: pid_t?
     // An approval for the new front window cannot make old screen points current.
-    private var needsReinspection = false
+    private var needsReinspection = true
     /// Windows named in approval contexts, in first-seen order. Their position is the window's label.
     private var seen = [WindowID]()
     /// The app and window the latest context named. A step runs only against them.
@@ -143,6 +145,7 @@ final class MacExecutor: Executor {
     func resetLoopGuard() { loopGuard = nil }
 
     private func forget() {
+        needsReinspection = true
         reviewedFocus = nil
         descriptions = nil
         desktop.forget()
@@ -153,7 +156,13 @@ final class MacExecutor: Executor {
         owner = nil
         window = nil
         inspected = nil
-        needsReinspection = true
+    }
+
+    /// context(for:) first revalidates the inspected window. Check before
+    /// review and again at execution, since a review can suspend.
+    func inspectionFailure(for action: Action) -> ActionResult? {
+        guard case .clickAt = action, needsReinspection else { return nil }
+        return failure("Inspect the current window with get_ui_tree before clicking.")
     }
 
     private func checkInspection(pid: pid_t, current: WindowID?) {
@@ -292,7 +301,8 @@ final class MacExecutor: Executor {
             return ActionResult("Frontmost: \(desktop.front?.name ?? "none"). Running: " + apps.joined(separator: ", "))
         case .openApp(let name):
             forget()
-            return try await open(name)
+            guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
+            return try await desktop.openApplication(name, selectedApplication: selectedApplication)
         case .runAppleScript(let script):
             forget()
             return try await ScriptRunner.run(script)
@@ -352,9 +362,7 @@ final class MacExecutor: Executor {
         if let bound, bound.pid != pid || bound.window != approved {
             return failure("Target changed after approval.")
         }
-        if case .clickAt = action, needsReinspection {
-            return failure("Window changed or inspection failed. Inspect the current window with get_ui_tree before clicking.")
-        }
+        if let problem = inspectionFailure(for: action) { return problem }
         if case .getUITree = action {
             guard let approved, let snapshot = await desktop.snapshot(approved, of: pid, keep: true) else {
                 return failure("No accessible front window.")
@@ -496,16 +504,17 @@ final class MacExecutor: Executor {
     }
 
     // Wheel events follow the pointer. Recheck after moving and after the AX hit test.
-    static func scrollIfTargeted(frame: () -> CGRect?, pointer: () -> CGPoint?,
+    static func scrollIfTargeted(frame: () -> CGRect?, pane: (() -> CGRect?)? = nil, pointer: () -> CGPoint?,
                                  move: (CGPoint) async throws -> Void, matches: (CGPoint) -> Bool,
                                  post: () -> Bool) async throws -> Bool {
-        guard let bounds = frame(), !bounds.isEmpty, let start = pointer() else { return false }
-        if !bounds.contains(start) {
-            try await move(CGPoint(x: bounds.midX, y: bounds.midY))
-        }
+        guard let geometry = ScrollGeometry(visible: frame(), pane: pane), let start = pointer(),
+              let point = geometry.destination(from: start, matches: matches) else { return false }
         try Task.checkCancellation()
-        guard let point = pointer(), let latest = frame(), latest.contains(point),
-              matches(point), pointer() == point else { return false }
+        try Input.checkPointer(expected: start, actual: pointer())
+        if point != start { try await move(point) }
+        try Task.checkCancellation()
+        guard let latest = pointer(), let current = ScrollGeometry(visible: frame(), pane: pane),
+              current.bounds.contains(latest), matches(latest), pointer() == latest else { return false }
         try Task.checkCancellation()
         return post()
     }
@@ -522,10 +531,25 @@ final class MacExecutor: Executor {
 
     // Set only by the native launcher for a single local action. Never taken from a tool argument.
     var selectedApplication: URL?
+}
 
-    private func open(_ name: String) async throws -> ActionResult {
-        guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
-        guard let url = selectedApplication ?? Self.applicationURL(named: name), url.pathExtension == "app" else {
+/// The real desktop: NSWorkspace, Accessibility and posted input events.
+@MainActor
+private final class LiveDesktop: Desktop {
+    private var elements = [String: AXUIElement]()
+    private var scrollTarget: AXUIElement?
+
+    var trusted: Bool { AXIsProcessTrusted() }
+
+    var front: (pid: pid_t, name: String)? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return (app.processIdentifier, app.localizedName ?? "App")
+    }
+
+    func openApplication(_ name: String, selectedApplication: URL?) async throws -> ActionResult {
+        func failure(_ message: String) -> ActionResult { ActionResult(message, failed: true) }
+        let workspace = NSWorkspace.shared
+        guard let url = selectedApplication ?? MacExecutor.applicationURL(named: name), url.pathExtension == "app" else {
             return failure("Application not found.")
         }
         do {
@@ -548,20 +572,6 @@ final class MacExecutor: Executor {
             try Task.checkCancellation()
             return failure("Launch failed.")
         }
-    }
-}
-
-/// The real desktop: NSWorkspace, Accessibility and posted input events.
-@MainActor
-private final class LiveDesktop: Desktop {
-    private var elements = [String: AXUIElement]()
-    private var scrollTarget: AXUIElement?
-
-    var trusted: Bool { AXIsProcessTrusted() }
-
-    var front: (pid: pid_t, name: String)? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        return (app.processIdentifier, app.localizedName ?? "App")
     }
 
     func window(of pid: pid_t) -> WindowID? { AXReader.window(of: pid).map(WindowID.init) }
@@ -613,12 +623,17 @@ private final class LiveDesktop: Desktop {
         front?.pid == pid && self.window(of: pid) == window
     }
 
-    // A floating window can cover the target even inside its bounds.
-    private func hit(at point: CGPoint, in window: AXUIElement) -> AXUIElement? {
+    private let targets = PointerTargets<AXUIElement>(
+        role: { AXReader.read($0, kAXRoleAttribute) as? String },
+        parent: { AXReader.element($0, kAXParentAttribute) },
+        window: { AXReader.element($0, kAXWindowAttribute) },
+        same: { CFEqual($0, $1) })
+
+    // Query system-wide so a covering window cannot be mistaken for our target.
+    private func hit(at point: CGPoint) -> AXUIElement? {
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x),
-                  Float(point.y), &hit) == .success, let hit,
-              CFEqual(AXReader.element(hit, kAXWindowAttribute) ?? hit, window) else { return nil }
+                  Float(point.y), &hit) == .success else { return nil }
         return hit
     }
 
@@ -673,25 +688,23 @@ private final class LiveDesktop: Desktop {
             return Input.shortcut(keys) ? nil : "Unsupported shortcut."
         case .scroll(let direction, let amount, let id):
             guard let current = window?.element else { return "No accessible scroll target." }
-            func bounds() -> CGRect? {
-                guard let id else { return AXReader.frame(current) }
-                guard let info = inspected?[id], let node = elements[id],
-                      let parent = AXReader.element(node, kAXWindowAttribute), CFEqual(parent, current),
-                      let rect = frame(of: id, matching: info), let visible = AXReader.frame(current)
-                else { return nil }
-                return visible.intersection(rect)
+            var pane: (() -> CGRect?)?
+            if let id {
+                guard let info = inspected?[id], let node = elements[id] else { return "Scroll area unavailable." }
+                pane = {
+                    guard self.targets.belongs(node, to: current) else { return nil }
+                    return self.frame(of: id, matching: info)
+                }
             }
             let sent = try await MacExecutor.scrollIfTargeted(
-                frame: bounds, pointer: { CGEvent(source: nil)?.location },
+                frame: { AXReader.frame(current) }, pane: pane, pointer: { CGEvent(source: nil)?.location },
                 move: { try await Input.move(to: $0) },
                 matches: { point in
-                    guard let hit = self.hit(at: point, in: current) else { return false }
+                    guard let hit = self.hit(at: point) else { return false }
                     if let id {
-                        guard let target = elements[id], let pane = MacExecutor.nearestScrollArea(from: hit,
-                            role: { AXReader.read($0, kAXRoleAttribute) as? String },
-                            parent: { AXReader.element($0, kAXParentAttribute) }),
-                            CFEqual(pane, target), bounds()?.contains(point) == true else { return false }
-                    }
+                        guard let target = elements[id], targets.matches(hit, region: target, in: current),
+                              pane?()?.contains(point) == true else { return false }
+                    } else if !targets.belongs(hit, to: current) { return false }
                     guard unchanged(pid, window) else { return false }
                     self.scrollTarget = hit
                     return true
@@ -701,13 +714,15 @@ private final class LiveDesktop: Desktop {
         case .clickAt(let x, let y):
             let point = CGPoint(x: x, y: y)
             guard CGDisplayBounds(CGMainDisplayID()).contains(point) else { return "Outside main display." }
-            guard let current = window?.element, let target = hit(at: point, in: current) else {
+            guard let current = window?.element, let first = hit(at: point),
+                  let region = targets.region(first, in: current) else {
                 return "Click is outside the approved window. Inspect the UI again."
             }
             highlight(point, "Click here")
             try await Input.move(to: point)
             try Task.checkCancellation()
-            guard let latest = hit(at: point, in: current), CFEqual(latest, target), unchanged(pid, window) else {
+            guard let latest = hit(at: point), targets.matches(latest, region: region, in: current),
+                  unchanged(pid, window) else {
                 return "Click target changed. Inspect the UI again."
             }
             try Input.checkPointer(expected: point, actual: CGEvent(source: nil)?.location)
@@ -755,6 +770,7 @@ public enum Agent {
     /// A nil result blocks model fallback. An empty key is valid for a keyless provider.
     package static func run(goal: String, settings: Settings, providerKey: @escaping @MainActor () -> String?,
                             context: [ConversationTurn] = [], corrections: Corrections? = nil, pointer: PointerContext? = nil,
+                            speculativePlan: SpeculativePlan? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
                             overlay: AnnotationOverlay = AnnotationOverlay(),
                             localGoal: String? = nil, choose: ChooseTarget? = nil,
@@ -778,8 +794,12 @@ public enum Agent {
             }
         }
         return await AgentLoop.run(prepare: {
-            try await prepare(goal: goal, settings: settings, providerKey: providerKey,
-                              context: context, executor: executor, highlight: highlight, onEvent: onEvent, localGoal: localGoal, choose: choose)
+            let prepared = try await prepare(goal: goal, settings: settings, providerKey: providerKey,
+                context: context, executor: executor, highlight: highlight, onEvent: onEvent,
+                localGoal: localGoal, choose: choose, corrections: corrections)
+            if let chat = prepared.0 as? ChatPlanner { chat.speculativePlan = speculativePlan }
+            else { speculativePlan?.cancel() }
+            return prepared
         }, settings: settings, corrections: corrections, pointer: pointer,
            onEvent: onEvent, confirm: confirm)
     }
@@ -788,21 +808,31 @@ public enum Agent {
                         context: [ConversationTurn], executor: MacExecutor = MacExecutor(),
                         highlight: @escaping @MainActor (CGPoint, String) -> Void,
                         onEvent: @escaping Trail, local: LocalCommandRouter = .shared,
-                        decision: DecisionRouter? = nil, localGoal: String? = nil, choose: ChooseTarget? = nil) async throws -> (any Planner, any Executor) {
+                        decision: DecisionRouter? = nil, localGoal: String? = nil, choose: ChooseTarget? = nil,
+                        corrections: Corrections? = nil) async throws -> (any Planner, any Executor) {
         executor.highlight = highlight
         let localText = localGoal ?? goal
-        if let action = local.routeLaunch(localText, settings: settings) {
-            return (LocalFastPathPlanner(action), executor)
-        }
-        var route = try await local.route(localText, settings: settings, choose: choose)
-        let matchedLocally = route != nil
-        if localText == goal, !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
-           let phrase = await (decision ?? DecisionRouter()).phrase(for: goal, settings: settings) {
-            route = try await local.route(phrase, settings: settings, choose: choose)
-        }
-        if let route {
-            if let window = route.window { executor.adopt(window) }
-            return (LocalFastPathPlanner(route.action, routedByGemini: !matchedLocally), executor)
+        // Local shortcuts have no conversation to revise. If one was
+        // superseded, prepare the normal chat planner and fold the queue.
+        if corrections?.pending.isEmpty != false {
+            do {
+                if let action = local.routeLaunch(localText, settings: settings) {
+                    return (LocalFastPathPlanner(action), executor)
+                }
+                var route = try await local.route(localText, settings: settings, choose: choose)
+                let matchedLocally = route != nil
+                if localText == goal, !matchedLocally, ["open_app", "press", "key_combo", "scroll"].contains(where: settings.permits),
+                   let phrase = await (decision ?? DecisionRouter()).phrase(for: goal, settings: settings) {
+                    route = try await local.route(phrase, settings: settings, choose: choose)
+                }
+                if let route {
+                    if let window = route.window { executor.adopt(window) }
+                    return (LocalFastPathPlanner(route.action, routedByGemini: !matchedLocally), executor)
+                }
+            } catch is CancellationError {
+                try Task.checkCancellation()
+                guard corrections?.pending.isEmpty == false else { throw CancellationError() }
+            }
         }
         try Task.checkCancellation()
         guard let apiKey = providerKey() else { throw AgentError.providerSetup }

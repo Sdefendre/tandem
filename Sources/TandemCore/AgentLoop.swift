@@ -23,7 +23,7 @@ enum AgentLoop {
             }
             do {
                 try check()
-                let (planner, executor) = try await prepare()
+                var (planner, executor) = try await prepare()
                 (executor as? MacExecutor)?.resetLoopGuard()
                 if settings.liveVision {
                     _ = try settings.provider()
@@ -36,39 +36,62 @@ enum AgentLoop {
                 var pendingPointer = pointer
                 // A correction that asks for an action needs a successful action after it.
                 @MainActor func fold() async throws {
-                    let requests = planner.executionRequests
-                    if let corrections, !corrections.pending.isEmpty {
-                        pendingPointer = corrections.fold(into: planner, loopback: ProviderEndpoint(settings.baseURL)?.isLoopback == true)
-                    }
-                    if planner.executionRequests != requests { lastActionSucceeded = nil }
-                    if let pointer = pendingPointer, let chat = planner as? ChatPlanner {
+                    while true {
+                        let requests = planner.executionRequests
+                        if let corrections, !corrections.pending.isEmpty {
+                            pendingPointer = corrections.fold(into: planner,
+                                loopback: ProviderEndpoint(settings.baseURL)?.isLoopback == true)
+                        }
+                        if planner.executionRequests != requests { lastActionSucceeded = nil }
+                        guard let pointer = pendingPointer, let chat = planner as? ChatPlanner else { return }
                         pendingPointer = nil
-                        try await chat.include(pointer, executor: executor, confirm: confirm)
+                        do {
+                            try await chat.include(pointer, executor: executor, confirm: confirm)
+                        } catch AgentError.declined where corrections?.pending.isEmpty == false {
+                            // The review was dismissed by a newer correction. Fold
+                            // it before requesting a plan, without sharing the label.
+                        }
                         try check()
                         if let live, live.active { try await live.validate() }
+                        if corrections?.pending.isEmpty != false { return }
                     }
                 }
-                // A spoken correction can arrive while the model, target picker or review
+                // A correction can arrive while the model, target picker or review
                 // is pending. Close the old tool call before folding the new user turn.
                 // Wait is a harmless step boundary. A terminal reply leaves a follow-up draft.
                 @MainActor func superseded(_ action: Action) -> Bool {
-                    guard planner is ChatPlanner, corrections?.pending.isEmpty == false else { return false }
+                    guard corrections?.pending.isEmpty == false else { return false }
+                    if planner is LocalFastPathPlanner { return true }
+                    guard planner is ChatPlanner else { return false }
                     switch action {
                     case .wait, .done: return false
                     default:
                         planner.observe(ActionResult("Action not executed. Replan with the user's correction.", failed: true))
-                        if Self.isDesktopAction(action) { lastActionSucceeded = nil }
                         return true
                     }
                 }
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
                     try check()
+                    // A shortcut cannot fold a correction. Re-enter preparation
+                    // with the pending queue, under the same deadline and step cap.
+                    if planner is LocalFastPathPlanner, corrections?.pending.isEmpty == false {
+                        (planner, executor) = try await prepare()
+                        try check()
+                        guard planner is ChatPlanner else { throw CancellationError() }
+                    }
                     var action: Action
                     if let live, live.active, let planner = planner as? LivePlanner {
-                        let frame = try await live.reviewedFrame(refresh: refresh, settings: settings, executor: executor,
+                        let frame: LiveFrame?
+                        do {
+                            frame = try await live.reviewedFrame(refresh: refresh, settings: settings, executor: executor,
                                                                  onEvent: onEvent, confirm: confirm)
+                            if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
+                        } catch AgentError.declined where corrections?.pending.isEmpty == false {
+                            frame = nil
+                            onEvent(.result("screenshot", status: .failed))
+                            if refresh { planner.observe(ActionResult("Image superseded by correction.", failed: true)) }
+                        }
                         try check()
-                        if refresh { planner.observe(ActionResult("Fresh inspected window image attached.")) }
                         refresh = false
                         try await live.validate()
                         try await fold()
@@ -85,7 +108,13 @@ enum AgentLoop {
                     let proposed = action
                     if !(planner is LocalFastPathPlanner), let mac = executor as? MacExecutor,
                        settings.permits(action.name) {
-                        action = try await mac.resolvePress(action)
+                        do {
+                            action = try await mac.resolvePress(action)
+                        } catch is CancellationError {
+                            try check()
+                            if superseded(action) { continue }
+                            throw CancellationError()
+                        }
                         try check()
                         if superseded(action) { continue }
                     }
@@ -117,6 +146,13 @@ enum AgentLoop {
                         continue
                     }
                     let target = executor.context(for: action)
+                    if let problem = (executor as? MacExecutor)?.inspectionFailure(for: action) {
+                        onEvent(.result(action.name, status: .failed))
+                        planner.observe(problem)
+                        lastActionSucceeded = false
+                        evidence.record(problem)
+                        continue
+                    }
                     // Kept apart from the reason, which quotes untrusted window text and may be cut short.
                     let disclosure = Policy.changeDisclosure(for: action, settings: settings)
                     var reviewed = false
@@ -127,6 +163,10 @@ enum AgentLoop {
                             await confirm(action, reason, disclosure)
                         }
                         try check()
+                        if superseded(action) {
+                            onEvent(.result(action.name, status: .failed))
+                            continue
+                        }
                         guard approved else {
                             onEvent(.stopped("Approval declined."))
                             return false
