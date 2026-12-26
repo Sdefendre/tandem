@@ -113,6 +113,7 @@ final class AppModel {
     @ObservationIgnored private var activeScope: ConversationScope?
     @ObservationIgnored private var reviseAfterStopping = false
     private let windows = WindowHost()
+    private let permissionRequests = PermissionRequests()
 
     private enum Keys {
         static let runAfterSpeaking = "runAfterSpeaking"
@@ -138,7 +139,7 @@ final class AppModel {
         return created
     }
 
-    func launch() {
+    func launch(showPanelImmediately: Bool) {
         NSApp.setActivationPolicy(.accessory)
         launcher.refresh()
         launcher.clips.start()
@@ -146,7 +147,11 @@ final class AppModel {
         installEscapeMonitors()
         installTakeoverMonitor()
         AXLiveCache.shared.startObserving()
-        if Permission.accessibility.status != .granted { showPermissions() }
+        if showPanelImmediately || Permission.accessibility.status == .granted {
+            showPanel()
+        } else {
+            showPermissions()
+        }
     }
 
     // MARK: Panel
@@ -218,7 +223,21 @@ final class AppModel {
     func showSettings() {
         windows.show("settings", title: "Tandem Settings") { SettingsView(model: self, form: SettingsForm(model: self)) }
     }
-    func showPermissions() { windows.show("permissions", title: "Tandem Permissions") { PermissionsView() } }
+
+    func showPermissions() {
+        guard !isRunning, !isListening, arrowApp == nil else { return }
+        windows.show("permissions", title: "Tandem Permissions") {
+            PermissionsView(requests: permissionRequests) { [weak self] in
+                self?.openPanelFromPermissions()
+            }
+        }
+    }
+
+    func openPanelFromPermissions() {
+        guard !isRunning, !isListening, arrowApp == nil else { return }
+        windows.close("permissions")
+        showPanel()
+    }
 
     // MARK: Running
 

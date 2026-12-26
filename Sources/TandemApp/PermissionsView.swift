@@ -9,7 +9,12 @@ import SwiftUI
 enum Permission: CaseIterable, Identifiable {
     case accessibility, screenRecording, microphone, speech
 
-    enum Status { case granted, notRequested, denied, unavailable }
+    enum Status {
+        case granted, notRequested, needsAccess, checkSettings, denied, restricted, unavailable
+
+        var canRequest: Bool { self == .notRequested || self == .needsAccess }
+        var canOpenSettings: Bool { canRequest || self == .checkSettings || self == .denied }
+    }
 
     var id: Self { self }
 
@@ -24,10 +29,10 @@ enum Permission: CaseIterable, Identifiable {
 
     var purpose: String {
         switch self {
-        case .accessibility: "Read and operate controls in other apps and detect two Escape presses to stop a task."
-        case .screenRecording: "Live Vision captures locally before review. Tandem asks before sending each image."
-        case .microphone: "Only for dictating a goal."
-        case .speech: "Only for dictation. Turns your speech into text."
+        case .accessibility: "Control other apps and detect a double press of Escape to stop a task."
+        case .screenRecording: "Capture windows for vision. Tandem asks before sending each image."
+        case .microphone: "Listen for dictation, spoken corrections and Voice Arrows."
+        case .speech: "Turn speech into text. Apple may process audio if on-device recognition is unavailable."
         }
     }
 
@@ -48,31 +53,37 @@ enum Permission: CaseIterable, Identifiable {
         case .speech: "NSSpeechRecognitionUsageDescription"
         case .accessibility, .screenRecording: ""
         }
-        return key.isEmpty || Bundle.main.object(forInfoDictionaryKey: key) != nil
+        guard !key.isEmpty else { return true }
+        let description = Bundle.main.object(forInfoDictionaryKey: key) as? String
+        return description?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
     }
 
     var status: Status {
         switch self {
         case .accessibility:
-            return AXIsProcessTrusted() ? .granted : .notRequested
+            return AXIsProcessTrusted() ? .granted : .needsAccess
         case .screenRecording:
-            return CGPreflightScreenCaptureAccess() ? .granted : .notRequested
+            return CGPreflightScreenCaptureAccess() ? .granted : .needsAccess
         case .microphone:
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
             case .authorized: return .granted
             case .notDetermined: return canPrompt ? .notRequested : .unavailable
-            default: return .denied
+            case .denied: return .denied
+            case .restricted: return .restricted
+            @unknown default: return .unavailable
             }
         case .speech:
             switch SFSpeechRecognizer.authorizationStatus() {
             case .authorized: return .granted
             case .notDetermined: return canPrompt ? .notRequested : .unavailable
-            default: return .denied
+            case .denied: return .denied
+            case .restricted: return .restricted
+            @unknown default: return .unavailable
             }
         }
     }
 
-    @MainActor func request() async {
+    @MainActor fileprivate func request() async {
         switch self {
         case .accessibility:
             _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
@@ -95,33 +106,85 @@ enum Permission: CaseIterable, Identifiable {
     }
 }
 
+/// Accessibility and screen capture only report yes/no. After one prompt, a "no"
+/// may mean macOS won't prompt again. Keep the settings route across window reopens.
+@MainActor @Observable
+final class PermissionRequests {
+    private var attempted: Set<Permission> = []
+    private(set) var pending: Permission?
+    private let read: (Permission) -> Permission.Status
+    private let prompt: @MainActor (Permission) async -> Void
+
+    init(read: @escaping (Permission) -> Permission.Status = { $0.status },
+         prompt: @escaping @MainActor (Permission) async -> Void = { await $0.request() }) {
+        self.read = read
+        self.prompt = prompt
+    }
+
+    func status(for permission: Permission) -> Permission.Status {
+        let current = read(permission)
+        if current == .needsAccess && attempted.contains(permission) { return .checkSettings }
+        return current
+    }
+
+    func request(_ permission: Permission) async {
+        // Recheck at click time. The user may have changed access since the last refresh.
+        guard pending == nil, status(for: permission).canRequest else { return }
+        pending = permission
+        attempted.insert(permission)
+        await prompt(permission)
+        pending = nil
+    }
+}
+
 struct PermissionsView: View {
+    let requests: PermissionRequests
+    var appURL = Bundle.main.bundleURL
+    let openPanel: () -> Void
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Set up Tandem").font(.title2.bold())
-                Text("Tandem works inside your other apps, so macOS asks you to allow it. You can change these any time in System Settings.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            // Re-reads every status each second, so grants made in System Settings show up live.
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(Permission.allCases) { permission in
-                        PermissionRow(permission: permission, status: permission.status)
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            // Read before ForEach. SwiftUI can reuse its rows without invoking the
+            // row builder when only the timeline tick has changed.
+            let rows = Permission.allCases.map { (permission: $0, status: requests.status(for: $0)) }
+            let allowed = rows.allSatisfy { $0.status == .granted }
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(allowed ? "Permissions granted" : "Set up Tandem").font(.title2.bold())
+                    Text(allowed ? "You can change access at any time in System Settings."
+                         : "Choose which features to enable. You can open apps and do quick calculations without granting access.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                VStack(spacing: 12) {
+                    ForEach(rows, id: \.permission) { row in
+                        Divider()
+                        PermissionRow(permission: row.permission, status: row.status, requests: requests)
                     }
                 }
-            }
-            Text("If macOS shows access is on, quit and reopen Tandem. After a rebuild, remove the old entry in System Settings and add this copy again.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Show this copy in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                Divider()
+                VStack(alignment: .leading, spacing: 5) {
+                    Text((appURL.path as NSString).abbreviatingWithTildeInPath)
+                        .font(.callout.monospaced())
+                        .lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled).help(appURL.path)
+                    if rows.contains(where: { $0.status == .needsAccess || $0.status == .checkSettings }) {
+                        Text("If a switch is already on, quit and reopen this copy. After a rebuild, you may need to add this app again in System Settings.")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                HStack {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([appURL]) }
+                    Spacer()
+                    Button("Open Task Panel", action: openPanel)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(requests.pending != nil)
+                }
             }
         }
-        .padding(24)
-        .frame(width: 540, alignment: .leading)
+        .padding(22)
+        .frame(width: 560, alignment: .leading)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }
@@ -129,52 +192,57 @@ struct PermissionsView: View {
 private struct PermissionRow: View {
     let permission: Permission
     let status: Permission.Status
+    let requests: PermissionRequests
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 10) {
             Image(systemName: symbol)
-                .font(.title2)
+                .font(.title3)
                 .foregroundStyle(color)
-                .frame(width: 28)
+                .frame(width: 22)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text(permission.title).font(.headline)
-                    Text(label).font(.caption.weight(.medium)).foregroundStyle(color)
+                    Text(requests.pending == permission ? "Requesting…" : label)
+                        .font(.callout.weight(.medium)).foregroundStyle(color)
                 }
                 Text(permission.purpose)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if status != .granted {
-                    HStack {
-                        if status == .notRequested {
-                            Button("Request Access") { Task { await permission.request() } }
-                                .buttonStyle(PermissionButton(primary: true))
-                        }
-                        Button("Open System Settings") { NSWorkspace.shared.open(permission.settingsURL) }
-                            .buttonStyle(PermissionButton(primary: false))
+            }
+            Spacer(minLength: 0)
+            if status.canOpenSettings {
+                VStack(spacing: 6) {
+                    if status.canRequest {
+                        Button("Request Access") { Task { await requests.request(permission) } }
+                            .accessibilityLabel("Request \(permission.title) access")
                     }
+                    Button("Open Settings…") { NSWorkspace.shared.open(permission.settingsURL) }
+                        .accessibilityLabel("Open \(permission.title) in System Settings")
                 }
+                .fixedSize()
+                .disabled(requests.pending != nil)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
     }
 
     private var symbol: String {
         switch status {
         case .granted: "checkmark.circle.fill"
-        case .notRequested: "circle.dashed"
+        case .notRequested, .needsAccess: "circle.dashed"
+        case .checkSettings, .restricted, .unavailable: "exclamationmark.triangle.fill"
         case .denied: "xmark.octagon.fill"
-        case .unavailable: "exclamationmark.triangle.fill"
         }
     }
 
     private var color: Color {
         switch status {
         case .granted: .green
-        case .notRequested: .orange
-        case .denied: .red
+        case .notRequested, .needsAccess, .checkSettings: .orange
+        case .denied, .restricted: .red
         case .unavailable: .secondary
         }
     }
@@ -182,21 +250,12 @@ private struct PermissionRow: View {
     private var label: String {
         switch status {
         case .granted: "Allowed"
-        case .notRequested: "Access needed for this copy"
-        case .denied: "Denied: turn it on in System Settings"
-        case .unavailable: "This build can't ask for it (missing usage description)"
+        case .notRequested: "Not requested"
+        case .needsAccess: "No access"
+        case .checkSettings: "Check System Settings"
+        case .denied: "Denied"
+        case .restricted: "Restricted by macOS"
+        case .unavailable: "Unavailable in this build"
         }
-    }
-}
-
-private struct PermissionButton: ButtonStyle {
-    let primary: Bool
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(.medium))
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .foregroundStyle(primary ? Color.black : Color.primary)
-            .background(primary ? Color.mint : Color.primary.opacity(0.1), in: Capsule())
-            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }

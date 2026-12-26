@@ -146,12 +146,14 @@ With the local Qwen server running on port 18642, use `TANDEM_LOCAL_E2E=1 swift 
 
 The build script stages and verifies the app before installing it. A changed ad-hoc build can invalidate macOS grants even if System Settings still shows the old switches enabled. Use `TANDEM_OUTPUT_DIR="$PWD/dist/preview" scripts/bundle-app.sh release` to try a separate build. To replace an existing ad-hoc build and keep a backup, set `TANDEM_REPLACE_ADHOC=1`. For ongoing development, set `TANDEM_SIGN_IDENTITY` to a valid code signing identity from your Keychain and use it consistently. Switching signing identities can require fresh approvals.
 
-### If a switch is on but Tandem says “Access needed for this copy”
+Choose **Permissions…** from the menu bar to check the running copy. **Open Task Panel** lets you type commands such as “Open Calculator” or “18 times 4” without granting any access. You can also launch with `--show-panel` to go straight to the panel. Features that need a grant still check for it.
 
-1. Quit Tandem, reopen the build you intend to use, then choose **Permissions…** from the menu bar. Check which rows still need access.
-2. Click **Show this copy in Finder** to locate the running app. In **System Settings → Privacy & Security**, open the affected category. For screen access choose the screen recording list. The system audio only list cannot grant screen access.
-3. If an old Tandem entry remains enabled, remove only that entry and add the copy you located. Approve the macOS request yourself. For microphone and speech, use **Request Access** in Tandem.
-4. Quit and reopen that copy. Verify **Allowed** in Tandem’s Permissions window. The terminal command `.build/debug/tandem --permissions` reports the CLI’s access separately.
+### If access is missing
+
+1. Use **Request Access** for the feature you want. Only you can approve the macOS prompt. For Accessibility and Screen Recording, **No access** means this process cannot use that feature. macOS may have already asked. If the request leaves access unchanged, Tandem offers **Open Settings…** for the rest of this session.
+2. Use **Open Settings…** to check the relevant category in **Privacy & Security**. For screen access, use the screen recording list. The system audio only list cannot grant screen access. A denied microphone or speech request also needs a change in Settings. A restriction imposed by macOS may require an administrator.
+3. If a switch is already on, quit and reopen the exact app shown at the bottom of the window. **Show in Finder** locates it. After a rebuild, if an old Accessibility or Screen Recording entry is still enabled, remove only that stale entry and add the copy you located.
+4. Verify **Allowed** in Tandem’s Permissions window. The terminal command `.build/debug/tandem --permissions` reports the CLI’s access separately.
 
 ### What each permission enables
 
@@ -159,7 +161,7 @@ The build script stages and verifies the app before installing it. A changed ad-
 | --- | --- |
 | Accessibility | Inspect and operate controls, post keyboard and pointer events, observe global Escape presses |
 | Screen Recording | Capture the inspected app’s windows on the main display. Live vision samples one inspected window locally before review. Each image requires approval before transfer |
-| Microphone and Speech Recognition | Transcribe dictation with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
+| Microphone and Speech Recognition | Transcribe dictation, spoken corrections and Voice Arrows with Apple Speech. Audio may go to Apple when on-device recognition is unavailable |
 | Automation | macOS may prompt separately for AppleScript control of another app |
 
 Use the onboarding window to check and request access, or go to **System Settings → Privacy & Security**. Grant access only to the app or terminal you intend to use. The CLI and app can have different grants.

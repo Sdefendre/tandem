@@ -479,6 +479,7 @@ final class MacExecutor: Executor {
         do {
             let config = NSWorkspace.OpenConfiguration()
             config.activates = true
+            let previousPID = workspace.frontmostApplication?.processIdentifier
             let app = try await workspace.openApplication(at: url, configuration: config)
             if selectedApplication != nil, app.bundleURL?.resolvingSymlinksInPath() != url.resolvingSymlinksInPath() {
                 return failure("macOS activated a different copy of the app.")
@@ -486,7 +487,8 @@ final class MacExecutor: Executor {
             for _ in 0..<30 {
                 try await Task.sleep(for: .milliseconds(100))
                 if workspace.frontmostApplication?.processIdentifier == app.processIdentifier {
-                    return ActionResult("Verified frontmost: " + (app.localizedName ?? name))
+                    return ActionResult(frontmostApp: app.localizedName ?? name,
+                                        pid: app.processIdentifier, previousPID: previousPID)
                 }
             }
             return failure("Opened app but could not verify focus.")
