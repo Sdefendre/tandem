@@ -239,10 +239,10 @@ args = ["mcp", "--tools", "list_apps,get_ui_tree,highlight,wait"]
 Use `annotate` with up to 12 marks total. The following example uses IDs from the latest approved `get_ui_tree` inspection. Omit `replace` to add to the current set. A rejected batch leaves all previous marks intact. Call `clear_annotations` with `{}` to remove them. In MCP the marks last at most until the client session ends.
 
 ```json
-{"marks":[{"kind":"circle","id":"e3"},{"kind":"arrow","id":"e4"},{"kind":"label","id":"e5","text":"Choose PNG"}],"replace":true}
+{"marks":[{"kind":"circle","id":"e3"},{"kind":"arrow","id":"e4"},{"kind":"label","id":"e5","text":"Choose PNG","text_color":"#fea","background_color":"#17458B"}],"replace":true}
 ```
 
-For known coordinates, replace `id` with `x` and `y` in global screen points, measured right and down from the primary display’s top left. Coordinates can be negative. A circle also needs `width` and `height` from 1 to 8,192 points. An arrow starts at `from_x`, `from_y` and ends at its target. The start is optional for an element ID. Labels require a single line of up to 64 characters. Text is optional on rings and arrows. Coordinate-only calls work without Accessibility inspection.
+For known coordinates, replace `id` with `x` and `y` in global screen points, measured right and down from the primary display’s top left. Coordinates can be negative. A circle also needs `width` and `height` from 1 to 8,192 points. An arrow starts at `from_x`, `from_y` and ends at its target. The start is optional for an element ID. Labels require a single line of up to 64 characters. Text is optional on rings and arrows. Any caption accepts optional `text_color` and `background_color` in `#RGB` or `#RRGGBB` format. Omit either to keep its default. Coordinate-only calls work without Accessibility inspection.
 
 ## Architecture
 

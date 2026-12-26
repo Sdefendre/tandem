@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import TandemApp
 @testable import TandemCore
@@ -281,7 +282,9 @@ struct SkydiveParityEvalTests {
         let mac = MacExecutor(desktop: FixtureDesktop())
         var rendered = [Annotation]()
         mac.renderAnnotations = { rendered = $0; return true }
-        func show(_ fields: String) async throws -> [Annotation] {
+        let frame = CGRect(x: 0, y: 0, width: 140, height: 120)
+        let display = AnnotationDisplay(frame: frame, primaryMaxY: frame.height)
+        func show(_ fields: String) async throws -> [UInt8] {
             let json = """
             {"replace":true,"marks":[{"kind":"circle","x":10,"y":20,"width":60,"height":30},
             {"kind":"arrow","from_x":110,"from_y":55,"x":40,"y":35},
@@ -292,22 +295,48 @@ struct SkydiveParityEvalTests {
                     "Circle, arrow, label and clear work, but custom label colors are rejected.")
             }
             let result = try await mac.execute(action)
-            try require(!result.failed && rendered.count == 3, "Missing marks.")
-            return rendered
+            guard !result.failed, rendered.count == 3, case .circle = rendered[0],
+                  case .arrow = rendered[1], case .label = rendered[2] else { throw Miss("Missing marks.") }
+            let canvas = AnnotationCanvas(marks: rendered, display: display)
+                .frame(width: frame.width, height: frame.height)
+            let renderer = ImageRenderer(content: canvas)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            let width = image.width, height = image.height
+            try require(width == 280 && height == 240, "Unexpected canvas size.")
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let data = try #require(context.makeImage()?.dataProvider?.data)
+            return Array(data as Data)
         }
         let plain = try await show("")
-        guard case .circle = plain[0], case .arrow = plain[1], case .label = plain[2] else {
-            throw Miss("Unexpected teaching shapes.")
-        }
         _ = try await mac.execute(.clearAnnotations)
         try require(rendered.isEmpty, "Marks survived clear.")
         let white = try await show(##","text_color":"#FFFFFF","background_color":"#000000""##)
-        let yellow = try await show(##","text_color":"#FFFF00","background_color":"#000000""##)
+        let yellow = try await show(##","text_color":"#ff0","background_color":"#000""##)
         let blue = try await show(##","text_color":"#FFFF00","background_color":"#0000FF""##)
+        // Sample inside the badge, away from its white rim. Count matching
+        // positions across renders to distinguish glyphs from the solid fill.
+        var glyphs = 0, fill = 0
+        for y in 158..<202 {
+            for x in 40..<150 {
+                let i = (y * 280 + x) * 4
+                func matches(_ pixels: [UInt8], _ r: Int, _ g: Int, _ b: Int) -> Bool {
+                    pixels[i + 3] > 245 && abs(Int(pixels[i]) - r) < 10
+                        && abs(Int(pixels[i + 1]) - g) < 10 && abs(Int(pixels[i + 2]) - b) < 10
+                }
+                if matches(plain, 255, 255, 255), matches(white, 255, 255, 255),
+                   matches(yellow, 255, 255, 0), matches(blue, 255, 255, 0) { glyphs += 1 }
+                if matches(plain, 26, 33, 48), matches(white, 0, 0, 0),
+                   matches(yellow, 0, 0, 0), matches(blue, 0, 0, 255) { fill += 1 }
+            }
+        }
         _ = try await mac.execute(.clearAnnotations)
-        try require(white[2] != yellow[2] && yellow[2] != blue[2] && white[2] != blue[2] && rendered.isEmpty,
-                    "Colors did not independently reach the renderer or marks remained.")
-        return "Three shapes, independent label colors and empty final render."
+        try require(glyphs >= 50 && fill >= 500 && rendered.isEmpty,
+                    "Expected independent glyph and fill changes (\(glyphs), \(fill)) and zero remaining marks.")
+        return "Canvas changed \(glyphs) white glyph pixels to yellow and \(fill) dark fill pixels to black then blue. Cleared."
     }
 
     private func frames() throws -> String {
