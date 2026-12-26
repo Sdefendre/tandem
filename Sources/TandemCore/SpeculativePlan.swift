@@ -11,15 +11,22 @@ package final class SpeculativePlan {
     package init?(goal: String, settings: Settings, context: [ConversationTurn]) throws {
         guard !settings.liveVision, let endpoint = ProviderEndpoint(settings.baseURL), endpoint.isLoopback,
               LocalCommandRouter.parse(goal) == nil, try !KeychainStore.contains(account: endpoint.account) else { return nil }
-        let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: "", context: context)
-        let body = try planner.requestBody(liveImage: nil)
-        self.settings = settings
-        payload = try ChatTransport.encode(body)
-        let transport = try ChatTransport(settings: settings, apiKey: "")
-        response = Task {
-            let start = ContinuousClock.now
-            let data = try await transport.send(body)
-            return (data, start.duration(to: .now))
+        let session = ChatPlanner.session(for: settings)
+        do {
+            let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: "", context: context, session: session)
+            let body = try planner.requestBody(liveImage: nil)
+            self.settings = settings
+            payload = try ChatTransport.encode(body)
+            let transport = try ChatTransport(settings: settings, apiKey: "", session: session)
+            response = Task {
+                defer { session.invalidateAndCancel() }
+                let start = ContinuousClock.now
+                let data = try await transport.send(body)
+                return (data, start.duration(to: .now))
+            }
+        } catch {
+            session.invalidateAndCancel()
+            throw error
         }
     }
 

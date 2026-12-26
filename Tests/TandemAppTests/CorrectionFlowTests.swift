@@ -206,6 +206,26 @@ struct CorrectionFlowTests {
         try await finishStopped()
     }
 
+    @Test func speculativeRequestHonorsConfiguredTimeout() async throws {
+        defer { provider.stop() }
+        var settings = app.settings
+        settings.timeoutSeconds = 1
+        let goal = "Explain the report title"
+        let plan = try #require(try SpeculativePlan(goal: goal, settings: settings, context: []))
+        defer { plan.cancel() }
+        let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: "")
+        let request = try planner.requestBody(liveImage: nil)
+        try await until { !provider.requests.isEmpty }
+        // A default 60-second session would accept this late reply.
+        let lateReply = Task {
+            try await Task.sleep(for: .seconds(3))
+            provider.reply("late")
+        }
+        defer { lateReply.cancel() }
+        let reply = try await plan.take(settings: settings, request: request)
+        #expect(reply == nil)
+    }
+
     @Test(arguments: [true, false])
     func stablePartialPlansWithoutRunningAndOnlyMatchingFinalCanUseIt(refine: Bool) async throws {
         defer { app.stop(); app.hidePanel(); provider.stop() }
@@ -289,16 +309,30 @@ struct CorrectionFlowTests {
         try await finishStopped()
     }
 
-    @Test func numberedChoiceRetriesAndAcceptsVoice() async throws {
+    @Test(arguments: ["ninety", "five please", "Number five, please."])
+    func numberedChoiceRetriesAndAcceptsVoice(_ words: String) async throws {
         try await startRun()
         let answer = Task { await app.choice.ask(choices) {} }
         try await until { app.choice.active }
-        speak("ninety")
+        speak(words)
         #expect(app.choice.retry && app.choice.active)
         speak("number two")
         if app.choice.active { answer.cancel() }
         #expect(await answer.value == "e3")
         #expect(app.corrections.pending.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test(arguments: ["first open Notes", "one more thing, use Notes", "number one more thing, use Notes"])
+    func numericPrefixDoesNotBlockPickerCorrection(_ words: String) async throws {
+        try await startRun()
+        let answer = Task { await app.choice.ask(choices) {} }
+        try await until { app.choice.active }
+        speak(words)
+        #expect(!app.choice.active)
+        #expect(app.corrections.pending == [words])
+        answer.cancel()
+        #expect(await answer.value == nil)
         try await finishStopped()
     }
 

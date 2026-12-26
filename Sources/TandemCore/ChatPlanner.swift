@@ -20,12 +20,13 @@ private func checkProviderResponse(_ response: URLResponse) throws {
 final class ChatTransport {
     private let endpoint: URL
     private let apiKey: String
-    private let session = URLSession(configuration: .ephemeral)
+    private let session: URLSession
 
-    init(settings: Settings, apiKey: String) throws {
+    init(settings: Settings, apiKey: String, session: URLSession = URLSession(configuration: .ephemeral)) throws {
         guard SecretRedactor.matches(in: settings.model).isEmpty else { throw AgentError.secretInModel }
         endpoint = try settings.provider().completions
         self.apiKey = apiKey
+        self.session = session
     }
 
     static func image(_ jpeg: Data) -> [String: Any] {
