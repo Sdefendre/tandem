@@ -5,11 +5,16 @@ extension Tool {
         let coordinate: [String: Any] = ["type": "number", "minimum": -Annotation.coordinateLimit,
                                           "maximum": Annotation.coordinateLimit]
         let size: [String: Any] = ["type": "number", "minimum": 1, "maximum": Annotation.sizeLimit]
+        func color(_ description: String) -> [String: Any] {
+            ["type": "string", "pattern": "^#[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$", "description": description]
+        }
         let fields: [String: Any] = [
             "kind": ["type": "string", "enum": ["circle", "arrow", "label"]],
             "id": ["type": "string", "pattern": "^e[1-9][0-9]{0,5}$"],
             "x": coordinate, "y": coordinate, "width": size, "height": size,
             "from_x": coordinate, "from_y": coordinate,
+            "text_color": color("Hex color #RGB or #RRGGBB for caption text."),
+            "background_color": color("Hex color #RGB or #RRGGBB for caption background."),
             "text": ["type": "string", "minLength": 1, "maxLength": Annotation.textLimit]
         ]
         let item: [String: Any] = ["type": "object", "properties": fields, "required": ["kind"],
@@ -55,6 +60,14 @@ extension Tool {
             try Annotation.validate(value)
             text = value
         }
+        func color(_ key: String) throws -> String? {
+            guard let raw = remaining.removeValue(forKey: key) else { return nil }
+            guard text != nil, let hex = raw as? String else {
+                throw InvalidValue("\(key) requires a text caption and a hex color string.")
+            }
+            return hex
+        }
+        let colors = try AnnotationColors(text: color("text_color"), background: color("background_color"))
         var id: String?
         if let raw = remaining.removeValue(forKey: "id") {
             guard let value = raw as? String, value.wholeMatch(of: /e[1-9][0-9]{0,5}/) != nil else {
@@ -65,23 +78,23 @@ extension Tool {
         let request: AnnotationRequest
         switch remaining.removeValue(forKey: "kind") as? String {
         case "circle":
-            if let id { request = .circle(id: id, text: text) }
+            if let id { request = .circle(id: id, text: text, colors: colors) }
             else {
                 let rect = try CGRect(x: number("x"), y: number("y"), width: number("width"), height: number("height"))
-                request = .positioned(.circle(rect, text: text))
+                request = .positioned(.circle(rect, text: text, colors: colors))
             }
         case "arrow":
             let start = remaining["from_x"] != nil || remaining["from_y"] != nil
                 ? try point("from_x", "from_y") : nil
-            if let id { request = .arrow(id: id, from: start, text: text) }
+            if let id { request = .arrow(id: id, from: start, text: text, colors: colors) }
             else {
                 guard let start else { throw InvalidValue("Provide from_x and from_y for an arrow to x,y.") }
-                request = .positioned(.arrow(from: start, to: try point("x", "y"), text: text))
+                request = .positioned(.arrow(from: start, to: try point("x", "y"), text: text, colors: colors))
             }
         case "label":
             guard let text else { throw InvalidValue("A label requires text.") }
-            if let id { request = .label(id: id, text: text) }
-            else { request = .positioned(.label(at: try point("x", "y"), text: text)) }
+            if let id { request = .label(id: id, text: text, colors: colors) }
+            else { request = .positioned(.label(at: try point("x", "y"), text: text, colors: colors)) }
         default: throw InvalidValue("Use circle, arrow or label for kind.")
         }
         guard remaining.isEmpty else {

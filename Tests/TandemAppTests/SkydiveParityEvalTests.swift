@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import TandemApp
 @testable import TandemCore
@@ -124,7 +125,13 @@ struct SkydiveParityEvalTests {
                     && session.app.trail.isEmpty && session.provider.requests.count == 1
                     && session.provider.requests.first?.contains(phrase) == true,
                     "No planning request for the partial while listening.")
-        return "Planner received the partial before any final transcript."
+        session.provider.reply(LoopbackProvider.call("done", #"{"message":"Page Layout is on the ribbon."}"#, id: "early"))
+        input.onFinish?("  \(phrase).  ")
+        try await until { session.provider.requests.count > 1 || !session.app.isRunning }
+        try require(session.provider.requests.count == 1 && session.app.trail.last?.kind == .finished
+                    && session.app.trail.last?.detail == "Page Layout is on the ribbon.",
+                    "The punctuated final failed to complete from the single early request.")
+        return "One planner request while listening. The punctuated final reused its reply and finished."
     }
 
     private func steer(typing: Bool) async throws -> String {
@@ -137,9 +144,28 @@ struct SkydiveParityEvalTests {
         session.speak(goal)
         try await until { provider.requests.count == 1 }
         if typing {
-            app.goal = first
-            app.submit()
-            try require(app.goal.isEmpty && app.isRunning, "Typed revision did not leave the draft.")
+            try require(app.panel.canBecomeKey, "The running panel cannot receive steering input.")
+            try await checkKeyboardFocus()
+            let options = ["e4", "e7"].map { TargetChoice(id: $0, label: "Report", role: "AXButton", app: "Notes", hint: $0) }
+            for reply in ["2", "2 please"] {
+                let answer = Task { await app.choice.ask(options) {} }
+                defer { answer.cancel() }
+                try await until { app.choice.active }
+                app.steeringDraft = reply
+                app.submitSteering()
+                try require(!app.choice.active && app.steeringDraft.isEmpty && app.corrections.pending.isEmpty,
+                            "A typed option failed to resolve or leaked to the planner.")
+                try require(await answer.value == "e7", "Typed option did not choose the second target.")
+            }
+            let mic = session.listen()
+            try await until { mic.text != nil }
+            mic.text?("Unfinished speech")
+            let late = mic.onFinish
+            try await enterSteering("  \(first)  ", in: app)
+            late?("Late speech")
+            try require(app.goal.isEmpty && app.steeringDraft.isEmpty && app.isRunning && !app.isCorrecting
+                        && !app.isListening && mic.stopped && app.corrections.pending == [first],
+                        "Typed revision did not take over cleanly from dictation.")
         } else {
             session.speak(first)
         }
@@ -165,7 +191,49 @@ struct SkydiveParityEvalTests {
         try require(calls == (typing ? ["wait", "wait"] : ["wait"]) &&
                     app.trail.contains { $0.title == "wait succeeded" },
                     "Ordered corrections arrived, but the obsolete clear still ran.")
-        return "Original goal and both updates in order. Only expected waits executed."
+        return typing ? "Typed numbers picked option two. Typing stopped dictation, then speech resumed in order. Key panel blocked both HID actions." :
+            "Original goal and both updates in order. Only expected waits executed."
+    }
+
+    /// Exercise the actual field binding and Return handler without sending
+    /// events to the desktop or requiring WindowServer to grant key status.
+    private func enterSteering(_ text: String, in app: AppModel) async throws {
+        func editableField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable && field.isEnabled { return field }
+            for child in view.subviews {
+                if let field = editableField(in: child) { return field }
+            }
+            return nil
+        }
+        let panel = app.panel
+        panel.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        let view = try #require(panel.contentView)
+        view.layoutSubtreeIfNeeded()
+        guard let field = editableField(in: view), panel.makeFirstResponder(field),
+              let editor = field.currentEditor() as? NSTextView else {
+            throw Miss("No editable steering field on the running panel.")
+        }
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        await Task.yield()
+        try require(app.steeringDraft == text && app.goal.isEmpty, "Panel did not edit the dedicated steering draft.")
+        editor.insertNewline(nil)
+        await Task.yield()
+    }
+
+    private func checkKeyboardFocus() async throws {
+        let desk = FixtureDesktop()
+        let executor = MacExecutor(desktop: desk)
+        let panel = FixtureKeyboardPanel()
+        executor.keyboardPanel = panel
+        for action in [Action.typeText("private draft"), .keyCombo("cmd+v")] {
+            let result = try await executor.execute(action)
+            try require(result.failed && result.text.contains("keyboard focus") && desk.sent.isEmpty
+                        && panel.releasedTo == desk.pid && panel.allowsKey,
+                        "A panel retaining keyboard focus did not block \(action.name).")
+            panel.releasedTo = nil
+        }
     }
 
     private func interruptReview() async throws {
@@ -275,7 +343,9 @@ struct SkydiveParityEvalTests {
         let mac = MacExecutor(desktop: FixtureDesktop())
         var rendered = [Annotation]()
         mac.renderAnnotations = { rendered = $0; return true }
-        func show(_ fields: String) async throws -> [Annotation] {
+        let frame = CGRect(x: 0, y: 0, width: 140, height: 120)
+        let display = AnnotationDisplay(frame: frame, primaryMaxY: frame.height)
+        func show(_ fields: String) async throws -> [UInt8] {
             let json = """
             {"replace":true,"marks":[{"kind":"circle","x":10,"y":20,"width":60,"height":30},
             {"kind":"arrow","from_x":110,"from_y":55,"x":40,"y":35},
@@ -286,22 +356,48 @@ struct SkydiveParityEvalTests {
                     "Circle, arrow, label and clear work, but custom label colors are rejected.")
             }
             let result = try await mac.execute(action)
-            try require(!result.failed && rendered.count == 3, "Missing marks.")
-            return rendered
+            guard !result.failed, rendered.count == 3, case .circle = rendered[0],
+                  case .arrow = rendered[1], case .label = rendered[2] else { throw Miss("Missing marks.") }
+            let canvas = AnnotationCanvas(marks: rendered, display: display)
+                .frame(width: frame.width, height: frame.height)
+            let renderer = ImageRenderer(content: canvas)
+            renderer.scale = 2
+            let image = try #require(renderer.cgImage)
+            let width = image.width, height = image.height
+            try require(width == 280 && height == 240, "Unexpected canvas size.")
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let data = try #require(context.makeImage()?.dataProvider?.data)
+            return Array(data as Data)
         }
         let plain = try await show("")
-        guard case .circle = plain[0], case .arrow = plain[1], case .label = plain[2] else {
-            throw Miss("Unexpected teaching shapes.")
-        }
         _ = try await mac.execute(.clearAnnotations)
         try require(rendered.isEmpty, "Marks survived clear.")
         let white = try await show(##","text_color":"#FFFFFF","background_color":"#000000""##)
-        let yellow = try await show(##","text_color":"#FFFF00","background_color":"#000000""##)
+        let yellow = try await show(##","text_color":"#ff0","background_color":"#000""##)
         let blue = try await show(##","text_color":"#FFFF00","background_color":"#0000FF""##)
+        // Sample inside the badge, away from its white rim. Count matching
+        // positions across renders to distinguish glyphs from the solid fill.
+        var glyphs = 0, fill = 0
+        for y in 158..<202 {
+            for x in 40..<150 {
+                let i = (y * 280 + x) * 4
+                func matches(_ pixels: [UInt8], _ r: Int, _ g: Int, _ b: Int) -> Bool {
+                    pixels[i + 3] > 245 && abs(Int(pixels[i]) - r) < 10
+                        && abs(Int(pixels[i + 1]) - g) < 10 && abs(Int(pixels[i + 2]) - b) < 10
+                }
+                if matches(plain, 255, 255, 255), matches(white, 255, 255, 255),
+                   matches(yellow, 255, 255, 0), matches(blue, 255, 255, 0) { glyphs += 1 }
+                if matches(plain, 26, 33, 48), matches(white, 0, 0, 0),
+                   matches(yellow, 0, 0, 0), matches(blue, 0, 0, 255) { fill += 1 }
+            }
+        }
         _ = try await mac.execute(.clearAnnotations)
-        try require(white[2] != yellow[2] && yellow[2] != blue[2] && white[2] != blue[2] && rendered.isEmpty,
-                    "Colors did not independently reach the renderer or marks remained.")
-        return "Three shapes, independent label colors and empty final render."
+        try require(glyphs >= 50 && fill >= 500 && rendered.isEmpty,
+                    "Expected independent glyph and fill changes (\(glyphs), \(fill)) and zero remaining marks.")
+        return "Canvas changed \(glyphs) white glyph pixels to yellow and \(fill) dark fill pixels to black then blue. Cleared."
     }
 
     private func frames() throws -> String {
@@ -420,6 +516,20 @@ struct SkydiveParityEvalTests {
     }
 }
 
+/// Simulate WindowServer retaining key focus despite a requested handoff.
+@MainActor
+final class FixtureKeyboardPanel: KeyboardPanel {
+    var allowsKey = true
+    var isKeyWindow = true
+    var keepsFocus = true
+    var releasedTo: pid_t?
+
+    func releaseKeyboard(to pid: pid_t) {
+        if !allowsKey { releasedTo = pid }
+        isKeyWindow = keepsFocus
+    }
+}
+
 /// Synthetic windows and final input sink. Real UITree, routing, approval, settling and diff logic.
 @MainActor
 final class FixtureDesktop: Desktop {
@@ -427,6 +537,7 @@ final class FixtureDesktop: Desktop {
     var windowTag = 1
     var controls = [UIAttributes(role: "AXButton", title: "Pin")]
     var sent = [Action]()
+    var onDispatch: (() -> Void)?
     var resolved = [String]()
     var displacePointer = false
     var pointer = CGPoint(x: 100, y: 100)
@@ -474,6 +585,7 @@ final class FixtureDesktop: Desktop {
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+        onDispatch?()
         if case .scroll(_, _, let id) = action {
             // Both pane and hit children omit AXWindow. The clipped center
             // belongs to a nested scroller. Hit tests must find another point.

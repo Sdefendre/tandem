@@ -79,9 +79,9 @@ struct CorrectionFlowTests {
         let old = try #require(app.pending?.id)
         let update = "Do not type that. Just wait."
         if typed {
-            app.goal = "  " + update + "  "
-            app.submit()
-            #expect(app.goal.isEmpty)
+            app.steeringDraft = "  " + update + "  "
+            app.submitSteering()
+            #expect(app.steeringDraft.isEmpty)
         } else { speak(update) }
         try #require(app.pending == nil && app.isRunning)
         app.resolveApproval(false, id: old)
@@ -198,12 +198,155 @@ struct CorrectionFlowTests {
     @Test func typedAndSpokenRevisionsShareOneQueue() async throws {
         try await startRun()
         speak("Keep the report open")
-        app.goal = "  Only cover the totals  "
-        app.submit()
+        let mic = SpokenCorrection()
+        app.beginListening(with: mic)
+        try await until { mic.text != nil }
+        let late = mic.onFinish
+        mic.text?("Discard this partial")
+        app.steeringDraft = "  Only cover the totals  "
+        app.submitSteering()
+        late?("Ignore this late final")
+        #expect(mic.stopped && !app.isListening && !app.isCorrecting && app.correctionDraft.isEmpty)
         speak("Then wait")
-        #expect(app.goal.isEmpty)
+        #expect(app.goal.isEmpty && app.steeringDraft.isEmpty)
         #expect(app.corrections.pending == ["Keep the report open", "Only cover the totals", "Then wait"])
         try await finishStopped()
+    }
+
+    @Test func typedChoiceStopsTheMicrophoneAndRetriesInvalidNumbers() async throws {
+        try await startRun()
+        let answer = Task { await app.choice.ask(choices) {} }
+        defer { answer.cancel() }
+        try await until { app.choice.active }
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        let late = source.onFinish
+        app.steeringDraft = "3"
+        app.submitSteering()
+        late?("One")
+        try #require(source.stopped && app.choice.active && app.choice.retry)
+        app.steeringDraft = "2 please"
+        app.submitSteering()
+        try #require(!app.choice.active)
+        #expect(await answer.value == "e3")
+        #expect(app.corrections.pending.isEmpty && app.steeringDraft.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func staleSteeringDraftIsClearedWhenNewRunStarts() async throws {
+        try await startRun("First task")
+        app.steeringDraft = "Unsent from earlier run"
+        provider.reply(LoopbackProvider.call("done", #"{"message":"First done."}"#, id: "d1"))
+        try await until { !app.isRunning }
+        #expect(app.steeringDraft == "Unsent from earlier run")
+
+        app.goal = "Second task"
+        app.submit()
+        #expect(app.isRunning && app.steeringDraft.isEmpty && !app.canSendSteering)
+        try await until { provider.requests.count == 2 }
+        app.submitSteering()
+        #expect(app.corrections.pending.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func firstSteeringEditStopsActiveCorrectionDictation() async throws {
+        try await startRun()
+        let mic = SpokenCorrection()
+        app.beginListening(with: mic)
+        try await until { mic.text != nil }
+        let late = try #require(mic.onFinish)
+        mic.text?("Spoken partial")
+        #expect(app.isListening && app.isCorrecting && app.correctionDraft == "Spoken partial")
+
+        app.steeringDraft = "U"
+        #expect(mic.stopped && !app.isListening && !app.isCorrecting && app.correctionDraft.isEmpty)
+        late("Late silence callback")
+        #expect(app.corrections.pending.isEmpty && app.steeringDraft == "U")
+
+        app.steeringDraft = "Use March"
+        app.submitSteering()
+        #expect(app.corrections.pending == ["Use March"] && app.steeringDraft.isEmpty)
+        try await finishStopped()
+    }
+
+    @Test func submitSteeringReleasesPanelKeyFocus() async throws {
+        try await startRun()
+        let panel = FixtureKeyboardPanel()
+        panel.keepsFocus = false
+        app.keyboardPanelOverride = panel
+
+        panel.isKeyWindow = true
+        panel.releasedTo = nil
+        app.steeringDraft = "Only cover the totals"
+        app.submitSteering()
+        #expect(panel.releasedTo != nil && !panel.isKeyWindow && panel.allowsKey)
+        #expect(app.corrections.pending == ["Only cover the totals"])
+
+        let answer = Task { await app.choice.ask(choices) {} }
+        defer { answer.cancel() }
+        try await until { app.choice.active }
+        panel.isKeyWindow = true
+        panel.releasedTo = nil
+        app.steeringDraft = "9"
+        app.submitSteering()
+        #expect(app.choice.active && app.choice.retry && panel.isKeyWindow && panel.releasedTo == nil)
+
+        app.steeringDraft = "2"
+        app.submitSteering()
+        #expect(!app.choice.active && !panel.isKeyWindow && panel.releasedTo != nil && panel.allowsKey)
+        #expect(await answer.value == "e3")
+        try await finishStopped()
+    }
+
+    @Test(arguments: [true, false])
+    func keyboardDispatchRequiresReleasedFocus(keepsFocus: Bool) async throws {
+        defer { provider.stop() }
+        let panel = FixtureKeyboardPanel()
+        panel.keepsFocus = keepsFocus
+        let desk = FixtureDesktop()
+        let executor = MacExecutor(desktop: desk)
+        executor.keyboardPanel = panel
+        desk.onDispatch = { #expect(!panel.isKeyWindow && !panel.allowsKey) }
+        let actions = [Action.typeText("Draft"), .keyCombo("cmd+a")]
+        for action in actions {
+            panel.isKeyWindow = true
+            let result = try await executor.execute(action)
+            #expect(result.failed == keepsFocus)
+            #expect(panel.releasedTo == desk.pid && panel.allowsKey)
+        }
+        #expect(desk.sent == (keepsFocus ? [] : actions))
+    }
+
+    @Test func incompleteSpeechDoesNotStartPlanning() async throws {
+        defer { app.stop(); provider.stop() }
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.text != nil }
+        for partial in ["Read the title and ", "Read the title and the"] {
+            source.text?(partial)
+            try await Task.sleep(for: .milliseconds(350))
+            #expect(provider.requests.isEmpty)
+        }
+    }
+
+    @Test func reusesNearbySpellingWhenSpeechAddsPunctuation() async throws {
+        defer { app.stop(); provider.stop() }
+        let node = AXUIElementCreateApplication(60_001)
+        let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
+                          children: { _ in [] })
+        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree)
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(node)) }, read: { _ in snapshot })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        let source = SpokenCorrection()
+        app.beginListening(with: source, session: session)
+        try await until { cache.cached(42) != nil && source.text != nil }
+        source.text?("ask kaitlin")
+        try await until { !provider.requests.isEmpty }
+        #expect(provider.requests[0].contains("ask Katelyn"))
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Ready."}"#, id: "early"))
+        source.onFinish?("  ask kaitlin.  ")
+        try await until { provider.requests.count > 1 || !app.isRunning }
+        #expect(provider.requests.count == 1 && app.trail.last?.kind == .finished)
     }
 
     @Test func speculativeRequestHonorsConfiguredTimeout() async throws {
@@ -632,6 +775,7 @@ struct CorrectionFlowTests {
 
     @Test func followUpDraftKeepsSpokenOrder() async throws {
         try await startRun()
+        app.steeringDraft = "Unsent"
         speak("Use the March report")
         try await failRecognition(after: "and the April")
         speak("then compare them")
@@ -639,6 +783,9 @@ struct CorrectionFlowTests {
         try await until { !app.isRunning }
         provider.stop()
         #expect(app.goal == "Use the March report and the April then compare them")
+        #expect(app.steeringDraft == "Unsent")
+        app.submitSteering()
+        #expect(!app.isRunning && app.steeringDraft == "Unsent")
     }
 
     @Test func discardedTextCannotReorderARepeatedCorrection() async throws {
@@ -655,11 +802,15 @@ struct CorrectionFlowTests {
 
     @Test func reviseKeepsASavedPartial() async throws {
         try await startRun()
+        app.steeringDraft = "Half typed"
         try await failRecognition(after: "Use the March")
         app.stopAndRevise()
         try await until { !app.isRunning }
         provider.stop()
         #expect(app.goal == "What is on screen right now? Use the March")
+        #expect(app.steeringDraft == "Half typed")
+        app.resetSession()
+        #expect(app.steeringDraft.isEmpty)
     }
 
     @Test func reviseStaysAvailableWhileSpeakingACorrection() async throws {

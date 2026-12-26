@@ -7,7 +7,7 @@
     "skydive_bar": "Work can begin before the speaker finishes.",
     "sources": ["guide", "macstories", "plan"],
     "latency_budget_ms": 650,
-    "pass_criteria": "A partial alone starts a planner request containing the Page Layout instruction while listening remains active. Draft updates and AX preload alone fail."
+    "pass_criteria": "A partial alone starts a planner request containing the Page Layout instruction while listening remains active. A final transcript with extra outer whitespace and a period must finish the run from that reply with exactly one total planner request."
   },
   {
     "id": "correction",
@@ -27,7 +27,7 @@
     "skydive_bar": "A typed follow-up can steer a voice task while it runs.",
     "sources": ["launch", "guide", "help"],
     "latency_budget_ms": 1500,
-    "pass_criteria": "A spoken start, typed submit and spoken correction reach the same active run in order and both updates appear once as applied corrections before successful completion."
+    "pass_criteria": "During a voice run, typed numbers must select option two locally. Submit through the running panel field while dictating, ignore late speech, then speak again. Both updates must reach the same run in order and apply once before success. A panel retaining key focus must block type_text and key_combo."
   },
   {
     "id": "takeover",
@@ -57,7 +57,7 @@
     "skydive_bar": "Draw on screen and customize the text and background colors on request.",
     "sources": ["launch", "macstories", "gap"],
     "latency_budget_ms": 200,
-    "pass_criteria": "Render a circle, arrow and label together, independently vary text_color and background_color on the label at the render boundary, and clear to zero marks."
+    "pass_criteria": "Render a circle, arrow and label together on AnnotationCanvas. Measure the same glyph and fill pixels as text_color and background_color change independently from default to white on black, yellow on black and yellow on blue. Clear to zero marks."
   },
   {
     "id": "changed-frames",

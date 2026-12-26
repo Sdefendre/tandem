@@ -3,7 +3,7 @@ import AVFoundation
 
 /// Measure microphone time, not gaps between recognition callbacks. A slow
 /// recognition service must not turn a mid-sentence pause in updates into Run.
-struct SpeechEndpoint {
+package struct SpeechEndpoint {
     private static let fallback = 0.7
 
     private var quietDuration: TimeInterval = 0
@@ -24,7 +24,7 @@ struct SpeechEndpoint {
         incomplete = words.isEmpty || Self.needsContinuation(words)
     }
 
-    private static func needsContinuation(_ text: String) -> Bool {
+    package static func needsContinuation(_ text: String) -> Bool {
         guard let last = text.last else { return false }
         if ",:;–—-…".contains(last) || text.hasSuffix("...") { return true }
         let word = text.split(whereSeparator: { $0.isWhitespace }).last?.lowercased()

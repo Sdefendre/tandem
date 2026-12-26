@@ -16,7 +16,7 @@ package final class SpeculativePlan {
             let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: "", context: context, session: session)
             let body = try planner.requestBody(liveImage: nil)
             self.settings = settings
-            payload = try ChatTransport.encode(body)
+            payload = try Self.matchKey(body)
             let transport = try ChatTransport(settings: settings, apiKey: "", session: session)
             response = Task {
                 defer { session.invalidateAndCancel() }
@@ -32,10 +32,31 @@ package final class SpeculativePlan {
 
     package func cancel() { response.cancel() }
 
+    /// Recognition can add a sentence ending on its last callback. Keep the
+    /// actual prompt intact and compare only the dictation with that tolerance.
+    package static func normalized(_ transcript: String) -> String {
+        var text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let last = text.last, ".!?".contains(last), !text.hasSuffix("...") {
+            text.removeLast()
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func matchKey(_ request: [String: Any]) throws -> Data {
+        var body = request
+        if var messages = body["messages"] as? [[String: Any]], let last = messages.indices.last,
+           messages[last]["role"] as? String == "user", let text = messages[last]["content"] as? String {
+            let suffix = text.hasSuffix(ChatPlanner.firstActionInstruction) ? ChatPlanner.firstActionInstruction : ""
+            messages[last]["content"] = normalized(String(text.dropLast(suffix.count))) + suffix
+            body["messages"] = messages
+        }
+        return try ChatTransport.encode(body)
+    }
+
     func take(settings: Settings, request: [String: Any]) async throws -> (Data, Duration)? {
         // Compare the actual model request after spelling, pointer review,
         // history and any queued corrections have been folded into it.
-        guard self.settings == settings, try ChatTransport.encode(request) == payload else {
+        guard self.settings == settings, try Self.matchKey(request) == payload else {
             cancel()
             return nil
         }

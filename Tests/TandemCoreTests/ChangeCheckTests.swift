@@ -1052,6 +1052,54 @@ struct ChangeCheckTests {
         #expect(loop.disclosures == [nil])
         #expect(loop.observed == ["1 change (1 value); text withheld pending approval"])
     }
+
+    @Test func keyboardReleaseAwaitsSettleBeforeDispatch() async throws {
+        @MainActor final class FakePanel: KeyboardPanel {
+            var allowsKey = true
+            var isKeyWindow = false
+            var releasedTo: pid_t?
+            func releaseKeyboard(to pid: pid_t) {
+                if !allowsKey { releasedTo = pid }
+            }
+        }
+
+        // No settle sleep when the panel does not hold key focus.
+        let idleDesktop = FormDesktop()
+        let idleExecutor = MacExecutor(desktop: idleDesktop)
+        let idlePanel = FakePanel()
+        idleExecutor.keyboardPanel = idlePanel
+        #expect(try await !idleExecutor.execute(.typeText("hi")).failed)
+        #expect(idlePanel.releasedTo == nil && idleDesktop.sleeps.isEmpty && idlePanel.allowsKey)
+
+        // When the panel holds key focus, wait 80ms after releaseKeyboard so WindowServer settles before dispatch.
+        for action: Action in [.typeText("hi"), .keyCombo("tab")] {
+            let desktop = FormDesktop()
+            let executor = MacExecutor(desktop: desktop)
+            let panel = FakePanel()
+            panel.isKeyWindow = true
+            executor.keyboardPanel = panel
+            desktop.onWake = { _ in
+                #expect(!panel.allowsKey && desktop.dispatched.isEmpty)
+                panel.isKeyWindow = false
+            }
+            let result = try await executor.execute(action)
+            #expect(!result.failed)
+            #expect(panel.releasedTo == desktop.pid && !panel.isKeyWindow && panel.allowsKey)
+            #expect(desktop.sleeps.first == .milliseconds(80))
+            #expect(desktop.dispatched == [action])
+        }
+
+        // If focus still hasn't dropped after the settle delay, refuse to send keys.
+        let stuckDesktop = FormDesktop()
+        let stuckExecutor = MacExecutor(desktop: stuckDesktop)
+        let stuckPanel = FakePanel()
+        stuckPanel.isKeyWindow = true
+        stuckExecutor.keyboardPanel = stuckPanel
+        let refused = try await stuckExecutor.execute(.typeText("hi"))
+        #expect(refused.failed && refused.text.contains("keyboard focus"))
+        #expect(stuckPanel.releasedTo == stuckDesktop.pid && stuckPanel.allowsKey)
+        #expect(stuckDesktop.sleeps == [.milliseconds(80)] && stuckDesktop.dispatched.isEmpty)
+    }
 }
 
 @MainActor

@@ -46,6 +46,46 @@ struct AnnotationTests {
         #expect(!Action.annotate([.positioned(label)]).requiresForeground)
     }
 
+    @Test func acceptsOnlyStrictCaptionColors() throws {
+        func decode(_ fields: String) throws -> Action {
+            try Tool.decode(name: "annotate", arguments: #"{"marks":[{"kind":"label","id":"e2","text":"Here",\#(fields)}]}"#)
+        }
+        let short = try decode(##""text_color":"#fA0","background_color":"#057""##)
+        let full = try decode(##""text_color":"#FFaa00","background_color":"#005577""##)
+        #expect(short == full)
+        guard case .annotate(let requests, _) = short,
+              case .label(_, _, let colors) = try requests[0].resolve(frame: { _ in .zero })
+        else { Issue.record("Expected an element label."); return }
+        #expect(colors.text == 0xFFAA00 && colors.background == 0x005577)
+        #expect(try decode(##""text_color":"#fff""##) != decode(##""background_color":"#fff""##))
+        for field in ["text_color", "background_color"] {
+            for value in ["null", "123", "false", "[]", "{}", #""fff""#, ##""#abcd""##, ##""#12345678""##,
+                          ##""#xyz""##, ##""#-12""##, ##""#12 ""##, ##"" #abc""##, ##""#fff\n""##] {
+                #expect(throws: (any Error).self) { try decode("\"\(field)\":\(value)") }
+            }
+        }
+        #expect(throws: (any Error).self) { try decode(##""text_color":"#fff","extra":true"##) }
+        #expect(throws: (any Error).self) {
+            try Tool.decode(name: "annotate", arguments: ##"{"marks":[{"kind":"circle","id":"e1","text_color":"#fff"}]}"##)
+        }
+    }
+
+    @Test func schemaDescribesCaptionColorHexFormat() throws {
+        let annotate = try #require(Tool.all.first { $0.name == "annotate" })
+        let function = try #require(annotate.schema["function"] as? [String: Any])
+        let parameters = try #require(function["parameters"] as? [String: Any])
+        let properties = try #require(parameters["properties"] as? [String: Any])
+        let marks = try #require(properties["marks"] as? [String: Any])
+        let items = try #require(marks["items"] as? [String: Any])
+        let fields = try #require(items["properties"] as? [String: Any])
+        for key in ["text_color", "background_color"] {
+            let field = try #require(fields[key] as? [String: Any])
+            let description = try #require(field["description"] as? String)
+            #expect(description.contains("#RGB") && description.contains("#RRGGBB"))
+            #expect(field["pattern"] as? String != nil)
+        }
+    }
+
     @Test func rejectsInvalidCallsBeforeDispatch() {
         let id = #"{"kind":"circle","id":"e1"}"#
         let overLimit = Array(repeating: id, count: AnnotationStore.limit + 1).joined(separator: ",")

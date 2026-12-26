@@ -62,7 +62,9 @@ final class AppModel {
     var goal = "" {
         didSet {
             localSpelling = nil
-            if oldValue != goal { cancelPlanning() }
+            if oldValue != goal && (!isListening || SpeculativePlan.normalized(oldValue) != SpeculativePlan.normalized(goal)) {
+                cancelPlanning()
+            }
             // Re-typing a removed reference must not resurrect an abandoned target.
             if draftPointer?.matches(goal) == false { draftPointer = nil }
         }
@@ -84,6 +86,17 @@ final class AppModel {
     /// Dictation started during a run. Its final transcript joins the running task instead of starting one.
     private(set) var isCorrecting = false
     private(set) var correctionDraft = ""
+    /// Unsent text belongs to the user, independently of both dictation and the follow-up goal.
+    var steeringDraft = "" {
+        didSet {
+            if isCorrecting, steeringDraft != oldValue, !steeringDraft.isEmpty {
+                stopListening()
+            }
+        }
+    }
+    var canSendSteering: Bool {
+        isRunning && !isStopping && steeringDraft.contains { $0.isLetter || $0.isNumber }
+    }
     /// Typed and spoken corrections the running task has not reached yet. Stop discards them.
     let corrections = Corrections()
     let choice = TargetPrompt()
@@ -108,6 +121,8 @@ final class AppModel {
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
     @ObservationIgnored private var panelStorage: FloatingPanel?
+    @ObservationIgnored var keyboardPanelOverride: (any KeyboardPanel)?
+    private var activeKeyboardPanel: (any KeyboardPanel)? { keyboardPanelOverride ?? panelStorage }
     @ObservationIgnored let annotations = AnnotationOverlay()
     @ObservationIgnored private var conversations: [ConversationScope: [ConversationTurn]] = [:]
     @ObservationIgnored private var activeRequest = ""
@@ -274,15 +289,42 @@ final class AppModel {
         }
     }
 
+    func submitSteering() {
+        guard canSendSteering else { return }
+        let text = steeringDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isCorrecting { stopListening() }
+        steeringDraft = ""
+        if choice.active {
+            answerChoice(text, request: choice.id)
+        } else {
+            acceptCorrection(text, pointer: nil, local: nil)
+        }
+        if !choice.active { releaseSteeringKeyboard() }
+    }
+
+    private func releaseSteeringKeyboard() {
+        guard let panel = activeKeyboardPanel else { return }
+        let wasAllowed = panel.allowsKey
+        panel.allowsKey = false
+        defer { panel.allowsKey = wasAllowed }
+        if panel.isKeyWindow {
+            panel.releaseKeyboard(to: steeringReleasePID())
+        } else if let floating = panel as? FloatingPanel, floating.isVisible {
+            floating.makeFirstResponder(nil)
+        }
+    }
+
+    private func steeringReleasePID() -> pid_t {
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != getpid(), front.bundleIdentifier != "com.apple.loginwindow" {
+            return front.processIdentifier
+        }
+        return target?.processIdentifier ?? 0
+    }
+
     func submit(_ selected: QuickAction? = nil) {
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isStopping, arrowApp == nil else { return }
-        if isRunning {
-            guard selected == nil, text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-            goal = ""
-            acceptCorrection(text, pointer: nil, local: nil)
-            return
-        }
+        guard !text.isEmpty, !isRunning, !isStopping, arrowApp == nil else { return }
         let plan = speculativePlan
         speculativePlan = nil
         launcher.close()
@@ -302,11 +344,11 @@ final class AppModel {
         appliedCorrections = []
         activeScope = ConversationScope(settings: settings)
         goal = ""
+        steeringDraft = ""
         trail = [TrailEntry(kind: .goal, title: text, detail: targetName.map { "In \($0)" } ?? "")]
         lastEscape = 0
         isRunning = true
         isStopping = false
-        panel.allowsKey = false
         runTask = Task {
             defer { plan?.cancel() }
             let local: QuickAction?
@@ -360,7 +402,7 @@ final class AppModel {
                     context: activeScope.flatMap { conversations[$0] } ?? [],
                     corrections: corrections, pointer: local == nil ? pointer : nil, speculativePlan: local == nil ? plan : nil,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
-                    overlay: annotations,
+                    overlay: annotations, keyboardPanel: panel,
                     localGoal: local == nil ? spelled : nil, choose: chooseTarget,
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
@@ -408,6 +450,17 @@ final class AppModel {
         choice.resolve(target, request: request)
     }
 
+    private func answerChoice(_ words: String, request: UUID) {
+        guard choice.active, choice.id == request else { return }
+        if let number = TargetChoice.number(words, count: choice.items.count) {
+            choice.resolve(choice.items[number - 1].id, request: request)
+        } else if words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
+            choice.resolve(nil, request: request)
+        } else if let correction = Self.dictatedWords(words), !TargetChoice.isNumberAttempt(correction) {
+            acceptCorrection(correction, pointer: nil, local: nil)
+        } else { choice.retry = true }
+    }
+
     /// The arrow explicitly accepts the current partial without waiting for a pause.
     func submitDictation() {
         guard isListening else { return }
@@ -415,15 +468,7 @@ final class AppModel {
             if let request = listeningChoiceID {
                 let words = correctionDraft
                 stopListening()
-                guard choice.active, choice.id == request else { return }
-                if let number = TargetChoice.number(words, count: choice.items.count) {
-                    choice.resolve(choice.items[number - 1].id, request: request)
-                } else if words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) == "cancel" {
-                    choice.resolve(nil, request: request)
-                } else if let correction = Self.dictatedWords(words), !TargetChoice.isNumberAttempt(correction) {
-                    acceptCorrection(correction, pointer: nil, local: nil)
-                } else { choice.retry = true }
-                return
+                return answerChoice(words, request: request)
             }
             let text = correctionDraft
             let local = preload?.spelled(text)
@@ -435,6 +480,8 @@ final class AppModel {
 
     /// Gives keyboard focus back to the app the user was in before the agent starts typing.
     private func handFocusToTarget() async {
+        panel.allowsKey = false
+        defer { panel.allowsKey = true }
         if panel.isKeyWindow {
             panel.orderOut(nil)
             panel.orderFrontRegardless()
@@ -518,6 +565,7 @@ final class AppModel {
         conversations.removeAll()
         Agent.resetLocalHistory()
         goal = ""
+        steeringDraft = ""
         notice = nil
         trail.removeAll()
         target = nil
@@ -832,8 +880,9 @@ final class AppModel {
 
     // Only prefetch a first model response. Focus handoff, target resolution,
     // approval and every tool (including local shortcuts) still require submit.
-    private func planPartial(_ words: String) {
-        guard planningDelay == nil, runAfterSpeaking, Self.dictatedWords(words) != nil else { return }
+    private func planPartial(_ partial: String) {
+        guard planningDelay == nil, runAfterSpeaking, let words = Self.dictatedWords(partial),
+              !SpeechEndpoint.needsContinuation(words) else { return }
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         let settings = runSettings
         guard !settings.liveVision, let endpoint = ProviderEndpoint(settings.baseURL), endpoint.isLoopback else { return }
@@ -844,7 +893,7 @@ final class AppModel {
                       await self.launcher.match(text, settings: settings) == nil,
                       !Task.isCancelled, self.runSettings == settings else { return }
                 let context = ConversationScope(settings: settings).flatMap { self.conversations[$0] } ?? []
-                self.speculativePlan = try SpeculativePlan(goal: text, settings: settings, context: context)
+                self.speculativePlan = try SpeculativePlan(goal: self.currentSpelling ?? text, settings: settings, context: context)
             } catch {
                 // Cancellation or a cold provider leaves the normal submission path intact.
             }
