@@ -247,6 +247,11 @@ final class AppModel {
 
     // MARK: Running
 
+    @MainActor
+    private final class LauncherRunState {
+        var superseded = false
+    }
+
     /// Only model-backed requests need a provider. A failed lookup keeps the draft editable.
     private func providerKey(for settings: AgentSettings, draft: String) -> String? {
         func fail(_ message: String, openSettings: Bool = true) -> String? {
@@ -319,19 +324,19 @@ final class AppModel {
                 if case .paste = local, settings.permits("type_text"), !Task.isCancelled {
                     await handFocusToTarget()
                 }
-                var superseded = false
+                let state = LauncherRunState()
                 let success = await launcher.run(local, settings: settings, target: target?.processIdentifier,
                     choose: { items in
                         let choice = await self.chooseTarget(items)
-                        superseded = !self.corrections.pending.isEmpty
-                        return superseded ? nil : choice
+                        state.superseded = !self.corrections.pending.isEmpty
+                        return state.superseded ? nil : choice
                     },
                     review: { action, reason, routine in
                         let approved = await self.requestApproval(action, reason, nil, routine: routine)
-                        superseded = !self.corrections.pending.isEmpty
-                        return approved && !superseded
-                    }, event: { if !superseded { self.record($0) } })
-                if !superseded || Task.isCancelled {
+                        state.superseded = !self.corrections.pending.isEmpty
+                        return approved && !state.superseded
+                    }, event: { if !state.superseded { self.record($0) } })
+                if !state.superseded || Task.isCancelled {
                     runEnded(succeeded: success)
                     if launcher.visible { trail.removeAll(); showPanel() }
                     return
