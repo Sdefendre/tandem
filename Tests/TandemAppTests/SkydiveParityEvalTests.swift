@@ -144,9 +144,28 @@ struct SkydiveParityEvalTests {
         session.speak(goal)
         try await until { provider.requests.count == 1 }
         if typing {
-            app.goal = first
-            app.submit()
-            try require(app.goal.isEmpty && app.isRunning, "Typed revision did not leave the draft.")
+            try require(app.panel.canBecomeKey, "The running panel cannot receive steering input.")
+            try await checkKeyboardFocus()
+            let options = ["e4", "e7"].map { TargetChoice(id: $0, label: "Report", role: "AXButton", app: "Notes", hint: $0) }
+            for reply in ["2", "2 please"] {
+                let answer = Task { await app.choice.ask(options) {} }
+                defer { answer.cancel() }
+                try await until { app.choice.active }
+                app.steeringDraft = reply
+                app.submitSteering()
+                try require(!app.choice.active && app.steeringDraft.isEmpty && app.corrections.pending.isEmpty,
+                            "A typed option failed to resolve or leaked to the planner.")
+                try require(await answer.value == "e7", "Typed option did not choose the second target.")
+            }
+            let mic = session.listen()
+            try await until { mic.text != nil }
+            mic.text?("Unfinished speech")
+            let late = mic.onFinish
+            try await enterSteering("  \(first)  ", in: app)
+            late?("Late speech")
+            try require(app.goal.isEmpty && app.steeringDraft.isEmpty && app.isRunning && !app.isCorrecting
+                        && !app.isListening && mic.stopped && app.corrections.pending == [first],
+                        "Typed revision did not take over cleanly from dictation.")
         } else {
             session.speak(first)
         }
@@ -172,7 +191,49 @@ struct SkydiveParityEvalTests {
         try require(calls == (typing ? ["wait", "wait"] : ["wait"]) &&
                     app.trail.contains { $0.title == "wait succeeded" },
                     "Ordered corrections arrived, but the obsolete clear still ran.")
-        return "Original goal and both updates in order. Only expected waits executed."
+        return typing ? "Typed numbers picked option two. Typing stopped dictation, then speech resumed in order. Key panel blocked both HID actions." :
+            "Original goal and both updates in order. Only expected waits executed."
+    }
+
+    /// Exercise the actual field binding and Return handler without sending
+    /// events to the desktop or requiring WindowServer to grant key status.
+    private func enterSteering(_ text: String, in app: AppModel) async throws {
+        func editableField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable && field.isEnabled { return field }
+            for child in view.subviews {
+                if let field = editableField(in: child) { return field }
+            }
+            return nil
+        }
+        let panel = app.panel
+        panel.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        let view = try #require(panel.contentView)
+        view.layoutSubtreeIfNeeded()
+        guard let field = editableField(in: view), panel.makeFirstResponder(field),
+              let editor = field.currentEditor() as? NSTextView else {
+            throw Miss("No editable steering field on the running panel.")
+        }
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        await Task.yield()
+        try require(app.steeringDraft == text && app.goal.isEmpty, "Panel did not edit the dedicated steering draft.")
+        editor.insertNewline(nil)
+        await Task.yield()
+    }
+
+    private func checkKeyboardFocus() async throws {
+        let desk = FixtureDesktop()
+        let executor = MacExecutor(desktop: desk)
+        let panel = FixtureKeyboardPanel()
+        executor.keyboardPanel = panel
+        for action in [Action.typeText("private draft"), .keyCombo("cmd+v")] {
+            let result = try await executor.execute(action)
+            try require(result.failed && result.text.contains("keyboard focus") && desk.sent.isEmpty
+                        && panel.releasedTo == desk.pid && panel.allowsKey,
+                        "A panel retaining keyboard focus did not block \(action.name).")
+            panel.releasedTo = nil
+        }
     }
 
     private func interruptReview() async throws {
@@ -455,6 +516,20 @@ struct SkydiveParityEvalTests {
     }
 }
 
+/// Simulate WindowServer retaining key focus despite a requested handoff.
+@MainActor
+final class FixtureKeyboardPanel: KeyboardPanel {
+    var allowsKey = true
+    var isKeyWindow = true
+    var keepsFocus = true
+    var releasedTo: pid_t?
+
+    func releaseKeyboard(to pid: pid_t) {
+        if !allowsKey { releasedTo = pid }
+        isKeyWindow = keepsFocus
+    }
+}
+
 /// Synthetic windows and final input sink. Real UITree, routing, approval, settling and diff logic.
 @MainActor
 final class FixtureDesktop: Desktop {
@@ -462,6 +537,7 @@ final class FixtureDesktop: Desktop {
     var windowTag = 1
     var controls = [UIAttributes(role: "AXButton", title: "Pin")]
     var sent = [Action]()
+    var onDispatch: (() -> Void)?
     var resolved = [String]()
     var displacePointer = false
     var pointer = CGPoint(x: 100, y: 100)
@@ -509,6 +585,7 @@ final class FixtureDesktop: Desktop {
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
                   reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+        onDispatch?()
         if case .scroll(_, _, let id) = action {
             // Both pane and hit children omit AXWindow. The clipped center
             // belongs to a nested scroller. Hit tests must find another point.

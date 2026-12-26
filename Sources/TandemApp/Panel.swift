@@ -3,9 +3,19 @@ import SwiftUI
 import TandemCore
 
 /// Floating, non-activating panel: typing a goal never deactivates the app the user is working in.
-final class FloatingPanel: NSPanel {
-    /// Off while a task runs, so the panel can't take keyboard focus away from the target app.
+final class FloatingPanel: NSPanel, KeyboardPanel {
+    /// Disabled during foreground keystrokes and Voice Arrows.
     var allowsKey = true
+
+    func releaseKeyboard(to pid: pid_t) {
+        makeFirstResponder(nil)
+        // Ordering out releases the nonactivating panel's WindowServer key focus.
+        orderOut(nil)
+        orderFrontRegardless()
+        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid else { return }
+        NSApp.yieldActivation(to: app)
+        _ = app.activate(options: [])
+    }
 
     init(rootView: some View) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 76),
@@ -49,11 +59,16 @@ struct PanelView: View {
         return model.acting ? "Working" : "Thinking"
     }
 
+    private var showsSteering: Bool {
+        model.isRunning || (!model.steeringDraft.isEmpty && !model.isListening && model.arrowApp == nil)
+    }
+
     private var height: CGFloat {
         if model.launcher.visible { return 428 }
         if (model.isListening && !model.isCorrecting) || model.arrowApp != nil { return 76 }
-        if model.pending != nil || model.choice.active { return 544 }
-        return 76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
+        let base: CGFloat = model.pending != nil || model.choice.active ? 544 :
+            76 + (model.trail.isEmpty && model.notice == nil ? 0 : 230)
+        return base + (showsSteering ? 52 : 0)
     }
 
     var body: some View {
@@ -185,6 +200,7 @@ struct PanelView: View {
             .overlay(Capsule().stroke(.white.opacity(0.14)))
             .environment(\.colorScheme, .dark)
             .foregroundStyle(.white)
+            if showsSteering { steering }
             if ((!model.isListening && model.arrowApp == nil) || model.isCorrecting) && (!model.trail.isEmpty || model.notice != nil) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -218,6 +234,48 @@ struct PanelView: View {
                 .overlay(RoundedRectangle(cornerRadius: 20).stroke(.primary.opacity(0.12)))
             }
         }
+    }
+
+    private var steering: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "text.bubble").foregroundStyle(.mint)
+            if model.isRunning {
+                TextField("Steer this task", text: $model.steeringDraft,
+                          prompt: Text(model.choice.active ? "Type a number or a correction…" : "Type a correction…")
+                            .foregroundColor(.white.opacity(0.72)))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .onSubmit { model.submitSteering() }
+                    .disabled(model.isStopping)
+                Button { model.submitSteering() } label: {
+                    Label("Send", systemImage: "arrow.up")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 14).frame(height: 30)
+                        .background(Color.mint, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.canSendSteering)
+                .help("Send this correction to the running task (Return)")
+            } else {
+                Text("Unsent").foregroundStyle(.secondary)
+                Text(model.steeringDraft).lineLimit(1).textSelection(.enabled)
+                Spacer()
+                Button("Edit as task") {
+                    model.goal = model.steeringDraft
+                    model.steeringDraft = ""
+                    model.showPanel()
+                }
+                .disabled(!model.goal.isEmpty)
+                Button { model.steeringDraft = "" } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel("Discard unsent correction")
+            }
+        }
+        .padding(.leading, 18).padding(.trailing, 8)
+        .frame(height: 44)
+        .background(Color(red: 0.085, green: 0.095, blue: 0.115), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.14)))
+        .environment(\.colorScheme, .dark)
     }
 
     private var input: some View {

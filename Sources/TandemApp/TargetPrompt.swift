@@ -52,8 +52,8 @@ struct TargetPromptView: View {
                     model.resolveChoice(nil, request: request)
                 }
             }
-            Text(prompt.retry ? "Try again. Say a number from 1 to \(prompt.items.count), or Cancel."
-                 : "Click an item or use the microphone and say its number.")
+            Text(prompt.retry ? "Try again. Type or say a number from 1 to \(prompt.items.count), or Cancel."
+                 : "Click an item, or type or say its number.")
                 .font(.callout).foregroundStyle(.secondary)
             ScrollView {
                 LazyVStack {

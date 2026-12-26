@@ -29,7 +29,7 @@ enum Input {
         "left":123, "right":124, "down":125, "up":126
     ]
 
-    static func shortcut(_ string: String) -> Bool {
+    @MainActor static func shortcut(_ string: String) -> Bool {
         var parts = string.lowercased().components(separatedBy: "+")
         guard let last = parts.popLast(), let code = codes[last] else { return false }
         var flags = CGEventFlags()
@@ -45,7 +45,10 @@ enum Input {
         return post(code, flags: flags)
     }
 
-    static func post(_ code: CGKeyCode, flags: CGEventFlags = [], units: [UniChar] = [], to pid: pid_t? = nil) -> Bool {
+    @MainActor static func post(_ code: CGKeyCode, flags: CGEventFlags = [], units: [UniChar] = [], to pid: pid_t? = nil) -> Bool {
+        // Check every HID pair, even if focus moved after the previous scalar.
+        // Voice Arrows explicitly addresses its target PID instead.
+        guard pid != nil || NSApp?.keyWindow == nil else { return false }
         guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return false }
         for event in [down, up] {

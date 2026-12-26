@@ -22,6 +22,14 @@ enum FocusLookup {
     case unavailable
 }
 
+/// A nonactivating panel can own the keyboard even when the reviewed app is frontmost.
+@MainActor
+package protocol KeyboardPanel: AnyObject {
+    var allowsKey: Bool { get set }
+    var isKeyWindow: Bool { get }
+    func releaseKeyboard(to pid: pid_t)
+}
+
 /// MacExecutor's boundary with macOS: the front app and window, Accessibility reads, and input events.
 /// Tests substitute a desktop that reacts to the dispatched action.
 @MainActor protocol Desktop: AnyObject {
@@ -117,6 +125,7 @@ final class MacExecutor: Executor {
     }
 
     var highlight: @MainActor (CGPoint, String) -> Void = { _, _ in }
+    weak var keyboardPanel: (any KeyboardPanel)?
     var renderAnnotations: @MainActor ([Annotation]) -> Bool = { $0.isEmpty }
     private var annotations = AnnotationStore()
     private let workspace = NSWorkspace.shared
@@ -411,11 +420,22 @@ final class MacExecutor: Executor {
         }
         guard action.checksChanges else { throw AgentError.invalidCall }
         defer { forget() }
+        // Lock out new clicks in the steering field across every suspension,
+        // including the gaps between Unicode scalars. Keep review interactive.
+        let panel: (any KeyboardPanel)?
         switch action {
         case .press(let id), .setValue(let id, _):
             guard owner == pid, let window, window == approved, descriptions?[id] != nil
             else { return failure("Element changed. Inspect the UI again.") }
-        default: break
+            panel = nil
+        case .typeText, .keyCombo: panel = keyboardPanel
+        default: panel = nil
+        }
+        let wasAllowed = panel?.allowsKey
+        defer { if let wasAllowed { panel?.allowsKey = wasAllowed } }
+        if let panel {
+            panel.allowsKey = false
+            if panel.isKeyWindow { panel.releaseKeyboard(to: pid) }
         }
         var baseline: WindowSnapshot?
         if let approved { baseline = await desktop.snapshot(approved, of: pid, keep: false) }
@@ -441,6 +461,9 @@ final class MacExecutor: Executor {
         if attempt?.refuses == true {
             loopGuard = previous
             return failure("This action left the screen unchanged twice in a row. Try a different approach.")
+        }
+        guard panel?.isKeyWindow != true else {
+            return failure("Tandem still has keyboard focus. No keys sent.")
         }
         if let problem = try await desktop.dispatch(action, pid: pid, window: approved, inspected: descriptions,
                                                     reviewedFocus: reviewedFocus, highlight: highlight) {
@@ -772,11 +795,12 @@ public enum Agent {
                             context: [ConversationTurn] = [], corrections: Corrections? = nil, pointer: PointerContext? = nil,
                             speculativePlan: SpeculativePlan? = nil,
                             highlight: @escaping @MainActor (CGPoint, String) -> Void = { _, _ in },
-                            overlay: AnnotationOverlay = AnnotationOverlay(),
+                            overlay: AnnotationOverlay = AnnotationOverlay(), keyboardPanel: (any KeyboardPanel)? = nil,
                             localGoal: String? = nil, choose: ChooseTarget? = nil,
                             onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let executor = MacExecutor()
         executor.renderAnnotations = overlay.render
+        executor.keyboardPanel = keyboardPanel
         executor.chooseTarget = choose
         defer { overlay.clear() }
         if settings.liveVision {
