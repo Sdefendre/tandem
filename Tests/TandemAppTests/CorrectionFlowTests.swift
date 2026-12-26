@@ -206,6 +206,38 @@ struct CorrectionFlowTests {
         try await finishStopped()
     }
 
+    @Test func incompleteSpeechDoesNotStartPlanning() async throws {
+        defer { app.stop(); provider.stop() }
+        let source = SpokenCorrection()
+        app.beginListening(with: source)
+        try await until { source.text != nil }
+        for partial in ["Read the title and ", "Read the title and the"] {
+            source.text?(partial)
+            try await Task.sleep(for: .milliseconds(350))
+            #expect(provider.requests.isEmpty)
+        }
+    }
+
+    @Test func reusesNearbySpellingWhenSpeechAddsPunctuation() async throws {
+        defer { app.stop(); provider.stop() }
+        let node = AXUIElementCreateApplication(60_001)
+        let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
+                          children: { _ in [] })
+        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree)
+        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(node)) }, read: { _ in snapshot })
+        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        let source = SpokenCorrection()
+        app.beginListening(with: source, session: session)
+        try await until { cache.cached(42) != nil && source.text != nil }
+        source.text?("ask kaitlin")
+        try await until { !provider.requests.isEmpty }
+        #expect(provider.requests[0].contains("ask Katelyn"))
+        provider.reply(LoopbackProvider.call("done", #"{"message":"Ready."}"#, id: "early"))
+        source.onFinish?("  ask kaitlin.  ")
+        try await until { provider.requests.count > 1 || !app.isRunning }
+        #expect(provider.requests.count == 1 && app.trail.last?.kind == .finished)
+    }
+
     @Test func speculativeRequestHonorsConfiguredTimeout() async throws {
         defer { provider.stop() }
         var settings = app.settings

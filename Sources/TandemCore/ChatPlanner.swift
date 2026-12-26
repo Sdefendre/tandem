@@ -151,6 +151,8 @@ final class ChatPlanner: LivePlanner {
         }
     }
 
+    static let firstActionInstruction = "\nCall exactly one tool now. Wait for the result before calling done. Never send parallel calls."
+
     init(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
          session: URLSession? = nil, onEvent: @escaping Trail = { _ in }) throws {
         self.onEvent = onEvent
@@ -190,7 +192,7 @@ final class ChatPlanner: LivePlanner {
         // Keep the first requested action separate from the terminal report, especially
         // when prior answers in the history prime a local model to finish immediately.
         let current = messages.count == 1 && !requiresObservedAction ? goal :
-            goal + "\nCall exactly one tool now. Wait for the result before calling done. Never send parallel calls."
+            goal + Self.firstActionInstruction
         appendUserMessage(current)
     }
 

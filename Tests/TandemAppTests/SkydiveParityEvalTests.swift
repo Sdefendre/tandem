@@ -124,7 +124,13 @@ struct SkydiveParityEvalTests {
                     && session.app.trail.isEmpty && session.provider.requests.count == 1
                     && session.provider.requests.first?.contains(phrase) == true,
                     "No planning request for the partial while listening.")
-        return "Planner received the partial before any final transcript."
+        session.provider.reply(LoopbackProvider.call("done", #"{"message":"Page Layout is on the ribbon."}"#, id: "early"))
+        input.onFinish?("  \(phrase).  ")
+        try await until { session.provider.requests.count > 1 || !session.app.isRunning }
+        try require(session.provider.requests.count == 1 && session.app.trail.last?.kind == .finished
+                    && session.app.trail.last?.detail == "Page Layout is on the ribbon.",
+                    "The punctuated final failed to complete from the single early request.")
+        return "One planner request while listening. The punctuated final reused its reply and finished."
     }
 
     private func steer(typing: Bool) async throws -> String {

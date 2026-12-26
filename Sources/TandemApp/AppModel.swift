@@ -62,7 +62,9 @@ final class AppModel {
     var goal = "" {
         didSet {
             localSpelling = nil
-            if oldValue != goal { cancelPlanning() }
+            if oldValue != goal && (!isListening || SpeculativePlan.normalized(oldValue) != SpeculativePlan.normalized(goal)) {
+                cancelPlanning()
+            }
             // Re-typing a removed reference must not resurrect an abandoned target.
             if draftPointer?.matches(goal) == false { draftPointer = nil }
         }
@@ -832,8 +834,9 @@ final class AppModel {
 
     // Only prefetch a first model response. Focus handoff, target resolution,
     // approval and every tool (including local shortcuts) still require submit.
-    private func planPartial(_ words: String) {
-        guard planningDelay == nil, runAfterSpeaking, Self.dictatedWords(words) != nil else { return }
+    private func planPartial(_ partial: String) {
+        guard planningDelay == nil, runAfterSpeaking, let words = Self.dictatedWords(partial),
+              !SpeechEndpoint.needsContinuation(words) else { return }
         let text = goal.trimmingCharacters(in: .whitespacesAndNewlines)
         let settings = runSettings
         guard !settings.liveVision, let endpoint = ProviderEndpoint(settings.baseURL), endpoint.isLoopback else { return }
@@ -844,7 +847,7 @@ final class AppModel {
                       await self.launcher.match(text, settings: settings) == nil,
                       !Task.isCancelled, self.runSettings == settings else { return }
                 let context = ConversationScope(settings: settings).flatMap { self.conversations[$0] } ?? []
-                self.speculativePlan = try SpeculativePlan(goal: text, settings: settings, context: context)
+                self.speculativePlan = try SpeculativePlan(goal: self.currentSpelling ?? text, settings: settings, context: context)
             } catch {
                 // Cancellation or a cold provider leaves the normal submission path intact.
             }
