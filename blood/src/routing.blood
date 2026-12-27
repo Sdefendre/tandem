@@ -77,21 +77,6 @@ pub fn Router.route(mut r: Router, goal: str, s: Settings) -> Option<Action> {
     .Some(a)
 }
 
-// Decision can only select a closed vocabulary. Never trust model-supplied
-// targets or let a generic scroll absorb a pane or line count.
-pub fn decision_phrase(goal: str, choice: str, probability: f64) -> str {
-    let text = single(goal)
-    if text.is_empty() || !(probability >= 0.8 && probability <= 1.0) { return "" }
-    for w in words(text) { if w.starts_with("scroll") || one(w, ["lines", "line", "row", "rows", "page", "page-up", "page-down"]) { return "" } }
-    if choice == "open_app" && !launch(text).is_empty() { return text }
-    let phrase = choice.replace("_", " ")
-    if !shortcut(phrase).is_empty() { return phrase }
-    for d in ["up", "down", "left", "right"] {
-        if phrase == "scroll $d" || phrase == "scroll $d far" { return phrase }
-    }
-    ""
-}
-
 @derive(Copy, Eq)
 pub enum Intent { Act, Withdraw, Other }
 

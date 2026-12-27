@@ -1,0 +1,66 @@
+namespace tandem.core
+
+priv fn vote(choice: str, value: str) -> str {
+    "{\"answers\":{\"command\":{\"choice\":${q(choice)},\"probabilities\":{${q(choice)}:$value}}}}"
+}
+test "DecisionRouterTests local commands win before any decision or model" {
+    provide { Harness } {
+        let s = Settings { decision_env: "TEST_ONLY" }
+        for goal in ["open my calendar", "copy", "press Save"] {
+            let output = play(goal, s, Scenario {})
+            assert !output.failed && Probe.state().sent.is_empty() && Probe.state().index == 0
+        }
+    }
+}
+test "DecisionRouterTests sends only a redacted goal and executes one allowed phrase" {
+    provide { Harness } {
+        let s = Settings { decision_env: "TEST_ONLY", instructions: "private instructions" }
+        let output = play("move way down 111-22-3333", s, Scenario { decision: vote("scroll_down_far", "0.8") })
+        let state = Probe.state()
+        assert !output.failed && state.called == ["scroll"] && state.index == 0
+        assert !state.sent.contains("111-22-3333") && !state.sent.contains(s.instructions)
+        let request = parse(state.sent)
+        assert request.len() == 3 && get(request, "model") == "gemini-decision-2"
+        assert get(request, "input").starts_with("move way down [REDACTED")
+    }
+}
+test "DecisionRouterTests shortcuts still need approval and cannot drift" {
+    provide { Harness } {
+        let s = Settings { decision_env: "TEST_ONLY" }
+        for deny in [true, false] {
+            let result = play("copy that", s, Scenario { decision: vote("copy","0.97"), approve: !deny, switch_target: !deny })
+            assert result.failed && Probe.state().reviewed == 1 && Probe.state().called.is_empty()
+        }
+    }
+}
+test "DecisionRouterTests a named pane or distance cannot be flattened" {
+    let s = Settings { decision_env: "TEST_ONLY" }
+    for text in ["Scroll the Messages pane down seven lines", "Keep scrolling the message pane", "Two scrolls down in Messages", "Page down", "Move down 7 lines", "Move up three lines"] {
+        assert decision_body(text, s).is_empty()
+    }
+}
+test "DecisionRouterTests explicit targets must resolve locally" {
+    let s = Settings { decision_env: "TEST_ONLY", allowed: .Some(["open_app"]) }
+    assert suggested("could you focus the Notes app", vote("open_app", "0.97"), s) == "open the notes app"
+    assert suggested("focus Missing", vote("open_app", "0.97"), s).is_empty()
+    assert suggested("focus Notes", vote("copy","1"), s).is_empty()
+    assert decision_body("copy that", s).is_empty()
+}
+test "DecisionRouterTests disabled unsafe and impossible choices skip the request" {
+    assert decision_body("copy that", Settings {}).is_empty()
+    let s = Settings { decision_env: "TEST_ONLY" }
+    for goal in ["please don’t copy that", "do not copy", "never copy", "copy and paste", "copy then paste", "copy, paste", "copy; paste"] {
+        assert decision_body(goal, s).is_empty()
+    }
+    s.allowed = .Some(["wait", "list_apps"])
+    assert decision_body("copy that", s).is_empty()
+}
+test "DecisionRouterTests misses fall back to the original provider" {
+    provide { Harness } {
+        let s = Settings { decision_env: "TEST_ONLY" }
+        for body in [vote("copy", "0.79"), vote("copy", "1.1"), vote("none","1"), vote("open Safari","1"), "invalid", ""] {
+            let result = play("copy that", s, Scenario { decision: body.clone(), plans: [done()] })
+            assert !result.failed && Probe.state().index == 1 && Probe.state().called.is_empty()
+        }
+    }
+}

@@ -146,3 +146,14 @@ test "LiveRequestTests reviewed screenshot expires after one request retaining c
     let later = c.body(s)
     assert later.contains("Screenshot shown") && later.contains("look again") && !later.contains("data:image/jpeg")
 }
+
+// Feed a whole fixture to the same line decoder used by the streaming transport.
+priv fn sse(raw: str, observed: bool, key: str) -> Action fails { Invalid } {
+    if !key.is_empty() && raw.contains(key) { fail Invalid {} }
+    let events = Events {}
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        events.line(line)?
+        if events.stream.finished { break }
+    }
+    events.stream.action(observed, key)?
+}

@@ -1,6 +1,8 @@
 namespace tandem.core
 
 pub struct Scenario {
+    decision: str = ""
+    sent: str = ""
     plans: Vec<Action> = []
     index: u64 = 0
     approve: bool = true
@@ -24,6 +26,9 @@ pub layer Harness: Planner, Desktop, Front, Probe {
     let store: std.sync.Mutex<Scenario> = std.sync.Mutex.new<Scenario>(Scenario {})
     fn prepare(move s: Scenario) { store.with { mut v => v = s.clone() } }
     fn state() -> Scenario { store.with { mut v => v.clone() } }
+    fn decide(body: str, variable: str, deadline: u64) -> str {
+        store.with { mut v => v.sent = body.clone(); v.decision.clone() }
+    }
     fn next(mut c: Chat, s: Settings, key: str, deadline: u64) -> Action fails { Invalid } {
         let a = store.with { mut v =>
             v.history = c.body(s)

@@ -9,7 +9,7 @@ pub struct Options {
 }
 
 pub fn usage() -> str {
-    "tandem --list-tools | --permissions | --help\ntandem mcp [--tools NAME,NAME] [--vision]\ntandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision] [--no-stream] [--timings] [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] \"goal\""
+    "tandem --list-tools | --permissions | --help\ntandem mcp [--tools NAME,NAME] [--vision]\ntandem [--base-url URL] [--model NAME] [--key-env NAME] [--decision-key-env NAME] [--vision] [--no-stream] [--timings] [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] \"goal\""
 }
 
 pub fn options(args: Vec<str>) -> Options fails { tandem.core.Invalid } {
@@ -47,6 +47,7 @@ pub fn options(args: Vec<str>) -> Options fails { tandem.core.Invalid } {
         } else if opt == "--model" { out.settings.model = value }
         else if opt == "--base-url" { out.settings.base_url = value }
         else if opt == "--key-env" { out.key_env = value }
+        else if opt == "--decision-key-env" { out.settings.decision_env = value }
         else if opt == "--instructions" { out.settings.instructions = value }
         else if opt == "--timeout" { out.settings.timeout = std.num.parse_u64(value) ?? 0 }
         else if opt == "--max-steps" { out.settings.max_steps = std.num.parse_u64(value) ?? 0 }

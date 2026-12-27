@@ -94,7 +94,10 @@ pub fn Model.configure(mut m: Model, s: tandem.core.Settings) {
 }
 
 // Delay Keychain access until a request actually needs the provider.
-priv layer Keyed: tandem.core.Planner needs { Panel, tandem.mac.Bridge, std.sys.Clock } {
+priv layer Keyed: tandem.core.Planner needs { Panel, tandem.mac.Bridge, std.sys.Clock, std.sys.Env } {
+    fn decide(body: str, variable: str, deadline: u64) -> str {
+        tandem.mac.classify(body, variable, deadline)
+    }
     fn next(mut c: tandem.core.Chat, s: tandem.core.Settings, key: str, deadline: u64) -> tandem.core.Action fails { tandem.core.Invalid } {
         let endpoint = tandem.core.provider(s.base_url)?
         let stored = tandem.mac.read(Panel.read_key(endpoint.base))

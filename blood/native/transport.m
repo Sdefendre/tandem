@@ -47,7 +47,7 @@ static bool usable(void) {
     return active && !active.failed && !TDStopped() &&
            NSProcessInfo.processInfo.systemUptime < active.deadline;
 }
-int32_t tandem_http(const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
+static int32_t sendRequest(bool decision, const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
                     const uint8_t *key, size_t klen, uint64_t timeout) {
     @autoreleasepool {
         tandem_close_http();
@@ -61,7 +61,8 @@ int32_t tandem_http(const uint8_t *url, size_t ulen, const uint8_t *body, size_t
         req.HTTPMethod = @"POST";
         req.HTTPBody = [NSData dataWithBytes:body length:blen];
         [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-        if (klen) [req setValue:[@"Bearer " stringByAppendingString:secret] forHTTPHeaderField:@"Authorization"];
+        if (decision) [req setValue:secret forHTTPHeaderField:@"x-goog-api-key"];
+        else if (klen) [req setValue:[@"Bearer " stringByAppendingString:secret] forHTTPHeaderField:@"Authorization"];
         NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         config.timeoutIntervalForResource = timeout / 1000.0;
         config.HTTPShouldSetCookies = NO;
@@ -104,4 +105,14 @@ uint64_t tandem_receive(void) {
         }
         return TDReply(nil);
     }
+}
+
+int32_t tandem_http(const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
+                    const uint8_t *key, size_t klen, uint64_t timeout) {
+    return sendRequest(false, url, ulen, body, blen, key, klen, timeout);
+}
+int32_t tandem_decision(const uint8_t *body, size_t blen, const uint8_t *key, size_t klen, uint64_t timeout) {
+    static const uint8_t endpoint[] = "https://generativelanguage.googleapis.com/v1beta/decisions";
+    if (!klen || !timeout || timeout > 1000) return -1;
+    return sendRequest(true, endpoint, sizeof(endpoint)-1, body, blen, key, klen, timeout);
 }

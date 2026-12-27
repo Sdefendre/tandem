@@ -1,0 +1,66 @@
+namespace tandem.core
+
+priv fn eligible(text: str) -> bool {
+    if text.is_empty() { return false }
+    for w in words(text) {
+        if w.starts_with("scroll") || one(w, ["lines", "line", "row", "rows", "page", "page-up", "page-down"]) { return false }
+    }
+    true
+}
+
+priv fn explicit_launch(text: str) -> str {
+    if !launch(text).is_empty() { return text.clone() }
+    for p in ["focus ", "fire up "] {
+        if text.starts_with(p) {
+            let phrase = "open ${text[p.len()..text.len()]}"
+            if !launch(phrase).is_empty() { return phrase }
+        }
+    }
+    ""
+}
+
+// Decision may select a known phrase, never a target or arbitrary arguments.
+pub fn decision_phrase(goal: str, choice: str, probability: f64) -> str {
+    let text = single(goal)
+    if !eligible(text) || !(probability >= 0.8 && probability <= 1.0) { return "" }
+    if choice == "open_app" { return explicit_launch(text) }
+    if choice == "press" && !press_label(text).is_empty() { return text }
+    if choice.contains(" ") { return "" }
+    let phrase = choice.replace("_", " ")
+    if !shortcut(phrase).is_empty() { return phrase }
+    for d in ["up", "down", "left", "right"] {
+        if phrase == "scroll $d" || phrase == "scroll $d far" { return phrase }
+    }
+    ""
+}
+
+pub fn decision_body(goal: str, s: Settings) -> str {
+    let text = single(goal)
+    if !eligible(text) || s.live || s.decision_env.trim().is_empty() { return "" }
+    let choices: Vec<str> = []
+    if s.permits("key_combo") {
+        for phrase in shortcuts() { choices.push("${q(phrase.replace(" ", "_"))}:${q(phrase)}") }
+    }
+    if s.permits("scroll") {
+        for d in ["up", "down", "left", "right"] {
+            choices.push("\"scroll_${d}\":\"scroll $d\",\"scroll_${d}_far\":\"scroll $d far\"")
+        }
+    }
+    if s.permits("press") && !press_label(text).is_empty() { choices.push(r#""press":"Press a control with an explicit label""#) }
+    if s.permits("open_app") && !explicit_launch(text).is_empty() { choices.push(r#""open_app":"Open or focus a named application""#) }
+    if choices.is_empty() { return "" }
+    choices.push(r#""none":"Anything else, including questions, negations, multiple actions or unclear requests""#)
+    let criteria = std.text.join(choices, ",")
+    "{\"model\":\"gemini-decision-2\",\"input\":${q(redact(goal))},\"questions\":{\"command\":{\"type\":\"choice\",\"instructions\":\"Select the single desktop command requested by the user. If unsure, choose none.\",\"criteria\":{$criteria}}}}"
+}
+
+pub fn suggested(goal: str, response: str, s: Settings) -> str {
+    let answer = field(field(parse(response), "answers"), "command")
+    let choice = get(answer, "choice")
+    let probability = field(field(answer, "probabilities"), choice).as_f64() ?? 0.0
+    let phrase = decision_phrase(goal, choice, probability)
+    if phrase.is_empty() { return "" }
+    let criteria = field(field(field(parse(decision_body(goal, s)), "questions"), "command"), "criteria")
+    if !has(criteria, choice) { return "" }
+    phrase
+}

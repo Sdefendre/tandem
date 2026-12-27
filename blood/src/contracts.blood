@@ -2,6 +2,7 @@ namespace tandem.core
 
 pub struct Settings {
     base_url: str = "http://127.0.0.1:18642/v1"
+    decision_env: str = ""
     model: str = "Qwen3-1.7B-Q4_K_M"
     instructions: str = ""
     max_steps: u64 = 16

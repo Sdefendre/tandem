@@ -1,5 +1,9 @@
 namespace tandem.core
 
+priv fn shortcuts() -> Vec<str> {
+    ["next tab", "previous tab", "new tab", "reopen tab", "reload", "refresh", "go back", "go forward", "zoom in", "zoom out", "reset zoom", "top of page", "bottom of page", "copy", "paste", "cut", "undo", "redo", "select all", "save", "minimize", "hide"]
+}
+
 priv fn shortcut(s: str) -> str {
     if s == "next tab" { return "ctrl+tab" }
     if s == "previous tab" { return "ctrl+shift+tab" }

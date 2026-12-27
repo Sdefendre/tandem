@@ -122,13 +122,3 @@ pub fn Events.line(mut events: Events, line: str) fails { Invalid } {
         if events.data.len() > 1048576 { fail Invalid {} }
     }
 }
-
-pub fn sse(raw: str, observed: bool, key: str) -> Action fails { Invalid } {
-    if !key.is_empty() && raw.contains(key) { fail Invalid {} }
-    let events = Events {}
-    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
-        events.line(line)?
-        if events.stream.finished { break }
-    }
-    events.stream.action(observed, key)?
-}
