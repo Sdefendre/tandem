@@ -1,0 +1,45 @@
+namespace tandem.core
+
+test "RedactionTests ordinary text and non-token prefixes survive" {
+    for s in ["ask-abcdefghijklmnopqrstuvwxyz", "t%61sk-abcdefghijklmnopqrstuvwxyz", "hello 👀", "gh包_", "task-2026", "11-22"] { assert redact(s) == s }
+}
+test "RedactionTests API key families" {
+    for p in ["sk-", "sk-proj-", "sk-ant-", "xai-", "ghp_", "github_pat_", "AKIA", "ASIA", "AIza", "xoxb-", "xapp-", "glpat-", "sk_live_", "rk_test_", "hf_", "npm_"] {
+        let dummy = std.text.repeat("A", 36)
+        assert redact("a $p$dummy z") == "a [REDACTED_API_KEY] z"
+    }
+}
+test "RedactionTests escape boundaries" {
+    for before in ["_", "\\n", "%3D", "\\u0022", "→"] {
+        let fake = std.text.repeat("x", 24)
+        assert redact("${before}sk-$fake") == "$before[REDACTED_API_KEY]"
+    }
+}
+test "RedactionTests PEM and truncated PGP blocks" {
+    for k in ["PRIVATE KEY", "RSA PRIVATE KEY", "PGP PRIVATE KEY BLOCK"] {
+        let head = "-----BEGIN $k-----\nfixture"
+        assert redact(head) == "[REDACTED_PRIVATE_KEY]"
+        assert redact("$head\n-----END $k-----\ntext") == "[REDACTED_PRIVATE_KEY]\ntext"
+    }
+}
+test "RedactionTests JWT and invalid SSNs" {
+    assert redact("eyJabcde.ab.cd") == "[REDACTED_JWT]"
+    assert redact("111-22-3333") == "[REDACTED_SSN]"
+    assert redact("000-22-3333") == "000-22-3333"
+    assert redact("666-22-3333") == "666-22-3333"
+}
+test "RedactionTests Luhn valid card shapes and Mastercard two-series" {
+    for n in ["4111 1111 1111 1111", "4111-1111-1111-1111", "3782 822463 10005", "2223003122003222", "4111 1111 1111 1111"] { assert redact(n) == "[REDACTED_CARD]" }
+    assert redact("4111 1111 1111 1112") == "4111 1111 1111 1112"
+    assert !luhn("0000000000000000")
+}
+test "RedactionTests nested decoded tool arguments retain valid JSON" {
+    let raw = r#"{"text":"-----BEGIN PRIVATE KEY-----\nx","inner":["111-22-3333",true]}"#
+    let safe = parse(masked_json(parse(raw)))
+    assert get(safe, "text") == "[REDACTED_PRIVATE_KEY]"
+    assert !safe.encode().contains("111-22")
+}
+test "CoreTests clips at character boundaries" {
+    assert clip("abc🟠def", 4) == "abc🟠"
+    assert clip("abc", 0) == ""
+}

@@ -1,0 +1,179 @@
+namespace tandem.core
+
+pub fn clip(s: str, limit: u64) -> str {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() && n < limit {
+        i += 1
+        if s.is_char_boundary(i) { n += 1 }
+    }
+    s[0..i].clone()
+}
+
+priv fn digit(b: u8) -> bool { std.text.is_ascii_digit(b) }
+priv fn alnum(b: u8) -> bool { std.text.is_ascii_alnum(b) }
+priv fn token(b: u8) -> bool { alnum(b) || b == 95 || b == 45 }
+
+pub fn luhn(s: str) -> bool {
+    let sum: u64 = 0
+    for i in 0..s.len() {
+        if !digit(s.byte(i)) { return false }
+        let d = s.byte(i).to_u64() - 48
+        if (s.len() - i) % 2 == 0 {
+            d *= 2
+            if d > 9 { d -= 9 }
+        }
+        sum += d
+    }
+    sum != 0 && sum % 10 == 0
+}
+
+priv fn card_len(s: str) -> u64 {
+    let digits = ""
+    let at: u64 = 0
+    let best: u64 = 0
+    let amex = false
+    for g in 0..5 {
+        let start = at
+        while at < s.len() && digit(s.byte(at)) && digits.len() < 20 {
+            digits.push(s[at..at+1])
+            at += 1
+        }
+        let width = at - start
+        if width == 0 || digits.len() > 19 { break }
+        if g == 1 && width == 6 { amex = true }
+        if digits.len() >= 13 && (g == 0 || (!amex && width <= 4) || (amex && g == 2 && width >= 4 && width <= 5)) {
+            let prefix = std.num.parse_u64(digits[0..4]) ?? 0
+            if ((prefix >= 3000 && prefix < 7000) || (prefix >= 2221 && prefix <= 2720)) && luhn(digits) { best = at }
+        }
+        if (width != 4 && !(amex && g == 1)) || (amex && g == 2) { break }
+        let tail: view str = s[at..s.len()]
+        if tail.starts_with(" ") || tail.starts_with("-") { at += 1 }
+        else if tail.starts_with(" ") { at += 2 }
+        else if tail.starts_with(" ") || tail.starts_with(" ") { at += 3 }
+        else { break }
+    }
+    best
+}
+
+priv fn ssn(s: str) -> bool {
+    if s.len() < 11 || s.byte(3) != 45 || s.byte(6) != 45 { return false }
+    for i in 0..11 { if i != 3 && i != 6 && !digit(s.byte(i)) { return false } }
+    if s.len() > 11 && (digit(s.byte(11)) || s.byte(11) == 45) { return false }
+    !s.starts_with("000") && !s.starts_with("666") && !s.starts_with("9") && s[4..6] != "00" && s[7..11] != "0000"
+}
+
+priv fn jwt_len(s: str) -> u64 {
+    if !s.starts_with("eyJ") { return 0 }
+    let at: u64 = 0
+    for part in 0..3 {
+        let start = at
+        while at < s.len() && token(s.byte(at)) { at += 1 }
+        if (part == 0 && at < 8) || (part == 1 && at - start < 2) { return 0 }
+        while at < s.len() && s.byte(at) == 61 { at += 1 }
+        if part < 2 {
+            if at >= s.len() || s.byte(at) != 46 { return 0 }
+            at += 1
+        }
+    }
+    at
+}
+
+priv fn key_len(s: str) -> u64 {
+    let start: u64 = 0
+    let need: u64 = 20
+    if s.starts_with("sk-proj-") { start = 8 }
+    else if s.starts_with("sk-ant-") { start = 7 }
+    else if s.starts_with("sk-") { start = 3 }
+    else if s.starts_with("xai-") { start = 4 }
+    else if s.starts_with("glpat-") { start = 6 }
+    else if s.starts_with("github_pat_") { start = 11; need = 22 }
+    else if s.len() >= 4 && s.starts_with("gh") && s.byte(3) == 95 && s.byte(2) < 128 && "pousr".contains(s[2..3]) { start = 4; need = 30 }
+    else if s.starts_with("AKIA") || s.starts_with("ASIA") { start = 4; need = 16 }
+    else if s.starts_with("AIza") { start = 4; need = 35 }
+    else if s.starts_with("xapp-") || (s.len() >= 5 && s.starts_with("xox") && s.byte(4) == 45 && s.byte(3) < 128 && "abposre".contains(s[3..4])) { start = 5; need = 10 }
+    else if s.starts_with("sk_live_") || s.starts_with("rk_live_") || s.starts_with("sk_test_") || s.starts_with("rk_test_") { start = 8; need = 16 }
+    else if s.starts_with("hf_") { start = 3; need = 30 }
+    else if s.starts_with("npm_") { start = 4; need = 36 }
+    else { return 0 }
+    let end = start
+    while end < s.len() && token(s.byte(end)) { end += 1 }
+    if end - start >= need { end } else { 0 }
+}
+
+priv fn pem_len(s: str) -> u64 {
+    if !s.starts_with("-----BEGIN ") { return 0 }
+    let header = s.find_from("-----", 11) ?? 0
+    if header == 0 { return 0 }
+    let kind: view str = s[11..header]
+    if !kind.ends_with("PRIVATE KEY") && !kind.ends_with("PRIVATE KEY BLOCK") { return 0 }
+    let end = "-----END $kind-----"
+    let last = s.find_from(end, header + 5) ?? s.len()
+    std.num.min(s.len(), last + end.len())
+}
+
+priv fn boundary(s: str, i: u64) -> bool {
+    if i == 0 || !alnum(s.byte(i - 1)) { return true }
+    if i >= 2 && s.byte(i - 2) == 92 && "nrtbf".contains(s[i-1..i]) { return true }
+    for width in [2u64, 4u64] {
+        if (width == 2 && i >= 3 && s.byte(i-3) == 37) || (width == 4 && i >= 6 && s.byte(i-6) == 92 && s.byte(i-5) == 117) {
+            let n: u64 = 0
+            for j in i-width..i {
+                let c = std.text.ascii_lower(s.byte(j)).to_u64()
+                if digit(c.to_u8()) { n = n * 16 + c - 48 }
+                else if c >= 97 && c <= 102 { n = n * 16 + c - 87 }
+                else { return false }
+            }
+            return n > 127 || !alnum(n.to_u8())
+        }
+    }
+    false
+}
+
+// Extend a match through overlapping formats before releasing any suffix.
+pub fn redact(s: str) -> str {
+    let out = ""
+    let end: u64 = 0
+    let label = ""
+    for i in 0..s.len() {
+        if !s.is_char_boundary(i) { continue }
+        let tail: view str = s[i..s.len()]
+        let size = pem_len(tail)
+        let tag = "PRIVATE_KEY"
+        if size == 0 && digit(s.byte(i)) && (i == 0 || !digit(s.byte(i-1))) {
+            if (i == 0 || s.byte(i-1) != 45) && ssn(tail) { size = 11; tag = "SSN" }
+            else { size = card_len(tail); tag = "CARD" }
+        }
+        if size == 0 && boundary(s, i) {
+            size = jwt_len(tail)
+            tag = "JWT"
+            if size == 0 { size = key_len(tail); tag = "API_KEY" }
+        }
+        if size == 0 { continue }
+        if i >= end {
+            if !label.is_empty() { out.push("[REDACTED_$label]") }
+            out.push(s[end..i])
+            label = tag
+        } else if tag == "PRIVATE_KEY" { label = tag }
+        end = std.num.max(end, i + size)
+    }
+    if !label.is_empty() { out.push("[REDACTED_$label]") }
+    out.push(s[end..s.len()])
+    out
+}
+
+pub fn masked_json(v: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    match v {
+        .Str { value } => q(redact(value)),
+        .Object { keys, values } => {
+            for i in 0..v.len() { parts.push("${q(keys[i])}:${masked_json(values[i])}") }
+            "{${std.text.join(parts, ",")}}"
+        },
+        .List { items } => {
+            for i in 0..v.len() { parts.push(masked_json(items[i])) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        _ => v.encode()
+    }
+}
