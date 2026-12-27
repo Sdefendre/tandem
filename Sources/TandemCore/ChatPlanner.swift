@@ -332,6 +332,9 @@ final class ChatPlanner: LivePlanner {
         if !streaming {
             let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
             try Task.checkCancellation()
+            if let http = response as? HTTPURLResponse, http.statusCode == 400, thinkingControl != nil {
+                return try await retryAfterRejection(http.statusCode, body: data.prefix(Self.rejectionLimit))
+            }
             try checkProviderResponse(response)
             return try consume(data)
         }
@@ -343,10 +346,8 @@ final class ChatPlanner: LivePlanner {
             throw AgentError.invalidResponse
         }
         guard (200...299).contains(http.statusCode) else {
-            guard try await rejectsStreaming(http.statusCode, bytes: bytes) else { throw AgentError.http(http.statusCode) }
-            try Task.checkCancellation()
-            streaming = false
-            return try await send(makeRequest())
+            let body = try await rejectionBody(http.statusCode, bytes: bytes)
+            return try await retryAfterRejection(http.statusCode, body: body)
         }
         guard response.mimeType == "text/event-stream" else {
             // Some providers ignore stream: true. Use their answer without replaying the request.
@@ -390,15 +391,35 @@ final class ChatPlanner: LivePlanner {
         return try record(call.decode(), id: call.id, call: call.message)
     }
 
-    private func rejectsStreaming(_ status: Int, bytes: URLSession.AsyncBytes) async throws -> Bool {
-        defer { bytes.task.cancel() }
-        guard [400, 406, 415, 422, 501].contains(status) else { return false }
+    private static let rejectionLimit = 8192
 
+    private func rejectionBody(_ status: Int, bytes: URLSession.AsyncBytes) async throws -> Data {
+        defer { bytes.task.cancel() }
+        guard [400, 406, 415, 422, 501].contains(status) else { throw AgentError.http(status) }
+        var body = Data()
+        for try await byte in bytes.prefix(Self.rejectionLimit) { body.append(byte) }
+        return body
+    }
+
+    // Never surface the error body. Each retry removes one option for this run.
+    private func retryAfterRejection(_ status: Int, body: Data) async throws -> Action {
+        try Task.checkCancellation()
+        let message = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Match dotted parameters like reasoning.enabled, but not reasoning_content.
+        if status == 400, thinkingControl != nil,
+           message.contains(/(?i)\b(thinking|reasoning)\b/.wordBoundaryKind(.simple)) {
+            thinkingControl = nil
+        } else if streaming && rejectsStreaming(message) {
+            streaming = false
+        } else {
+            throw AgentError.http(status)
+        }
+        return try await send(makeRequest())
+    }
+
+    private func rejectsStreaming(_ message: String) -> Bool {
         // An empty rejection may be the initial capability probe. Later failures
         // need explicit evidence, and "upstream" alone is unrelated.
-        var body = Data()
-        for try await byte in bytes.prefix(8192) { body.append(byte) }
-        let message = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if message.isEmpty { return callID.isEmpty }
         // A context or quota error can mention streaming without rejecting the mode.
         let words = message.lowercased().split(whereSeparator: { !$0.isLetter }).joined(separator: " ")

@@ -544,6 +544,98 @@ struct StreamingPlannerTests {
         }
     }
 
+    @Test func rejectedThinkingControlIsRemovedOncePerRunInBothTransports() async throws {
+        for streaming in [true, false] {
+            for (base, model, field) in [
+                ("https://api.deepseek.com", "deepseek-flash", "thinking"),
+                ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash-1214", "reasoning")
+            ] {
+                var settings = Settings()
+                settings.baseURL = base
+                settings.model = model
+                settings.streaming = streaming
+                var requests = [[String: Any]]()
+                let chat = try planner(settings) { stub in
+                    requests.append(stub.body)
+                    if requests.count == 1 {
+                        stub.start(400, type: "application/json")
+                        let parameter = field == "thinking" ? "THINKING.type" : "REASONING.enabled"
+                        stub.send(#"{"error":{"message":"Unsupported parameter: '\#(parameter)'"}}"#)
+                    } else {
+                        stub.start(type: streaming ? "text/event-stream" : "application/json")
+                        stub.send(streaming ? list + finish : json)
+                    }
+                    stub.end()
+                }
+                #expect(try await chat.next() == .listApps)
+                chat.observe(ActionResult("Finder"))
+                #expect(try await chat.next() == .listApps)
+                try #require(requests.count == 3)
+                var original = requests[0]
+                let removed = original.removeValue(forKey: field)
+                #expect(removed != nil)
+                #expect(try ChatTransport.encode(original) == ChatTransport.encode(requests[1]))
+                #expect(requests[2][field] == nil)
+                #expect(requests.allSatisfy { ($0["stream"] as? Bool == true) == streaming })
+                let fresh = try ChatPlanner(goal: "test", settings: settings, apiKey: "")
+                #expect(try fresh.requestBody(liveImage: nil)[field] != nil)
+            }
+        }
+    }
+
+    @Test func thinkingFallbackIsBoundedAndOnlyForRelevantRejections() async throws {
+        for streaming in [true, false] {
+            for (base, status, message, attempts) in [
+                ("https://api.deepseek.com", 400, "Thinking is unsupported", 2),
+                ("https://api.deepseek.com", 400, "Missing reasoning_content in assistant history", 1),
+                ("https://api.deepseek.com", 400, "context length exceeded", 1),
+                ("https://api.deepseek.com", 400, String(repeating: "x", count: 8192) + " thinking", 1),
+                ("https://api.deepseek.com", 429, "Thinking quota exceeded", 1),
+                ("http://localhost:11434/v1", 400, "Thinking is unsupported", 1)
+            ] {
+                var settings = Settings()
+                settings.baseURL = base
+                settings.model = "deepseek-flash"
+                settings.streaming = streaming
+                var requests = 0
+                let chat = try planner(settings) { stub in
+                    requests += 1
+                    stub.start(status, type: "application/json")
+                    stub.send(message)
+                    stub.end()
+                }
+                await #expect(throws: AgentError.http(status)) { try await chat.next() }
+                #expect(requests == attempts)
+            }
+        }
+    }
+
+    @Test func streamAndThinkingRejectionsAreIndependent() async throws {
+        var settings = Settings()
+        settings.baseURL = "https://api.deepseek.com"
+        settings.model = "deepseek-flash"
+        for first in ["stream", "thinking"] {
+            let second = first == "stream" ? "thinking" : "stream"
+            var requests = 0
+            let chat = try planner(settings) { stub in
+                requests += 1
+                let body = stub.body
+                #expect((body[first] != nil) == (requests == 1))
+                #expect((body[second] != nil) == (requests <= 2))
+                if requests <= 2 {
+                    stub.start(400, type: "application/json")
+                    stub.send("Unsupported parameter: " + (requests == 1 ? first : second))
+                } else {
+                    stub.start(type: "application/json")
+                    stub.send(json)
+                }
+                stub.end()
+            }
+            #expect(try await chat.next() == .listApps)
+            #expect(requests == 3)
+        }
+    }
+
     @Test func unrelatedBadRequestsDoNotDisableStreaming() async throws {
         for (first, message, retry) in [
             (true, "context length exceeded", false),
