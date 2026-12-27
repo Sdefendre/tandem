@@ -13,6 +13,7 @@ static bool front(NSRunningApplication *app) {
     return false;
 }
 
+bool TDIsApp(void);
 static bool consoleReview(NSString *prompt) {
     if (!isatty(STDIN_FILENO) || !isatty(STDERR_FILENO) || tcflush(STDIN_FILENO, TCIFLUSH)) return false;
     fprintf(stderr, "%s\nApprove? [y/N] ", prompt.UTF8String);
@@ -72,7 +73,7 @@ uint8_t tandem_review(const uint8_t *bytes, size_t size, uint8_t mode) {
         NSString *prompt = TDString(bytes, size);
         if (!prompt || TDStopped()) return 0;
         NSRunningApplication *app = NSWorkspace.sharedWorkspace.frontmostApplication;
-        bool approved = mode ? dialogReview(prompt, mode == 1) : consoleReview(prompt);
+        bool approved = (mode || TDIsApp()) ? dialogReview(prompt, mode == 1) : consoleReview(prompt);
         if (app && !app.isActive && !app.isTerminated && !TDStopped()) {
             [app activateWithOptions:0];
             if (!front(app)) return 0;

@@ -1,0 +1,103 @@
+namespace tandem.app
+
+pub extern service Panel {
+    fn open(hidden: u8) -> u8 = "tandem_panel";
+    fn request() -> u64 = "tandem_next_request";
+    fn correction() -> u64 = "tandem_correction";
+    fn append(line: [u8]) = "tandem_event";
+    fn finish(report: [u8], draft: [u8], failed: u8) = "tandem_end_run";
+    fn speak(text: [u8]) = "tandem_speak";
+    fn read_key(account: [u8]) -> u64 = "tandem_read_key";
+    fn edit_key(account: [u8]) -> u8 = "tandem_edit_key";
+}
+
+priv layer PanelFront: tandem.core.Front needs { Panel, tandem.mac.Bridge, std.sys.Clock } {
+    fn now_ms() -> u64 { std.sys.Clock.now() / 1000000 }
+    fn cancelled() -> bool { tandem.mac.Bridge.cancelled() != 0 }
+    fn correction() -> str { tandem.mac.read(Panel.correction()) }
+    fn event(kind: str, tool: str, status: str, change: str) {
+        if kind == "confirmation" { Panel.append("Review requested · $tool") }
+        else if kind == "call" { Panel.append("→  $tool") }
+        else if kind == "correction" { Panel.append("Correction applied") }
+        else { Panel.append("    $status  $change") }
+    }
+}
+
+pub struct Model {
+    router: tandem.core.Router = tandem.core.Router {}
+    turns: Vec<tandem.core.Turn> = []
+    scope: str = ""
+}
+
+pub fn settings(request: std.json.Value) -> tandem.core.Settings {
+    let s = tandem.core.Settings {
+        model: tandem.core.get(request, "model"),
+        base_url: tandem.core.get(request, "base"),
+        speak: tandem.core.field(request, "speak").as_bool() ?? false
+    }
+    if tandem.core.field(request, "guide").as_bool() ?? false {
+        s.allowed = .Some(["list_apps", "get_ui_tree", "wait", "highlight", "annotate", "clear_annotations"])
+    }
+    s
+}
+
+pub fn Model.configure(mut m: Model, s: tandem.core.Settings) {
+    let fields: Vec<str> = [s.base_url.clone(), s.model.clone(), std.json.encode(s.allowed)]
+    let scope = std.json.encode(fields)
+    if scope != m.scope {
+        m.turns.clear()
+        m.router = tandem.core.Router {}
+        m.scope = scope
+    }
+}
+
+priv fn Model.submit(mut m: Model, request: std.json.Value, mut revisions: tandem.core.Corrections) -> tandem.core.Output
+    needs { Panel, tandem.mac.Bridge, tandem.core.Planner, tandem.core.Desktop, tandem.core.Front } {
+    let s = settings(request)
+    let goal = tandem.core.get(request, "goal")
+    m.configure(s)
+    let probe = m.router.clone()
+    let key = ""
+    if probe.route(goal, s).is_none() {
+        let endpoint = tandem.core.provider(s.base_url) ?? { return tandem.core.stopped("Check the provider URL.") }
+        let stored = tandem.mac.read(Panel.read_key(endpoint.base))
+        if stored.starts_with("key:") { key = stored[4..stored.len()].clone() }
+        else if stored != "absent" || !endpoint.loopback { return tandem.core.stopped("Check the provider’s Keychain entry.") }
+    }
+    let output = tandem.core.run(goal, s, key, mut m.router, mut revisions, m.turns)
+    if !output.failed {
+        m.turns.push(tandem.core.Turn { request: tandem.core.clip(tandem.core.redact(goal), 4000), report: tandem.core.clip(output.text, 4000) })
+        m.turns = tandem.core.bounded(m.turns)
+    }
+    output
+}
+
+priv fn edit(request: std.json.Value) needs { Panel } {
+    let endpoint = tandem.core.provider(tandem.core.get(request, "base")) ?? { Panel.append("Invalid provider URL."); return }
+    let result = Panel.edit_key(endpoint.base)
+    if result == 0 { Panel.append("Keychain update failed.") }
+    if result == 1 { Panel.append("Keychain updated.") }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tandem.mac.Bridge, Panel, PanelFront, tandem.mac.Transport, tandem.mac.MacDesktop } {
+        let smoke = std.os.args() == ["--smoke"]
+        tandem.mac.Bridge.setup(0)
+        if Panel.open(if smoke { 1 } else { 0 }) != 1 { return 1 }
+        if smoke { return 0 }
+        let model = Model {}
+        while true {
+            let request = tandem.core.parse(tandem.mac.read(Panel.request()))
+            if !request.is_object() { break }
+            if tandem.core.get(request, "kind") == "key" { edit(request); continue }
+            let queue = tandem.core.Corrections {}
+            let result = model.submit(request, mut queue)
+            tandem.mac.Bridge.clear()
+            if tandem.mac.Bridge.cancelled() != 0 { queue.cancel() }
+            Panel.finish(result.text, std.text.join(queue.drain(), " "), if result.failed { 1 } else { 0 })
+            if !result.failed && settings(request).speak { Panel.speak(result.text) }
+            tandem.mac.Bridge.setup(0)
+        }
+        0
+    }
+}

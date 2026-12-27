@@ -1,0 +1,33 @@
+namespace tandem.app
+
+test "PanelTests Guide restricts execution and preserves teaching" {
+    let s = settings(tandem.core.parse(r#"{"guide":true}"#))
+    assert s.permits("list_apps") && s.permits("annotate") && s.permits("done")
+    for spec in tandem.core.catalog() { if tandem.core.desktop(spec.name) { assert !s.permits(spec.name) } }
+}
+
+test "CoreTests changing provider resets conversation and local history" {
+    let m = Model {}
+    let s = tandem.core.Settings {}
+    m.configure(s)
+    m.turns.push(tandem.core.Turn { request: "test", report: "ok" })
+    assert m.router.route("open Mail", s).is_some()
+    m.configure(s)
+    assert m.turns.len() == 1
+    s.base_url = "https://example.org"
+    m.configure(s)
+    assert m.turns.is_empty() && m.router.last.is_none()
+}
+
+test "CoreTests Guide keeps action history separate" {
+    let m = Model {}
+    m.configure(tandem.core.Settings {})
+    m.turns.push(tandem.core.Turn { request: "test", report: "ok" })
+    m.configure(tandem.core.Settings { allowed: .Some(["wait"]) })
+    assert m.turns.is_empty()
+}
+
+test "VoiceTests default is silent" {
+    assert !settings(tandem.core.parse("{}")).speak
+    assert settings(tandem.core.parse(r#"{"speak":true}"#)).speak
+}

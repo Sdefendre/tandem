@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>com.sdefendre.Tandem.Blood</string>
+    <key>CFBundleExecutable</key><string>TandemBlood</string>
+    <key>CFBundleName</key><string>Tandem Blood</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Dictate a request or correction into the Tandem draft.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Turn speech into an editable draft on this Mac.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Send Apple events for a script you review and approve.</string>
+</dict>
+</plist>
