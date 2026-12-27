@@ -1,0 +1,65 @@
+namespace tandem.core
+
+pub fn changes(name: str) -> bool {
+    one(name, ["press", "set_value", "type_text", "key_combo", "click_at"])
+}
+
+pub fn desktop(name: str) -> bool {
+    changes(name) || one(name, ["open_folder", "create_note", "open_url", "open_app", "scroll", "run_applescript"])
+}
+
+pub fn foreground(a: Action) -> bool {
+    if a.name == "annotate" {
+        let marks = field(a.args, "marks")
+        for i in 0..marks.len() { if has(marks.at(i) ?? .Null, "id") { return true } }
+    }
+    changes(a.name) || one(a.name, ["get_ui_tree", "scroll", "highlight", "screenshot"])
+}
+
+pub fn review(a: Action, external: bool) -> bool {
+    if external { return desktop(a.name) || one(a.name, ["get_ui_tree", "screenshot"]) }
+    if a.name == "key_combo" {
+        return !one(std.text.lower(get(a.args, "keys")), ["cmd+n", "cmd+shift+g", "cmd+option+l", "cmd+l", "tab", "left", "right", "up", "down"])
+    }
+    changes(a.name) || one(a.name, ["open_url", "get_ui_tree", "screenshot", "run_applescript"])
+}
+
+pub fn disclosure(a: Action, s: Settings) -> bool {
+    changes(a.name) && s.permits("get_ui_tree")
+}
+
+// JSON escaping also preserves literal backslashes. Render format controls visibly
+// so bidirectional text or a control sequence cannot rewrite the review.
+pub fn reveal(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 173 || c == 1564 || c == 65279 ||
+            (c >= 8203 && c <= 8207) || (c >= 8232 && c <= 8238) || (c >= 8288 && c <= 8303) {
+            out.push("⟨U+${std.text.fmt_hex_u64_upper(c.to_u64(), 1)}⟩")
+        } else { out.push_char(c) }
+    }
+    out
+}
+
+pub fn review_text(a: Action, target: str, share: bool, external: bool) -> str {
+    let recipient = if external { "MCP client" } else { "provider" }
+    let msg = "Action: ${a.name}\nTarget: ${reveal(target)}\nArguments: ${reveal(a.args.encode())}"
+    if a.name == "type_text" { msg.push("\nInto the focused control.") }
+    if a.name == "get_ui_tree" { msg.push("\nShare accessible window text with the $recipient?") }
+    if a.name == "screenshot" { msg.push("\nShare screen content with the $recipient?") }
+    if a.name == "run_applescript" { msg.push("\nThis script runs with your user privileges.") }
+    if share { msg.push("\nApproving also shares the window text this step changes with the $recipient.") }
+    msg
+}
+
+pub fn inspection_dependency(s: Settings) -> str {
+    if s.permits("get_ui_tree") { return "" }
+    let missing: Vec<str> = []
+    if s.allowed is .Some(names) {
+        for n in ["press", "set_value", "highlight", "screenshot", "click_at"] {
+            if names.contains(n) { missing.push(n.clone()) }
+        }
+    }
+    if missing.is_empty() { return "" }
+    "Include get_ui_tree in --tools to use ${std.text.join(missing, ", ")}."
+}

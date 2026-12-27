@@ -1,0 +1,94 @@
+namespace tandem.core
+
+test "CoreTests strict schema catalog has 19 unique entries and required arguments" {
+    let seen: Vec<str> = []
+    for s in catalog() {
+        assert !seen.contains(s.name)
+        seen.push(s.name.clone())
+        let schema = parse(s.schema())
+        assert schema.is_object()
+        assert field(schema, "additionalProperties").as_bool() == .Some(false)
+        assert field(schema, "required").encode() == std.json.encode(s.fields)
+        assert get(field(parse(s.function()), "function"), "name") == s.name
+        assert s.fields.len() == s.kinds.len()
+    }
+    assert seen.len() == 19
+}
+
+test "CoreTests reject trailing commas, missing or extra keys, duplicate keys and NUL" {
+    for raw in [r#"{"text":"a",}"#, "{}", r#"{"text":"a","x":0}"#, r#"{"text":"","text":"a"}"#, r#"{"text":"a\u0000b"}"#] {
+        assert (try decode("type_text", raw)).is_err()
+    }
+    assert (try decode("unknown", "{}")).is_err()
+    assert (try decode("list_apps", "[]")).is_err()
+    assert (try decode("type_text", std.text.repeat(" ", 16385))).is_err()
+}
+
+test "ToolCallTests invalid values differ from invalid params" {
+    for raw in [r#"{"milliseconds":true}"#, r#"{"milliseconds":1.2}"#, r#"{"milliseconds":"1"}"#] {
+        let err = (try decode("wait", raw)).err()
+        assert err.is_some()
+        if err is .Some(e) { assert !e.value }
+    }
+    let err = (try decode("wait", r#"{"milliseconds":0}"#)).err()
+    assert err.is_some()
+    if err is .Some(e) { assert e.value }
+    assert decode("wait", r#"{"milliseconds":5000}"#)?.name == "wait"
+    assert (try decode("wait", r#"{"milliseconds":5001}"#)).is_err()
+}
+
+test "CoreTests scroll direction range and pane ID" {
+    assert decode("scroll", r#"{"direction":"up","amount":50,"id":"e999999"}"#)?.name == "scroll"
+    for raw in [r#"{"direction":"up","amount":51}"#, r#"{"direction":"far","amount":1}"#, r#"{"direction":"left","amount":1,"id":"e01"}"#] {
+        assert (try decode("scroll", raw)).is_err()
+    }
+}
+
+test "AnnotationTests accepts only strict caption colors" {
+    let a = decode("annotate", r##"{"marks":[{"kind":"label","text":"Choose","id":"e3","text_color":"#0aB","background_color":"#FE9784"}]}"##)?
+    assert foreground(a)
+    for color in ["red", "#aabl", "#01234567", "fff", "#000\n"] {
+        assert !valid_color(color)
+    }
+    assert !valid_mark(parse(r##"{"kind":"circle","id":"e1","text_color":"#fff"}"##))
+}
+
+test "AnnotationTests coordinate and inspected targets are exclusive" {
+    assert valid_mark(parse(r#"{"kind":"arrow","x":0,"y":0,"from_x":-1,"from_y":2}"#))
+    for m in [r#"{"kind":"arrow","x":1,"y":2}"#, r#"{"kind":"arrow","x":1,"y":2,"from_x":1,"from_y":2}"#, r#"{"kind":"circle","x":1,"y":2,"width":8193,"height":10}"#, r#"{"kind":"label","id":"e2","x":2,"text":"hi"}"#, r#"{"kind":"label","id":"e1","text":"a\nb"}"#] {
+        assert !valid_mark(parse(m))
+    }
+}
+
+test "AnnotationTests add replace and clear are atomic and bounded" {
+    let a = parse(r#"{"marks":[{"kind":"circle","id":"e3"}]}"#)
+    let marks: Vec<std.json.Value> = []
+    for _ in 0..12 { marks = updated_marks(marks, a)? }
+    assert (try updated_marks(marks, a)).is_err()
+    assert marks.len() == 12
+    marks = updated_marks(marks, parse(r#"{"marks":[{"kind":"arrow","id":"e1"}],"replace":true}"#))?
+    assert marks.len() == 1
+    marks.clear()
+    assert marks.is_empty()
+}
+
+test "ToolCallTests external review covers all changes and sensitive reads" {
+    for s in catalog() {
+        let a = Action { name: s.name.clone(), args: .Null }
+        assert review(a, true) == !one(s.name, ["list_apps", "wait", "highlight", "annotate", "clear_annotations", "done"])
+    }
+}
+
+test "CoreTests safe shortcuts are agent-only and approval shows every argument" {
+    let a = decode("key_combo", r#"{"keys":"cmd+n"}"#)?
+    assert !review(a, false) && review(a, true)
+    let b = decode("set_value", r#"{"value":"a\u202eb\nc","id":"e1"}"#)?
+    assert review(b, false)
+    let text = review_text(b, "Mail", true, false)
+    assert text.contains("e1") && text.contains("U+202E") && text.contains("\\n") && text.contains("also shares")
+}
+
+test "CLIToolListTests missing inspection identifies the dependent tool" {
+    let s = Settings { allowed: .Some(["press", "wait"]) }
+    assert inspection_dependency(s) == "Include get_ui_tree in --tools to use press."
+}

@@ -1,0 +1,33 @@
+namespace tandem.core
+
+pub struct Spec {
+    name: str
+    title: str
+    description: str
+    fields: Vec<str>
+    kinds: Vec<str>
+}
+
+pub fn catalog() -> Vec<Spec> {
+    [
+        Spec { name: "open_folder", title: "Open Folder", description: "Show Downloads, Desktop, Documents or Home in Finder.", fields: ["folder"], kinds: ["string"] },
+        Spec { name: "create_note", title: "Create Note", description: "Create a new temporary plain text file and reveal it in Finder.", fields: ["text"], kinds: ["string"] },
+        Spec { name: "open_url", title: "Open URL", description: "Open an HTTPS URL in Safari after review.", fields: ["url"], kinds: ["string"] },
+        Spec { name: "list_apps", title: "List Apps", description: "List running regular applications.", fields: [], kinds: [] },
+        Spec { name: "open_app", title: "Open App", description: "Launch or activate an installed application by name.", fields: ["name"], kinds: ["string"] },
+        Spec { name: "get_ui_tree", title: "Get UI Tree", description: "Inspect the front window. Use the newest element IDs only.", fields: [], kinds: [] },
+        Spec { name: "press", title: "Press Element", description: "Press a control by Accessibility ID.", fields: ["id"], kinds: ["string"] },
+        Spec { name: "set_value", title: "Set Value", description: "Replace an editable value.", fields: ["id", "value"], kinds: ["string", "string"] },
+        Spec { name: "type_text", title: "Type Text", description: "Type literal text into the focused field.", fields: ["text"], kinds: ["string"] },
+        Spec { name: "key_combo", title: "Send Key Combination", description: "One US shortcut, e.g. cmd+n, cmd+shift+g, return.", fields: ["keys"], kinds: ["string"] },
+        Spec { name: "click_at", title: "Click at Position", description: "Fallback click in global screen points. Requires a fresh get_ui_tree after any change or scroll.", fields: ["x", "y"], kinds: ["integer", "integer"] },
+        Spec { name: "highlight", title: "Highlight Element", description: "Point to a recently inspected accessibility element without clicking or changing anything.", fields: ["id"], kinds: ["string"] },
+        Spec { name: "annotate", title: "Annotate Screen", description: "Add marks until cleared or the run ends. Use a recent element id or global x,y in points (primary top left, y down). Coordinate circles need width,height. Arrows start at from_x,from_y (optional for IDs). Labels require text. Set replace to discard prior marks.", fields: ["marks"], kinds: ["array"] },
+        Spec { name: "clear_annotations", title: "Clear Annotations", description: "Remove all teaching marks without changing the desktop.", fields: [], kinds: [] },
+        Spec { name: "scroll", title: "Scroll", description: "Scroll up, down, left or right by 1 to 50 lines. For a specific pane, supply its AXScrollArea id from the latest get_ui_tree. Omit id for ordinary front-window scrolling.", fields: ["amount", "direction"], kinds: ["integer", "string"] },
+        Spec { name: "screenshot", title: "Take Screenshot", description: "Inspect main display only when the UI tree is insufficient.", fields: [], kinds: [] },
+        Spec { name: "run_applescript", title: "Run AppleScript", description: "Run AppleScript with approval. Never use a shell.", fields: ["script"], kinds: ["string"] },
+        Spec { name: "wait", title: "Wait", description: "Pause for 1 to 5000 milliseconds.", fields: ["milliseconds"], kinds: ["integer"] },
+        Spec { name: "done", title: "Done", description: "Report the observed result, or explain the blocker.", fields: ["message"], kinds: ["string"] }
+    ]
+}

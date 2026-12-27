@@ -1,0 +1,86 @@
+namespace tandem.core
+
+pub fn one(s: str, choices: Vec<str>) -> bool { choices.contains(s) }
+pub fn q(s: str) -> str { std.json.encode(s) }
+pub fn parse(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+pub fn field(v: std.json.Value, key: str) -> std.json.Value { v.get(key) ?? .Null }
+pub fn has(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
+pub fn get(v: std.json.Value, key: str) -> str { field(v, key).as_str() ?? "" }
+pub fn integer(v: std.json.Value, key: str) -> i64 { field(v, key).as_i64() ?? -100001 }
+pub fn known(v: std.json.Value, keys: Vec<str>) -> bool {
+    if !v.is_object() { return false }
+    let n: u64 = 0
+    for k in keys { if has(v, k) { n += 1 } }
+    n == v.len()
+}
+
+pub struct Action {
+    name: str
+    args: std.json.Value
+    id: str = ""
+}
+pub struct Invalid { message: str = "Invalid tool arguments.", value: bool = false }
+
+pub fn spec_for(name: str) -> Spec fails { Invalid } {
+    for item in move catalog() {
+        if item.name == name { return item }
+    }
+    fail Invalid { message: "Unknown tool." }
+}
+
+pub fn Spec.schema(s: Spec) -> str {
+    let fields: Vec<str> = []
+    if s.name == "annotate" { return annotation_schema() }
+    for i in 0..s.fields.len() {
+        fields.push("${q(s.fields[i])}:{\"type\":${q(s.kinds[i])}}")
+    }
+    if s.name == "scroll" {
+        fields.push(r#""id":{"type":"string","pattern":"^e[1-9][0-9]{0,5}$"}"#)
+    }
+    "{\"type\":\"object\",\"properties\":{${std.text.join(fields, ",")}},\"required\":${std.json.encode(s.fields)},\"additionalProperties\":false}"
+}
+
+pub fn Spec.function(s: Spec) -> str {
+    "{\"type\":\"function\",\"function\":{\"name\":${q(s.name)},\"description\":${q(s.description)},\"parameters\":${s.schema()}}}"
+}
+
+pub fn valid_id(s: str) -> bool {
+    if !s.starts_with("e") || s.len() < 2 || s.len() > 7 || s.byte(1) == 48 { return false }
+    for i in 1..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+
+pub fn decode(name: str, raw: str) -> Action fails { Invalid } {
+    let spec = spec_for(name)?
+    if raw.len() > 16384 { fail Invalid { message: "Tool arguments must fit in 16384 bytes.", value: true } }
+    let a = parse(raw)
+    if name == "annotate" {
+        if !valid_marks(a) { fail Invalid { message: "Provide 1 to 12 valid marks and optional replace.", value: true } }
+    } else {
+        let scroll_id = name == "scroll" && has(a, "id")
+        if !a.is_object() || a.len() != spec.fields.len() + (if scroll_id { 1 } else { 0 }) { fail Invalid {} }
+        if scroll_id {
+            if !field(a, "id").is_str() { fail Invalid {} }
+            if !valid_id(get(a, "id")) { fail Invalid { message: "Use a recent AXScrollArea id such as e2.", value: true } }
+        }
+        for i in 0..spec.fields.len() {
+            let k = spec.fields[i]
+            let v = field(a, k)
+            if spec.kinds[i] == "string" {
+                let .Some(s) = v.as_str() else { fail Invalid {} }
+                if s.contains("\0") { fail Invalid { message: "$k cannot contain NUL characters.", value: true } }
+            } else {
+                let .Some(n) = v.as_i64() else { fail Invalid {} }
+                let low: i64 = if k == "amount" || k == "milliseconds" { 1 } else { -100000 }
+                let high: i64 = if k == "amount" { 50 } else if k == "milliseconds" { 5000 } else { 100000 }
+                if n < low || n > high { fail Invalid { message: "$k must be between $low and $high.", value: true } }
+            }
+        }
+        if name == "scroll" && !direction(get(a, "direction")) {
+            fail Invalid { message: "Use up, down, left or right for direction.", value: true }
+        }
+    }
+    Action { name: name.clone(), args: a }
+}
+
+pub fn direction(word: str) -> bool { one(word, ["up", "down", "left", "right"]) }

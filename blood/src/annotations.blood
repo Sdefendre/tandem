@@ -1,0 +1,74 @@
+namespace tandem.core
+
+priv fn annotation_schema() -> str {
+    let xy = r#"{"type":"number","minimum":-100000,"maximum":100000}"#
+    let size = r#"{"type":"number","minimum":1,"maximum":8192}"#
+    let color = r##"{"type":"string","pattern":"^#[0-9A-Fa-f]{3}([0-9A-Fa-f]{3})?$"}"##
+    let fields = r#""kind":{"type":"string","enum":["circle","arrow","label"]},"id":{"type":"string","pattern":"^e[1-9][0-9]{0,5}$"},"text":{"type":"string","minLength":1,"maxLength":64}"#
+    fields.push(",\"x\":$xy,\"y\":$xy,\"from_x\":$xy,\"from_y\":$xy,\"width\":$size,\"height\":$size,\"text_color\":$color,\"background_color\":$color")
+    "{\"type\":\"object\",\"required\":[\"marks\"],\"additionalProperties\":false,\"properties\":{\"replace\":{\"type\":\"boolean\",\"default\":false},\"marks\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":12,\"items\":{\"type\":\"object\",\"required\":[\"kind\"],\"additionalProperties\":false,\"properties\":{$fields}}}}}"
+}
+
+priv fn valid_color(s: str) -> bool {
+    if !s.starts_with("#") || (s.len() != 4 && s.len() != 7) { return false }
+    for i in 1..s.len() { if !std.text.is_ascii_hexdigit(s.byte(i)) { return false } }
+    true
+}
+
+priv fn point(m: std.json.Value, key: str) -> f64 { field(m, key).as_f64() ?? 100001.0 }
+priv fn valid_mark(m: std.json.Value) -> bool {
+    if !known(m, ["kind", "id", "x", "y", "from_x", "from_y", "width", "height", "text", "text_color", "background_color"]) { return false }
+    let kind = get(m, "kind")
+    if !one(kind, ["circle", "arrow", "label"]) { return false }
+    let text = get(m, "text")
+    if has(m, "text") || kind == "label" {
+        if text.trim().is_empty() { return false }
+        let n: u64 = 0
+        for c in text.chars() {
+            n += 1
+            if n > 64 || c < 32 || (c >= 127 && c <= 159) || c == 8232 || c == 8233 { return false }
+        }
+    }
+    for k in ["text_color", "background_color"] {
+        if has(m, k) && (text.is_empty() || !valid_color(get(m, k))) { return false }
+    }
+    let by_id = has(m, "id")
+    if by_id && !valid_id(get(m, "id")) { return false }
+    let from = has(m, "from_x") || has(m, "from_y")
+    if from && kind != "arrow" { return false }
+    if !by_id && kind == "arrow" && !from { return false }
+    for k in ["x", "y", "from_x", "from_y"] {
+        let required = if k.starts_with("from") { from } else { !by_id }
+        if has(m, k) != required { return false }
+        if required && !(point(m, k) >= -100000.0 && point(m, k) <= 100000.0) { return false }
+    }
+    if from && !by_id && point(m, "x") == point(m, "from_x") && point(m, "y") == point(m, "from_y") { return false }
+    for k in ["width", "height"] {
+        if has(m, k) != (!by_id && kind == "circle") { return false }
+        if has(m, k) {
+            let n = point(m, k)
+            let axis = if k == "width" { "x" } else { "y" }
+            if !(n >= 1.0 && n <= 8192.0 && point(m, axis) + n <= 100000.0) { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_marks(a: std.json.Value) -> bool {
+    if !known(a, ["marks", "replace"]) || (has(a, "replace") && !field(a, "replace").is_bool()) { return false }
+    let marks = field(a, "marks")
+    if !marks.is_array() || marks.len() < 1 || marks.len() > 12 { return false }
+    for i in 0..marks.len() {
+        if !valid_mark(marks.at(i) ?? .Null) { return false }
+    }
+    true
+}
+
+pub fn updated_marks(current: Vec<std.json.Value>, a: std.json.Value) -> Vec<std.json.Value> fails { Invalid } {
+    if !valid_marks(a) { fail Invalid {} }
+    let marks = field(a, "marks")
+    let out: Vec<std.json.Value> = if field(a, "replace").as_bool() ?? false { [] } else { current.clone() }
+    if out.len() + marks.len() > 12 { fail Invalid { message: "Clear or replace the existing marks.", value: true } }
+    for i in 0..marks.len() { out.push(marks.at(i) ?? .Null) }
+    out
+}
