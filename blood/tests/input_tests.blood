@@ -27,3 +27,9 @@ test "AnnotationTests arrow targets the center and missing frames fail" {
     assert number(resolved, "x") == 72.0 && number(resolved, "y") == 36.0
     assert number(resolved, "from_x") == 4.0 && position(mark, .Null).is_null()
 }
+
+test "DesktopFeedbackTests flash ring preserves the complete target rectangle" {
+    let rect = tandem.core.parse(r#"{"x":37,"y":23,"width":108,"height":34}"#)
+    let mark = position(tandem.core.parse(r#"{"kind":"circle","id":"e1"}"#),rect)
+    for key in ["x","y","width","height"] { assert number(mark,key) == number(rect,key) }
+}

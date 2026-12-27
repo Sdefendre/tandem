@@ -20,3 +20,12 @@ test "VisionBenchmarkTests remote and malformed samples fail before review" {
     assert (try options(["vision-bench","--max-edges","63"])).is_err()
     assert (try options(["vision-bench","--frames","101"])).is_err()
 }
+
+test "VisualProbeTests model request encodes a synthetic JPEG without retaining it" {
+    let s = tandem.core.Settings { live:true, vision:true }
+    let c = tandem.core.Chat.start(s,"Read the three digits.",[])?
+    c.image = "/9j/2Q=="
+    assert c.body(s).contains("data:image/jpeg;base64,/9j/2Q==")
+    c.record(tandem.core.decode("list_apps","{}")?)
+    assert !c.body(s).contains("/9j/2Q==")
+}

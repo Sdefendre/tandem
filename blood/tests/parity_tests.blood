@@ -1,0 +1,27 @@
+namespace tandem.core
+
+// Deterministic counterparts to the opt-in Skydive desktop probes. Exercise
+// real routing, review and frame policy without acting on the user's Mac.
+test "SkydiveParityEvalTests changed frames, target loss and safe recovery" {
+    let frames = Frames {}
+    let image = Vec.filled<u8>(4096,16)
+    assert frames.select(image,1)
+    assert !frames.select(image,2)
+    for i in 0..8 { for j in 0..8 { image[i*64+j] = 128 } }
+    assert frames.select(image,3)
+    provide { Harness } {
+        let lost = play("press Save",Settings {},Scenario { switch_target: true })
+        assert lost.failed && Probe.state().called.is_empty()
+        let retry = play("press Save",Settings {},Scenario {})
+        assert !retry.failed && Probe.state().called == ["press"] && Probe.state().reviewed == 1
+    }
+}
+test "SkydiveParityEvalTests stop and steering supersede unexecuted input" {
+    provide { Harness } {
+        let stopped = play("write a sentence", Settings {},Scenario { plans:[typing()],stop_on_review:true })
+        assert stopped.failed && Probe.state().called.is_empty()
+        let changed = play("write a sentence", Settings {},Scenario { plans:[typing(),done()],correction:"Actually never mind" })
+        assert Probe.state().called.is_empty() && Probe.state().history.contains("never mind")
+        assert !changed.failed
+    }
+}

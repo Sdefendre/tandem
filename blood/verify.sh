@@ -23,6 +23,12 @@ clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework App
     -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework Speech \
     -framework AVFoundation -framework EventKit -framework Security -framework LocalAuthentication \
     native/*.m tests/blackout.m -o "$out/blackout"
+clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework AppKit \
+    -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework Speech \
+    -framework AVFoundation -framework EventKit -framework Security -framework LocalAuthentication \
+    native/bridge.m native/transport.m native/overlay.m tests/probes.m -o "$out/blood-probes"
+"$out/blood-probes"
+python3 tests/prefetch.py "$out/blood-probes"
 "$out/blackout"
 answer="$(printf 'return 6 * 7' | "$out/TandemScriptBlood")"
 test "$answer" = '42'
