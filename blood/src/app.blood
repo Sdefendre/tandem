@@ -35,12 +35,31 @@ pub struct Model {
 pub fn settings(request: std.json.Value) -> tandem.core.Settings {
     let s = tandem.core.Settings {
         model: tandem.core.get(request, "model"),
-        base_url: tandem.core.get(request, "base"),
+        base_url: tandem.core.field(request, "base").as_str() ?? tandem.core.get(request, "baseURL"),
+        instructions: tandem.core.get(request, "instructions"),
         vision: tandem.core.field(request, "vision").as_bool() ?? false,
-        speak: tandem.core.field(request, "speak").as_bool() ?? false
+        live: tandem.core.field(request, "liveVision").as_bool() ?? false,
+        streaming: tandem.core.field(request, "streaming").as_bool() ?? (tandem.core.field(request, "stream").as_bool() ?? true),
+        speak: tandem.core.field(request, "speak").as_bool() ?? (tandem.core.field(request, "speakReplies").as_bool() ?? false)
+    }
+    let steps = tandem.core.integer(request, "maxSteps")
+    if steps >= 1 && steps <= 100 { s.max_steps = steps.to_u64() }
+    let timeout = tandem.core.integer(request, "timeoutSeconds")
+    if timeout >= 1 && timeout <= 1800 { s.timeout = timeout.to_u64() }
+    let tools = tandem.core.field(request, "allowedTools")
+    if !tools.is_null() {
+        let names: Vec<str> = []
+        if tools.is_array() {
+            for i in 0..tools.len() { names.push((tools.at(i) ?? .Null).as_str() ?? "") }
+        }
+        s.allowed = .Some(names)
     }
     if tandem.core.field(request, "guide").as_bool() ?? false {
-        s.allowed = .Some(["list_apps", "get_ui_tree", "screenshot", "wait", "highlight", "annotate", "clear_annotations"])
+        let names: Vec<str> = []
+        for tool in ["list_apps", "get_ui_tree", "screenshot", "wait", "highlight", "annotate", "clear_annotations"] {
+            if s.permits(tool) { names.push(tool.clone()) }
+        }
+        s.allowed = .Some(names)
     }
     s
 }
@@ -132,7 +151,9 @@ pub fn main() -> u8 {
             tandem.mac.Bridge.clear()
             if tandem.mac.Bridge.cancelled() != 0 { queue.cancel() }
             Panel.finish(result.text, std.text.join(queue.drain(), " "), if result.failed { 1 } else { 0 })
-            if !result.failed && settings(request).speak { Panel.speak(result.text) }
+            if !result.failed && settings(request).speak {
+                Panel.speak(std.json.encode(tandem.core.sentences(result.text)))
+            }
             tandem.mac.Bridge.setup(0)
         }
         0

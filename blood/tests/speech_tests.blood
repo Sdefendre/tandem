@@ -1,0 +1,65 @@
+namespace tandem.core
+
+test "SpokenRepliesTests sentences preserve labels and omit fenced code" {
+    let reply = "# **Results**\n- Open [the _report_](https://example.org/report). Is it ready?\n- Run `swift test`   now!\n```swift\nprint(\"This must stay silent.\")\n```\nVersion 3.14 is ready. Next step."
+    assert sentences(reply) == ["Results", "Open the report.", "Is it ready?", "Run swift test now!", "Version 3.14 is ready.", "Next step."]
+}
+test "SpokenRepliesTests silent content" {
+    for text in ["", "  \n ", "...?!", "---", "```\nonly code\n```", "~~~swift\nunfinished"] {
+        assert sentences(text).is_empty()
+    }
+}
+test "SpokenRepliesTests legacy settings keep their values with speech off" {
+    let old = parse(r#"{"baseURL":"http://localhost:8000","model":"old","instructions":"brief","maxSteps":5,"timeoutSeconds":60,"vision":true,"stream":false}"#)
+    let s = tandem.app.settings(old)
+    assert !s.speak && s.model == "old" && s.vision && !s.streaming
+    assert s.max_steps == 5 && s.timeout == 60 && s.base_url == "http://localhost:8000"
+}
+
+priv fn speech_edges(mut e: Endpoint, count: u64, rms: f64) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..count { if e.sample(rms, 0.02) { indices.push(i+1) } }
+    indices
+}
+
+test "SpeechEndpointTests default and configured silence windows" {
+    let windows: Vec<f64> = [-0.001, 0.0, 0.350, 0.450, 0.600, 0.700, 0.701]
+    let frames: Vec<u64> = [18, 18, 18, 23, 30, 35, 35]
+    for i in 0..windows.len() {
+        let e = Endpoint { window: windows[i] }
+        e.transcript("Show tomorrow")
+        assert speech_edges(mut e, 50, 0.0) == [frames[i]]
+    }
+}
+test "SpeechEndpointTests incomplete clause across a half second pause" {
+    for tail in ["AND.", "or", "but", "so", "um", "Uh", "the", "to", "Monday,", "next…", "next..."] {
+        let e = Endpoint {}
+        e.transcript("Show me $tail")
+        assert speech_edges(mut e, 25, 0.0).is_empty()
+        assert speech_edges(mut e, 5, 0.08).is_empty()
+        e.transcript("Show me tomorrow")
+        assert speech_edges(mut e, 40, 0.0) == [20]
+    }
+}
+test "SpeechEndpointTests late cue extends the current pause" {
+    let e = Endpoint {}
+    e.transcript("Open the calendar")
+    assert speech_edges(mut e, 19, 0.0).is_empty()
+    e.transcript("Open the calendar and")
+    assert speech_edges(mut e, 30, 0.0) == [16]
+}
+test "SpeechEndpointTests revised complete phrase releases pause guard" {
+    let e = Endpoint {}
+    e.transcript("Open the")
+    assert speech_edges(mut e, 15, 0.0).is_empty()
+    e.transcript("Open the calendar")
+    assert speech_edges(mut e, 30, 0.0) == [5]
+}
+test "SpeechEndpointTests unchanged transcript doesn't override real audio" {
+    let e = Endpoint { window: 0.7 }
+    e.transcript("Open Calendar")
+    assert speech_edges(mut e, 100, 0.08).is_empty()
+    assert speech_edges(mut e, 30, 0.001).is_empty()
+    assert speech_edges(mut e, 4, 0.025).is_empty()
+    assert speech_edges(mut e, 100, 0.0005) == [35]
+}

@@ -1,0 +1,58 @@
+namespace tandem.core
+
+// Speech never reads fenced code or link destinations. Keep punctuation in
+// the sentences handed to the synthesizer, including decimal points.
+priv fn spoken_line(line: str) -> str {
+    let text = ""
+    let skip: u64 = 0
+    let label = false
+    for c in line.chars() {
+        if skip > 0 {
+            if c == 40 { skip += 1 }
+            if c == 41 { skip -= 1 }
+        } else if label && c == 40 { skip = 1 }
+        else if c != 91 && c != 93 && c != 42 && c != 95 && c != 96 {
+            if c == 32 || c == 9 {
+                if !text.is_empty() && !text.ends_with(" ") { text.push(" ") }
+            } else { text.push_char(c) }
+        }
+        label = c == 93
+    }
+    text.trim()
+}
+
+priv fn audible(part: str) -> bool {
+    for c in part.chars() { if c > 127 || std.text.is_ascii_alnum(c.to_u8()) { return true } }
+    false
+}
+
+pub fn sentences(reply: str) -> Vec<str> {
+    let result: Vec<str> = []
+    let fence = ""
+    for row in redact(reply).split("\n") {
+        let line = row.trim()
+        if !fence.is_empty() {
+            if line.starts_with(fence) && line[fence.len()..line.len()].trim().is_empty() { fence = "" }
+            continue
+        }
+        if line.starts_with("~~~") || line.starts_with("```") {
+            let n: u64 = 3
+            while n < line.len() && line.byte(n) == line.byte(0) { n += 1 }
+            fence = line[0..n].clone()
+            continue
+        }
+        if row.starts_with("    ") || row.starts_with("\t") { continue }
+        while line.starts_with("#") || line.starts_with(">") { line = line[1..line.len()].trim() }
+        for p in ["- ", "+ ", "* "] { if line.starts_with(p) { line = line[2..line.len()].trim() } }
+        let s = spoken_line(line)
+        let start: u64 = 0
+        for i in 0..s.len() {
+            let b = s.byte(i)
+            if i+1 < s.len() && !((b == 46 || b == 33 || b == 63) && s.byte(i+1) == 32) { continue }
+            let part = s[start..i+1].trim()
+            if audible(part) { result.push(part) }
+            start = i+1
+        }
+    }
+    result
+}

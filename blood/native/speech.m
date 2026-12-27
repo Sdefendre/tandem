@@ -27,10 +27,14 @@ void TDStopSpeech(void) {
 void tandem_speak(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
         TDQuiet();
-        NSString *text = TDString(bytes, length);
-        if (!text.length || active || TDStopped()) return;
-        if (!voice) voice = [AVSpeechSynthesizer new];
-        [voice speakUtterance:[AVSpeechUtterance speechUtteranceWithString:text]];
+        NSArray *sentences = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:length]
+                                                             options:0 error:nil];
+        if (![sentences isKindOfClass:NSArray.class] || active || TDStopped()) return;
+        for (NSString *text in sentences) {
+            if (![text isKindOfClass:NSString.class] || !text.length) continue;
+            if (!voice) voice = [AVSpeechSynthesizer new];
+            [voice speakUtterance:[AVSpeechUtterance speechUtteranceWithString:text]];
+        }
     }
 }
 
