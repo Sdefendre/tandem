@@ -1,0 +1,51 @@
+namespace tandem.app
+
+// Empty target is used by the choice dialog, which never dispatches input.
+priv fn hear(target: str) -> str needs { Panel, tandem.mac.Bridge, std.sys.Clock } {
+    if Panel.listen() == 0 { return "" }
+    defer Panel.silence()
+    let mic = Microphone {}
+    let start = std.sys.Clock.now()
+    let next_check = start
+    while tandem.mac.Bridge.cancelled() == 0 {
+        let now = std.sys.Clock.now()
+        if now-start > 30000000000 { break }
+        if !target.is_empty() && now >= next_check {
+            if tandem.mac.read(tandem.mac.Bridge.target(1)) != target { break }
+            next_check = now+500000000
+        }
+        let packet = tandem.core.parse(tandem.mac.read(Panel.speech_packet()))
+        if !packet.is_object() { continue }
+        if tandem.core.get(packet,"kind") == "final" { return tandem.core.get(packet,"text") }
+        if mic.feed(packet) { Panel.end_dictation(mic.session) }
+    }
+    ""
+}
+
+pub fn arrow_keys(text: str) -> Option<Vec<u16>> {
+    let phrase = std.text.lower(tandem.core.strip_end(text.trim()))
+    if tandem.core.one(phrase, ["", "stop", "cancel", "never mind", "nevermind"]) { return .None }
+    let codes: Vec<u16> = []
+    for direction in tandem.core.arrows(phrase) {
+        let code = tandem.mac.key_code(direction)?
+        codes.push(code)
+    }
+    .Some(codes)
+}
+
+priv fn voice_arrows() -> str needs { Panel, tandem.mac.Bridge, std.sys.Clock } {
+    let target = tandem.mac.read(tandem.mac.Bridge.target(1))
+    if target.is_empty() { return "Focus a nonsecure control in another app and check Accessibility." }
+    Panel.append("Voice Arrows · ${tandem.core.reveal(target)} · Say directions or stop.")
+    while tandem.mac.Bridge.cancelled() == 0 {
+        let .Some(codes) = arrow_keys(hear(target)) else { break }
+        if codes.is_empty() { Panel.append("Ignored. Say only directions."); continue }
+        for i in 0..codes.len() {
+            if i > 0 && tandem.mac.Bridge.pause(80) == 0 { break }
+            if tandem.mac.Bridge.cancelled() != 0 || tandem.mac.read(tandem.mac.Bridge.target(1)) != target ||
+                tandem.mac.Bridge.key(codes[i],0) == 0 { return "Voice Arrows stopped. Check focus and permissions." }
+            Panel.append("Sent ${["←","→","↓","↑"][codes[i].to_u64()-123]}")
+        }
+    }
+    "Voice Arrows stopped. Check microphone and speech permissions if no command was heard."
+}

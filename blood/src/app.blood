@@ -1,6 +1,9 @@
 namespace tandem.app
 
 pub extern service Panel {
+    fn listen() -> u8 = "tandem_listen";
+    fn speech_packet() -> u64 = "tandem_speech_packet";
+    fn silence() = "tandem_silence";
     fn catalog() -> u64 = "tandem_catalog";
     fn choose(names: [u8]) -> i64 = "tandem_choose";
     fn open(hidden: u8) -> u8 = "tandem_panel";
@@ -171,6 +174,12 @@ pub fn main() -> u8 {
             if !request.is_object() { break }
             if tandem.core.get(request, "kind") == "audio" {
                 if mic.feed(request) { Panel.end_dictation(mic.session) }
+                continue
+            }
+            if tandem.core.get(request, "kind") == "arrows" {
+                let report = voice_arrows()
+                Panel.finish(report, "", 0)
+                tandem.mac.Bridge.setup(0)
                 continue
             }
             if tandem.core.get(request, "kind") == "key" { edit(request); continue }

@@ -68,3 +68,10 @@ test "VoiceTests no spoken words cannot finish a draft" {
     assert !mic.feed(tandem.core.parse(r#"{"session":1,"rms":0.0,"duration":0.9}"#))
     assert !mic.feed(tandem.core.parse(r#"{"session":0,"text":"stale","rms":0.0,"duration":0.9}"#))
 }
+
+test "VoiceTests arrows convert whole final phrases only, stop and ignore are distinct" {
+    assert arrow_keys("Left then right, down and up.") == .Some([123,124,125,126])
+    assert arrow_keys("left and delete") == .Some([])
+    assert arrow_keys("right right right right right right right right right") == .Some([])
+    for text in ["Stop.", "cancel", "Never mind!", ""] { assert arrow_keys(text).is_none() }
+}

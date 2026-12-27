@@ -1,6 +1,6 @@
 namespace tandem.mac
 
-priv fn key_code(name: str) -> Option<u16> {
+pub fn key_code(name: str) -> Option<u16> {
     if name == "a" { return .Some(0) }
     if name == "s" { return .Some(1) }
     if name == "d" { return .Some(2) }

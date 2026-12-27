@@ -20,7 +20,7 @@ void TDQuiet(void);
 @property(nonatomic) NSStatusItem *item;
 @property(nonatomic) NSTimeInterval lastEscape;
 @property(nonatomic) NSTextField *draft, *status, *base, *model;
-@property(nonatomic) NSButton *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
+@property(nonatomic) NSButton *arrows, *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
 @property(nonatomic) NSTextView *trail;
 @property(nonatomic) NSDictionary *pending;
 @property(nonatomic) NSMutableArray<NSString *> *corrections;
@@ -36,7 +36,7 @@ bool TDIsApp(void) { return controller != nil; }
     if (NSApp.modalWindow) return;
     if (self.running) {
         [self.panel orderFrontRegardless];
-        if (sender == nil) [self dictate:nil];
+        if (sender == nil && self.mic.enabled) [self dictate:nil];
     } else if (self.panel.visible) {
         TDQuiet();
         TDStopSpeech();
@@ -135,7 +135,8 @@ bool TDIsApp(void) { return controller != nil; }
     self.revise = [self button:@"Stop and revise" action:@selector(revise:) x:365 y:296 width:200];
     self.stop.enabled = self.revise.enabled = NO;
     NSScrollView *scroll = [NSTextView scrollableTextView];
-    scroll.frame = NSMakeRect(20,72,544,212);
+    scroll.frame = NSMakeRect(20,108,544,176);
+    self.arrows = [self button:@"Voice Arrows" action:@selector(arrowMode:) x:16 y:68 width:132];
     self.trail = scroll.documentView;
     self.trail.editable = NO;
     self.trail.richText = NO;
@@ -155,6 +156,17 @@ bool TDIsApp(void) { return controller != nil; }
     [self.trail scrollRangeToVisible:NSMakeRange(self.trail.string.length,0)];
 }
 - (void)dictate:(id)sender { TDDictate(self.draft, self.status, self.mic, !self.running); }
+- (void)arrowMode:(id)sender {
+    if (self.running || self.pending || self.guide.state == NSControlStateValueOn) return;
+    TDStopSpeech();
+    TDQuiet();
+    self.mic.title = @"Dictate";
+    self.pending = @{@"kind":@"arrows"};
+    [self setBusy:YES];
+    self.mic.enabled = self.run.enabled = self.draft.enabled = self.revise.enabled = NO;
+    [self.panel makeFirstResponder:nil];
+    [self.panel resignKeyWindow];
+}
 - (void)edit:(id)sender {
     if (!self.running) self.pending = @{@"kind":@"key", @"base":self.base.stringValue};
 }
@@ -190,6 +202,8 @@ bool TDIsApp(void) { return controller != nil; }
         if (!self.hidden) [self.hud orderFrontRegardless];
     } else [self.hud orderOut:nil];
     self.stop.enabled = self.revise.enabled = busy;
+    self.arrows.enabled = !busy;
+    self.mic.enabled = self.run.enabled = self.draft.enabled = YES;
     self.base.enabled = self.model.enabled = self.vision.enabled = self.guide.enabled = self.key.enabled = !busy;
     self.run.title = busy ? @"Correct" : @"Run";
     self.draft.placeholderString = busy ? @"Type or dictate a correction" : @"Ask Tandem to do something on this Mac";

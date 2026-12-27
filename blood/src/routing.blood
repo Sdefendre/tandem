@@ -8,7 +8,7 @@ pub fn words(s: str) -> Vec<str> {
     result
 }
 
-priv fn strip_end(s: str) -> str {
+pub fn strip_end(s: str) -> str {
     let t = s.trim()
     while t.ends_with(".") || t.ends_with("!") || t.ends_with("?") { t = t[0..t.len()-1].trim() }
     t

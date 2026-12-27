@@ -12,6 +12,8 @@ static BOOL tapped, active;
 // Only levels and durations cross into Blood. Audio stays in Apple's on-device recognizer.
 static NSMutableArray<NSDictionary *> *levels;
 static NSString *hypothesis;
+static NSString *commandResult;
+static NSUInteger commandSession;
 
 uint64_t TDAudioPacket(void) {
     if (!levels.count) return 0;
@@ -139,6 +141,7 @@ void TDDictate(NSTextField *draft, NSTextField *status, NSButton *button, BOOL m
                 if (hypothesis.length) draft.stringValue = [prefix stringByAppendingString:hypothesis];
             }
             if (error || result.final) {
+                if (commandSession == generation && !error) commandResult = [hypothesis copy];
                 TDStopSpeech();
                 button.title = @"Dictate";
                 status.stringValue = error ? @"Recognition stopped. Check the draft." : @"Review your draft before submitting.";
@@ -153,4 +156,30 @@ void TDDictate(NSTextField *draft, NSTextField *status, NSButton *button, BOOL m
     active = YES;
     button.title = @"End mic";
     status.stringValue = @"Listening on device…";
+}
+
+// Command sessions have a private draft and never update the request editor.
+// Only a final, successful recognition can produce an executable phrase.
+uint8_t tandem_listen(void) {
+    @autoreleasepool {
+        if (active || TDStopped() ||
+            [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized ||
+            SFSpeechRecognizer.authorizationStatus != SFSpeechRecognizerAuthorizationStatusAuthorized) return 0;
+        commandResult = nil;
+        TDDictate([NSTextField textFieldWithString:@""], [NSTextField labelWithString:@""], [NSButton new], YES);
+        commandSession = epoch;
+        return active;
+    }
+}
+uint64_t tandem_speech_packet(void) {
+    @autoreleasepool {
+        TDPump(.015);
+        if (active && epoch == commandSession) return TDAudioPacket();
+        return TDReply(@{@"kind":@"final", @"text":commandResult ?: @""});
+    }
+}
+void tandem_silence(void) {
+    TDStopSpeech();
+    commandResult = nil;
+    commandSession = 0;
 }
