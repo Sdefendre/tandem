@@ -4,6 +4,7 @@ pub extern service Panel {
     fn catalog() -> u64 = "tandem_catalog";
     fn choose(names: [u8]) -> i64 = "tandem_choose";
     fn open(hidden: u8) -> u8 = "tandem_panel";
+    fn shortcuts() -> u8 = "tandem_shortcuts";
     fn request() -> u64 = "tandem_next_request";
     fn correction() -> u64 = "tandem_correction";
     fn append(line: [u8]) = "tandem_event";
@@ -108,12 +109,19 @@ priv fn edit(request: std.json.Value) needs { Panel } {
     if result == 1 { Panel.append("Keychain updated.") }
 }
 
+pub fn binding_notice(result: u8) -> str {
+    if result == 1 { return "⌃⌥Space shows or hides the panel. Press Esc twice to stop a run." }
+    if result == 2 { return "⌃⌥Space is unavailable. No shortcut is active." }
+    "Could not install the shortcut handler. No shortcut is active."
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, tandem.mac.Bridge, Panel, PanelFront, Keyed, tandem.mac.MacDesktop } {
         let smoke = std.os.args() == ["--smoke"]
         tandem.mac.Bridge.setup(0)
         if Panel.open(if smoke { 1 } else { 0 }) != 1 { return 1 }
         if smoke { return 0 }
+        Panel.append(binding_notice(Panel.shortcuts()))
         let model = Model {}
         while true {
             let request = tandem.core.parse(tandem.mac.read(Panel.request()))

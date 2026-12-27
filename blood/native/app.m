@@ -1,4 +1,6 @@
 #import "bridge.h"
+#import <Carbon/Carbon.h>
+#import <unistd.h>
 
 void TDDictate(NSTextField *, NSTextField *, NSButton *);
 void TDStopSpeech(void);
@@ -12,6 +14,10 @@ void TDQuiet(void);
 
 @interface TDController : NSObject <NSWindowDelegate>
 @property(nonatomic) TDPanel *panel;
+@property(nonatomic) NSPanel *hud;
+@property(nonatomic) NSTextField *activity;
+@property(nonatomic) NSStatusItem *item;
+@property(nonatomic) NSTimeInterval lastEscape;
 @property(nonatomic) NSTextField *draft, *status, *base, *model;
 @property(nonatomic) NSButton *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
 @property(nonatomic) NSTextView *trail;
@@ -25,6 +31,58 @@ static TDController *controller;
 bool TDIsApp(void) { return controller != nil; }
 
 @implementation TDController
+- (void)toggle:(id)sender {
+    if (NSApp.modalWindow) return;
+    if (self.running) {
+        [self.panel orderFrontRegardless];
+        if (sender == nil) [self dictate:nil];
+    } else if (self.panel.visible) {
+        TDQuiet();
+        TDStopSpeech();
+        self.mic.title = @"Dictate";
+        [self.panel orderOut:nil];
+    } else {
+        [self.panel makeKeyAndOrderFront:nil];
+        [self.panel makeFirstResponder:self.draft];
+    }
+}
+- (void)escape:(NSEvent *)event {
+    if (event.keyCode != kVK_Escape || event.isARepeat || !event.CGEvent ||
+        CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID) == getpid()) return;
+    TDStopSpeech();
+    self.mic.title = @"Dictate";
+    if (self.lastEscape && event.timestamp - self.lastEscape <= 1) {
+        self.lastEscape = 0;
+        if (self.running) [self stop:nil];
+        else TDQuiet();
+    } else self.lastEscape = event.timestamp;
+}
+- (void)buildHUD {
+    self.hud = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,302,46)
+        styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+        backing:NSBackingStoreBuffered defer:NO];
+    self.hud.floatingPanel = YES;
+    self.hud.level = NSFloatingWindowLevel;
+    self.hud.hidesOnDeactivate = NO;
+    self.hud.opaque = NO;
+    self.hud.backgroundColor = NSColor.clearColor;
+    self.hud.movableByWindowBackground = YES;
+    self.hud.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    NSVisualEffectView *body = [[NSVisualEffectView alloc] initWithFrame:self.hud.contentView.bounds];
+    body.material = NSVisualEffectMaterialHUDWindow;
+    body.state = NSVisualEffectStateActive;
+    body.wantsLayer = YES;
+    body.layer.cornerRadius = 23;
+    body.layer.masksToBounds = YES;
+    self.hud.contentView = body;
+    self.activity = [NSTextField labelWithString:@"Working…"];
+    self.activity.frame = NSMakeRect(18,13,193,20);
+    self.activity.lineBreakMode = NSLineBreakByTruncatingTail;
+    [body addSubview:self.activity];
+    NSButton *stop = [NSButton buttonWithTitle:@"Stop" target:self action:@selector(stop:)];
+    stop.frame = NSMakeRect(213,7,78,32);
+    [body addSubview:stop];
+}
 - (NSButton *)button:(NSString *)title action:(SEL)action x:(int)x y:(int)y width:(int)width {
     NSButton *button = [NSButton buttonWithTitle:title target:self action:action];
     button.frame = NSMakeRect(x,y,width,32);
@@ -47,7 +105,9 @@ bool TDIsApp(void) { return controller != nil; }
     self.panel.hidesOnDeactivate = NO;
     self.panel.delegate = self;
     self.panel.level = NSFloatingWindowLevel;
+    self.panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
     [self.panel center];
+    [self buildHUD];
     self.corrections = [NSMutableArray array];
     self.status = [NSTextField labelWithString:@"Ready"];
     self.status.frame = NSMakeRect(20,389,232,23);
@@ -87,6 +147,7 @@ bool TDIsApp(void) { return controller != nil; }
     self.key = [self button:@"Key…" action:@selector(edit:) x:475 y:19 width:92];
 }
 - (void)append:(NSString *)line {
+    if (self.running) self.activity.stringValue = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSString *display = [line stringByAppendingString:@"\n"];
     [self.trail.textStorage appendAttributedString:[[NSAttributedString alloc] initWithString:display
         attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13], NSForegroundColorAttributeName:NSColor.labelColor}]];
@@ -120,6 +181,13 @@ bool TDIsApp(void) { return controller != nil; }
 }
 - (void)setBusy:(BOOL)busy {
     self.running = busy;
+    self.lastEscape = 0;
+    if (busy) {
+        NSRect screen = (self.panel.screen ?: NSScreen.mainScreen).visibleFrame;
+        [self.hud setFrameOrigin:NSMakePoint(NSMidX(screen)-151, NSMinY(screen)+20)];
+        self.activity.stringValue = @"Thinking…";
+        [self.hud orderFrontRegardless];
+    } else [self.hud orderOut:nil];
     self.stop.enabled = self.revise.enabled = busy;
     self.base.enabled = self.model.enabled = self.vision.enabled = self.guide.enabled = self.key.enabled = !busy;
     self.run.title = busy ? @"Correct" : @"Run";
@@ -127,6 +195,7 @@ bool TDIsApp(void) { return controller != nil; }
     self.status.stringValue = busy ? @"Working…" : @"Ready";
 }
 - (void)stop:(id)sender {
+    self.activity.stringValue = @"Stopping…";
     TDStopSpeech();
     TDQuiet();
     self.mic.title = @"Dictate";
@@ -137,6 +206,37 @@ bool TDIsApp(void) { return controller != nil; }
 - (void)windowWillClose:(NSNotification *)note { self.closing = YES; [self stop:nil]; }
 @end
 
+static OSStatus shortcut(EventHandlerCallRef next, EventRef event, void *context) {
+    EventHotKeyID key = {0};
+    if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(key), NULL, &key) ||
+        key.signature != 0x544e444d || key.id != 1) return eventNotHandledErr;
+    [controller toggle:nil];
+    return noErr;
+}
+uint8_t tandem_shortcuts(void) {
+    @autoreleasepool {
+        controller.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+        controller.item.button.title = @"Tandem";
+        controller.item.button.target = controller;
+        controller.item.button.action = @selector(toggle:);
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            [controller escape:event];
+            return event;
+        }];
+        if (AXIsProcessTrusted()) {
+            [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^(NSEvent *event) {
+                [controller escape:event];
+            }];
+        }
+        EventTypeSpec kind = {kEventClassKeyboard, kEventHotKeyPressed};
+        if (InstallEventHandler(GetApplicationEventTarget(), shortcut, 1, &kind, NULL, NULL)) return 0;
+        static EventHotKeyRef ref;
+        EventHotKeyID identifier = {0x544e444d,1};
+        if (RegisterEventHotKey(kVK_Space,controlKey | optionKey,identifier,GetApplicationEventTarget(),0,&ref) || !ref) return 2;
+        return 1;
+    }
+}
+
 uint8_t tandem_panel(uint8_t hidden) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -144,7 +244,7 @@ uint8_t tandem_panel(uint8_t hidden) {
         [NSApp finishLaunching];
         controller = [TDController new];
         [controller build];
-        if (!controller.panel || !controller.draft || !controller.trail) return 0;
+        if (!controller.panel || !controller.draft || !controller.trail || !controller.hud || !controller.activity) return 0;
         if (!hidden) [controller.panel makeKeyAndOrderFront:nil];
         return 1;
     }

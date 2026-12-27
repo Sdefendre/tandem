@@ -43,3 +43,14 @@ test "Guide offers still images only with explicit vision consent" {
     m.configure(vision)
     assert m.turns.is_empty()
 }
+
+test "HotKeyTests handler failure does not claim a key conflict" {
+    assert binding_notice(0).contains("handler")
+    assert !binding_notice(0).contains("unavailable")
+    assert binding_notice(0).contains("No shortcut is active")
+}
+test "HotKeyTests unavailable binding is never advertised as active" {
+    assert binding_notice(2).contains("No shortcut is active")
+    assert !binding_notice(2).contains("shows or hides")
+    assert binding_notice(1).contains("shows or hides")
+}
