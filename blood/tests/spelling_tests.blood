@@ -1,0 +1,31 @@
+namespace tandem.core
+
+test "NearbySpellingTests original spelling, numbers and boundaries" {
+    let hints = "_fetchData _fetchData GitHub PR_01_02 sam@example.com"
+    assert spelled("fetch data, get hub!",hints,"") == "_fetchData, GitHub!"
+    assert spelled("pr_01_02",hints,"") == "PR_01_02"
+    for text in ["pr_0102","pr_1_02","samn@example.org"] { assert spelled(text,hints,"") == text }
+}
+test "NearbySpellingTests exact ambiguity blocks fuzzy compounds" {
+    assert spelled("for wards","Forwards ForWards","") == "for wards"
+    assert spelled("for ward","Forward ForWardd","") == "for ward"
+    assert spelled("build index","BuildIndex build_index","") == "build index"
+}
+test "NearbySpellingTests apply token limit before deduplication" {
+    let labels = std.text.repeat("Label ",95)
+    assert spelled("fetch data","${labels}fetchData","") == "fetchData"
+    assert spelled("fetch data","${labels}Label fetchData","") == "fetch data"
+    let padded = "${std.text.repeat(" ",1990)}fetch data"
+    assert spelled(padded,"fetchData","").ends_with("fetchData")
+    assert spelled("$padded!","fetchData","") == "$padded!"
+}
+test "DeferredSpellingTests protect ordinary words and ambiguous names" {
+    for word in ["summarize the schedule","kaitlin","shoulder","replies","copied","verified"] {
+        assert spelled(word,"Katelyn Kaitlyn Shoulder Replies Copied Verified"," shoulder replies copied verified ") == word
+    }
+}
+test "DictationPreloadTests spelling uses complete nonsecure context" {
+    assert window([control("BuildIndex")]).nearby().contains("BuildIndex")
+    assert !window([Node { role:"AXTextField", secure:true, value:"HiddenValue" }]).nearby().contains("Hidden")
+    assert window([control("111-22-3333")]).nearby().is_empty()
+}

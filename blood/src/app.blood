@@ -1,6 +1,8 @@
 namespace tandem.app
 
 pub extern service Panel {
+    fn ordinary(text: [u8]) -> u64 = "tandem_ordinary";
+    fn pointer(check: u8) -> u64 = "tandem_pointer";
     fn routines() -> u64 = "tandem_routines";
     fn editor() -> u64 = "tandem_routine_edit";
     fn save_routine(draft: [u8]) -> u8 = "tandem_save_routine";
@@ -56,6 +58,7 @@ priv layer PanelFront: tandem.core.Front needs { Panel, tandem.mac.Bridge, std.s
 }
 
 pub struct Model {
+    preload: Preload = Preload {}
     clips: Clips = Clips {}
     router: tandem.core.Router = tandem.core.Router {}
     turns: Vec<tandem.core.Turn> = []
@@ -162,6 +165,8 @@ priv fn Model.submit(mut m: Model, request: std.json.Value, mut revisions: tande
     let s = settings(request)
     let goal = tandem.core.get(request, "goal")
     m.configure(s)
+    m.preload.apply(request, mut goal, mut s)
+    m.preload = Preload {}
     if clip_position(goal) is .Some(index) { m.clips.poll(); return m.clips.insert(index,s) }
     if tandem.core.one(tandem.core.single(goal), ["show clipboard history","open clipboard history"]) { return m.clips.menu(s) }
     if routine(goal,s) is .Some(result) { return result }
@@ -211,6 +216,9 @@ pub fn main() -> u8 {
                 continue
             }
             if tandem.core.get(request, "kind") == "audio" {
+                if (tandem.core.field(request,"preload").as_bool() ?? false) {
+                    model.preload.warm(request)
+                }
                 if mic.feed(request) { Panel.end_dictation(mic.session) }
                 continue
             }

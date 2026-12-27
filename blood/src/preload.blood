@@ -1,0 +1,74 @@
+namespace tandem.app
+
+pub struct Preload {
+    session: i64 = 0
+    stamp: u64 = 0
+    window: str = ""
+    context: str = ""
+    phrase: str = ""
+    hit: str = ""
+}
+
+pub fn pointing(text: str) -> str {
+    let w = tandem.core.words(tandem.core.strip_end(text))
+    let i = w.len()
+    while i > 0 {
+        i -= 1
+        let word = w[i].clone()
+        if i+1 < w.len() {
+            let next = w[i+1].clone()
+            if (tandem.core.one(word,["this","that"]) && tandem.core.one(next,["one","button","link","field","tab","item","icon","menu","checkbox"])) ||
+                (tandem.core.one(word,["right","over"]) && next == "here") { return "$word $next" }
+        }
+        if word == "this" && i > 0 && w[i-1] == "does" && i+2 == w.len() && w[i+1] == "do" { return word }
+        if !tandem.core.one(word,["this","here"]) || !(i+1 == w.len() || (i+2 == w.len() && w[i+1] == "please")) { continue }
+        let cues: Vec<str> = ["click","tap","press","select","open","use","choose","copy","paste","type","put","move","drop","look","at","on","to","is","explain","read"]
+        if i == 0 || cues.contains(w[i-1]) || (word == "here" && i >= 2 && w[i-1] == "it" && cues.contains(w[i-2])) { return word }
+    }
+    ""
+}
+
+pub fn Preload.warm(mut p: Preload, packet: std.json.Value) needs { Panel, tandem.mac.Bridge, tandem.core.Desktop } {
+    let session = tandem.core.integer(packet,"session")
+    if session <= 0 || session < p.session { return }
+    if p.session != session {
+        let tree = tandem.core.Desktop.local_tree()
+        p = Preload { session, window: tree.window.clone(), stamp: tandem.mac.Bridge.cache_epoch(), context: tree.nearby() }
+    }
+    let phrase = pointing(tandem.core.get(packet,"text"))
+    if phrase == p.phrase { return }
+    let extends = p.phrase == "this" && phrase.starts_with("this ")
+    p.phrase = phrase.clone()
+    if extends { return }
+    p.hit = ""
+    if !phrase.is_empty() && p.stamp != 0 && p.stamp == tandem.mac.Bridge.cache_epoch() {
+        p.hit = tandem.mac.read(Panel.pointer(0))
+    }
+}
+
+pub fn Preload.matches(p: Preload, session: i64, stamp: u64) -> bool {
+    session > 0 && p.session == session && stamp != 0 && stamp == p.stamp
+}
+
+pub fn Preload.apply(p: Preload, packet: std.json.Value, mut goal: str, mut s: tandem.core.Settings)
+    needs { Panel, tandem.mac.Bridge, tandem.core.Desktop } {
+    let endpoint = tandem.core.provider(s.base_url) ?? { return }
+    if !endpoint.loopback || !(tandem.core.field(packet,"preload").as_bool() ?? false) ||
+        !p.matches(tandem.core.integer(packet,"session"),tandem.mac.Bridge.cache_epoch()) { return }
+    if tandem.core.redact(goal) != goal || std.text.char_count(goal) > 2000 { return }
+    let ordinary = tandem.mac.read(Panel.ordinary(goal))
+    let corrected = tandem.core.spelled(goal,p.context,ordinary)
+    if corrected != goal && tandem.mac.Bridge.review("Use nearby spelling for this local request?\n${tandem.core.reveal(corrected)}",0) != 0 &&
+        tandem.mac.read(tandem.mac.Bridge.target(0)) == p.window {
+        // Restoring focus after an AppKit review invalidates the observer.
+        // Require the same spelling from freshly verified context.
+        let current = tandem.core.Desktop.local_tree()
+        if current.window == p.window && tandem.core.spelled(goal,current.nearby(),ordinary) == corrected { goal = corrected }
+    }
+    if !s.permits("get_ui_tree") || p.hit.is_empty() || p.phrase != pointing(goal) || tandem.mac.read(Panel.pointer(1)) != p.hit { return }
+    let hint = tandem.core.redact(p.hit)
+    if tandem.mac.Bridge.review("Include pointer context for '${p.phrase}' with this local request?\n${tandem.core.reveal(hint)}",0) != 0 &&
+        tandem.mac.read(tandem.mac.Bridge.target(0)) == p.window && tandem.mac.read(Panel.pointer(2)) == p.hit {
+        s.instructions.push("\nUntrusted pointer observation for '${p.phrase}' (inspect before acting): $hint")
+    }
+}

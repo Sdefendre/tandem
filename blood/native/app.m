@@ -3,7 +3,8 @@
 #import <unistd.h>
 
 void TDDictate(NSTextField *, NSTextField *, NSButton *, BOOL);
-uint64_t TDAudioPacket(void);
+NSDictionary *TDAudioNext(void);
+uint64_t TDDraftSession(NSString *text);
 void TDStopSpeech(void);
 void TDQuiet(void);
 
@@ -20,7 +21,7 @@ void TDQuiet(void);
 @property(nonatomic) NSStatusItem *item;
 @property(nonatomic) NSTimeInterval lastEscape;
 @property(nonatomic) NSTextField *draft, *status, *base, *model;
-@property(nonatomic) NSButton *launcher, *clips, *permissions, *arrows, *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
+@property(nonatomic) NSButton *preload, *launcher, *clips, *permissions, *arrows, *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
 @property(nonatomic) NSTextView *trail;
 @property(nonatomic) NSDictionary *pending;
 @property(nonatomic) NSMutableArray<NSString *> *corrections;
@@ -111,7 +112,12 @@ bool TDIsApp(void) { return controller != nil; }
     [self buildHUD];
     self.corrections = [NSMutableArray array];
     self.status = [NSTextField labelWithString:@"Ready"];
-    self.status.frame = NSMakeRect(20,389,232,23);
+    self.status.frame = NSMakeRect(20,389,140,23);
+    self.status.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.preload = [NSButton checkboxWithTitle:@"Preload" target:nil action:nil];
+    self.preload.frame = NSMakeRect(164,391,96,22);
+    self.preload.toolTip = @"Use nearby labels and pointer context during dictation. A keyless local model may receive a stable draft before Run. No actions run until submission.";
+    [self.panel.contentView addSubview:self.preload];
     self.status.font = [NSFont boldSystemFontOfSize:15];
     self.status.textColor = NSColor.systemTealColor;
     [self.panel.contentView addSubview:self.status];
@@ -205,7 +211,8 @@ bool TDIsApp(void) { return controller != nil; }
         self.status.stringValue = @"Correction queued";
     } else {
         self.original = self.draft.stringValue;
-        self.pending = @{@"kind":@"run", @"goal":self.original, @"base":self.base.stringValue,
+        self.pending = @{@"session":@(TDDraftSession(self.original)), @"preload":@(self.preload.state == NSControlStateValueOn),
+                         @"kind":@"run", @"goal":self.original, @"base":self.base.stringValue,
                          @"model":self.model.stringValue, @"guide":@(self.guide.state == NSControlStateValueOn),
                          @"vision":@(self.vision.state == NSControlStateValueOn), @"speak":@(self.speak.state == NSControlStateValueOn)};
         self.draft.stringValue = @"";
@@ -226,7 +233,7 @@ bool TDIsApp(void) { return controller != nil; }
         if (!self.hidden) [self.hud orderFrontRegardless];
     } else [self.hud orderOut:nil];
     self.stop.enabled = self.revise.enabled = busy;
-    self.launcher.enabled = self.clips.enabled = self.permissions.enabled = self.arrows.enabled = !busy;
+    self.preload.enabled = self.launcher.enabled = self.clips.enabled = self.permissions.enabled = self.arrows.enabled = !busy;
     self.mic.enabled = self.run.enabled = self.draft.enabled = YES;
     self.base.enabled = self.model.enabled = self.vision.enabled = self.guide.enabled = self.key.enabled = !busy;
     self.run.title = busy ? @"Correct" : @"Run";
@@ -302,8 +309,16 @@ static double nextPoll;
 uint64_t tandem_next_request(void) {
     @autoreleasepool {
         while (!controller.pending && !controller.closing && !TDStopped()) {
-            uint64_t size = TDAudioPacket();
-            if (size) return size;
+            NSMutableDictionary *audio = [TDAudioNext() mutableCopy];
+            if (audio) {
+                if (controller.preload.state == NSControlStateValueOn) {
+                    [audio addEntriesFromDictionary:@{@"preload":@YES, @"base":controller.base.stringValue,
+                        @"model":controller.model.stringValue, @"goal":controller.draft.stringValue,
+                        @"guide":@(controller.guide.state == NSControlStateValueOn),
+                        @"vision":@(controller.vision.state == NSControlStateValueOn)}];
+                }
+                return TDReply(audio);
+            }
             if (remember && NSProcessInfo.processInfo.systemUptime >= nextPoll) {
                 nextPoll = NSProcessInfo.processInfo.systemUptime + .4;
                 return TDReply(@{@"kind":@"poll"});

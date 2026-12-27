@@ -86,3 +86,14 @@ test "PermissionTests independent preflight attempts and external grants" {
     assert access(granted,0,true) == "Granted" && access(granted,3,true) == "Granted"
     assert access(granted,2,false) == "Restricted" && access(granted,1,false) == "Unavailable"
 }
+
+test "DictationPreloadTests only reuse matching observed generation and session" {
+    let p = Preload { session: 9, stamp: 4 }
+    assert p.matches(9,4) && !p.matches(8,4) && !p.matches(9,5) && !p.matches(9,0)
+}
+test "DictationPreloadTests explicit and terminal pointer phrases" {
+    for text in ["here's the thing","this is fine","somewhere","read this document"] { assert pointing(text).is_empty() }
+    assert pointing("click this") == "this" && pointing("click this one") == "this one"
+    assert pointing("Put it here please") == "here" && pointing("over here") == "over here"
+    assert pointing("what does this do?") == "this"
+}

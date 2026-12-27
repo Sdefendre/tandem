@@ -15,11 +15,19 @@ static NSString *hypothesis;
 static NSString *commandResult;
 static NSUInteger commandSession;
 
-uint64_t TDAudioPacket(void) {
-    if (!levels.count) return 0;
+static NSString *lastDraft;
+static NSUInteger lastSession;
+uint64_t TDDraftSession(NSString *text) {
+    return [lastDraft isEqual:text] ? lastSession : 0;
+}
+NSDictionary *TDAudioNext(void) {
+    if (!levels.count) return nil;
     NSDictionary *packet = levels.firstObject;
     [levels removeObjectAtIndex:0];
-    return TDReply(packet);
+    return packet;
+}
+uint64_t TDAudioPacket(void) {
+    return TDReply(TDAudioNext());
 }
 
 void TDQuiet(void) { [voice stopSpeakingAtBoundary:AVSpeechBoundaryImmediate]; }
@@ -106,6 +114,7 @@ void TDDictate(NSTextField *draft, NSTextField *status, NSButton *button, BOOL m
         status.stringValue = @"No microphone input available.";
         return;
     }
+    lastDraft = nil;
     NSUInteger generation = ++epoch;
     if (measure) levels = [NSMutableArray array];
     NSString *prefix = draft.stringValue.length ? [draft.stringValue stringByAppendingString:@" "] : @"";
@@ -139,8 +148,13 @@ void TDDictate(NSTextField *draft, NSTextField *status, NSButton *button, BOOL m
             if (result) {
                 hypothesis = result.bestTranscription.formattedString;
                 if (hypothesis.length) draft.stringValue = [prefix stringByAppendingString:hypothesis];
+                if (measure && generation != commandSession) {
+                    lastDraft = hypothesis.length ? draft.stringValue : nil;
+                    lastSession = generation;
+                }
             }
             if (error || result.final) {
+                if (error) lastDraft = nil;
                 if (commandSession == generation && !error) commandResult = [hypothesis copy];
                 TDStopSpeech();
                 button.title = @"Dictate";
@@ -182,4 +196,30 @@ void tandem_silence(void) {
     TDStopSpeech();
     commandResult = nil;
     commandSession = 0;
+}
+
+// Query the local word list only. No spell-check service or learned words.
+uint64_t tandem_ordinary(const uint8_t *bytes, size_t n) {
+    @autoreleasepool {
+        static NSSet *dictionary;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSString *list = [NSString stringWithContentsOfFile:@"/usr/share/dict/words" encoding:NSUTF8StringEncoding error:nil];
+            if (list) dictionary = [NSSet setWithArray:[list componentsSeparatedByString:@"\n"]];
+        });
+        NSMutableString *ordinary = [NSMutableString stringWithString:@" "];
+        NSString *text = TDString(bytes,n).lowercaseString;
+        for (NSString *word in [text componentsSeparatedByCharactersInSet:NSCharacterSet.letterCharacterSet.invertedSet]) {
+            if (word.length < 4) continue;
+            BOOL protect = !dictionary || [dictionary containsObject:word];
+            for (NSString *suffix in @[@"s",@"es",@"ed",@"ing",@"ly",@"ies",@"ied"]) {
+                if (![word hasSuffix:suffix]) continue;
+                NSString *stem = [word substringToIndex:word.length-suffix.length];
+                if ([suffix hasPrefix:@"i"] && ![suffix isEqual:@"ing"]) stem = [stem stringByAppendingString:@"y"];
+                if ([dictionary containsObject:stem] || [dictionary containsObject:[stem stringByAppendingString:@"e"]]) protect = YES;
+            }
+            if (protect) [ordinary appendFormat:@"%@ ",word];
+        }
+        return TDReply(ordinary);
+    }
 }

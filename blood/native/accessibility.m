@@ -362,3 +362,35 @@ uint8_t tandem_clip_insert(const uint8_t *bytes, size_t n) {
         return AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute,(__bridge CFStringRef)text) == kAXErrorSuccess;
     }
 }
+
+// Freeze the hit when the pointing phrase is first heard. At submission
+// re-hit the original app at that point, including identity and geometry.
+uint64_t tandem_pointer(uint8_t check) {
+    @autoreleasepool {
+        static id pinned;
+        static CGPoint point;
+        static CGRect frame;
+        static uint64_t stamp;
+        if (!check) {
+            pinned = nil;
+            CGEventRef event = CGEventCreate(NULL);
+            if (!event) return 0;
+            point = CGEventGetLocation(event);
+            CFRelease(event);
+            stamp = tandem_cache_epoch();
+        }
+        if (!stamp || !current() || (check != 2 && stamp != tandem_cache_epoch())) return 0;
+        id root = check ? application(owner) : CFBridgingRelease(AXUIElementCreateSystemWide());
+        AXUIElementRef raw = NULL;
+        if (AXUIElementCopyElementAtPosition((__bridge AXUIElementRef)root,point.x,point.y,&raw) != kAXErrorSuccess) return 0;
+        id hit = CFBridgingRelease(raw);
+        if (!hit || secure(hit) || !same(attribute(hit,kAXWindowAttribute),windowRef)) return 0;
+        CGRect rect = bounds(hit);
+        if (!CGRectContainsPoint(rect,point)) return 0;
+        if (!check) { pinned = hit; frame = rect; }
+        if (!same(pinned,hit) || !CGRectEqualToRect(rect,frame)) return 0;
+        NSString *title = stringAttr(hit,kAXTitleAttribute);
+        if (!title.length) title = stringAttr(hit,kAXDescriptionAttribute);
+        return TDReply(@{@"role":stringAttr(hit,kAXRoleAttribute),@"label":title,@"x":@(point.x),@"y":@(point.y)});
+    }
+}
