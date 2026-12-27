@@ -1,0 +1,180 @@
+namespace tandem.core
+
+pub struct Scenario {
+    plans: Vec<Action> = []
+    index: u64 = 0
+    approve: bool = true
+    switch_target: bool = false
+    stop_on_review: bool = false
+    correction: str = ""
+    elapsed: u64 = 0
+    tick: u64 = 0
+    failed: bool = false
+    called: Vec<str> = []
+    reviewed: u64 = 0
+    events: Vec<str> = []
+    history: str = ""
+}
+pub service Probe {
+    fn prepare(move s: Scenario);
+    fn state() -> Scenario;
+}
+
+pub layer Harness: Planner, Desktop, Front, Probe {
+    let store: std.sync.Mutex<Scenario> = std.sync.Mutex.new<Scenario>(Scenario {})
+    fn prepare(move s: Scenario) { store.with { mut v => v = s.clone() } }
+    fn state() -> Scenario { store.with { mut v => v.clone() } }
+    fn next(mut c: Chat, s: Settings, key: str, deadline: u64) -> Action fails { Invalid } {
+        let a = store.with { mut v =>
+            v.history = c.body(s)
+            let answer = v.plans.get_cloned(v.index)
+            v.index += 1
+            answer
+        }
+        a ?? { fail Invalid { message: "No plan." } }
+    }
+    fn target(a: Action) -> str {
+        store.with { mut v => if v.switch_target && v.reviewed > 0 { "B" } else { "A" } }
+    }
+    fn approve(prompt: str, external: bool) -> bool { store.with { mut v => v.reviewed += 1; v.approve } }
+    fn execute(mut session: Session, a: Action, target: str) -> Output {
+        let failed = store.with { mut v => v.called.push(a.name.clone()); v.failed }
+        if failed { return failure("Failed to dispatch.") }
+        if a.name == "get_ui_tree" { session.inspection = window([control("Save")]) }
+        if changes(a.name) {
+            return Output { text: "raw", change: .Some(Change { summary: "changed private title", counts: "1 change", changed: true }) }
+        }
+        Output { text: "fixture", switched: a.name == "open_app" }
+    }
+    fn now_ms() -> u64 { store.with { mut v => v.elapsed += v.tick; v.elapsed } }
+    fn cancelled() -> bool { store.with { mut v => v.stop_on_review && v.reviewed > 0 } }
+    fn correction() -> str {
+        store.with { mut v =>
+            let text = ""
+            if v.reviewed > 0 { text = v.correction.clone(); v.correction = "" }
+            text
+        }
+    }
+    fn event(kind: str, tool: str, status: str, change: str) {
+        store.with { mut v => v.events.push("$kind $tool $status") }
+    }
+}
+
+priv fn play(goal: str, s: Settings, plans: Scenario) -> Output needs { Planner, Desktop, Front, Probe } {
+    Probe.prepare(plans.clone())
+    let router = Router {}
+    let queue = Corrections {}
+    run(goal, s, "", mut router, mut queue, [])
+}
+priv fn done() -> Action { Action { name: "done", args: parse(r#"{"message":"complete"}"#) } }
+priv fn typing() -> Action { Action { name: "type_text", id: "x", args: parse(r#"{"text":"abc"}"#) } }
+
+test "LoopTests denial prevents dispatch" {
+    provide { Harness } {
+        let result = play("type abc", Settings {}, Scenario { plans: [typing()], approve: false })
+        assert result.failed && result.text == "Approval declined."
+        assert Probe.state().called.is_empty() && Probe.state().reviewed == 1
+    }
+}
+test "LoopTests changed target stops after approval" {
+    provide { Harness } {
+        let result = play("type abc", Settings {}, Scenario { plans: [typing()], switch_target: true })
+        assert result.text == "Target changed during approval." && Probe.state().called.is_empty()
+    }
+}
+test "LoopTests stop during approval wins over yes" {
+    provide { Harness } {
+        let result = play("type abc", Settings {}, Scenario { plans: [typing()], stop_on_review: true })
+        assert result.text == "Cancelled." && Probe.state().called.is_empty()
+    }
+}
+test "LoopTests disabled tools stop before review" {
+    provide { Harness } {
+        assert play("type", Settings { allowed: .Some(["wait"]) }, Scenario { plans: [typing()] }).failed
+        assert Probe.state().reviewed == 0 && Probe.state().called.is_empty()
+    }
+}
+test "LoopTests timeout during planning" {
+    provide { Harness } {
+        assert play("type", Settings { timeout: 1 }, Scenario { plans: [typing()], tick: 600 }).text == "Timed out."
+        assert Probe.state().called.is_empty()
+    }
+}
+test "LoopTests step cap includes observations" {
+    provide { Harness } {
+        let result = play("inspect", Settings { max_steps: 1 }, Scenario { plans: [decode("list_apps", "{}")?, done()] })
+        assert result.text == "Step limit reached." && Probe.state().called.len() == 1
+    }
+}
+test "LoopTests no action cannot claim success" {
+    provide { Harness } {
+        assert play("write a note", Settings {}, Scenario { plans: [done()] }).failed
+        assert !play("how do I write a note?", Settings {}, Scenario { plans: [done()] }).failed
+    }
+}
+test "LoopTests failed dispatch cannot claim success" {
+    provide { Harness } {
+        assert play("type abc", Settings {}, Scenario { plans: [typing(), done()], failed: true }).failed
+        assert Probe.state().called.len() == 1
+    }
+}
+test "ChangeCheckTests approved text withheld without tree capability" {
+    provide { Harness } {
+        let s = Settings { allowed: .Some(["type_text"]) }
+        let out = play("type abc", s, Scenario { plans: [typing(), done()] })
+        assert !out.failed && out.text.contains("1 change") && !out.text.contains("private")
+        assert !Probe.state().history.contains("private")
+    }
+}
+test "LoopTests confirmation gate trail and disclosed evidence" {
+    provide { Harness } {
+        let out = play("type abc", Settings {}, Scenario { plans: [typing(), done()] })
+        assert out.text.contains("changed private title")
+        assert Probe.state().events == ["call type_text ", "confirmation type_text ", "result type_text ok", "call done "]
+    }
+}
+test "LoopTests duplicate note creation suppressed" {
+    provide { Harness } {
+        let note = decode("create_note", r#"{"text":"same"}"#)?
+        let out = play("create a note", Settings {}, Scenario { plans: [note.clone(), note, done()] })
+        assert !out.failed && Probe.state().called == ["create_note"]
+        assert Probe.state().history.contains("already created")
+    }
+}
+test "CorrectionFlowTests correction dismisses dangerous review" {
+    provide { Harness } {
+        let out = play("type abc", Settings {}, Scenario { plans: [typing(), done()], correction: "never mind", approve: false })
+        assert !out.failed && Probe.state().called.is_empty()
+        let history = Probe.state().history
+        assert history.contains("Action not executed") && history.contains("never mind")
+    }
+}
+test "CorrectionTests request after a successful action needs its own success" {
+    provide { Harness } {
+        let out = play("type abc", Settings {}, Scenario { plans: [decode("open_app", r#"{"name":"Mail"}"#)?, typing(), done()], correction: "actually type xyz" })
+        assert out.failed && Probe.state().called == ["open_app"]
+    }
+}
+test "LocalCommandRouterTests local launch finishes in one step without provider" {
+    provide { Harness } {
+        let out = play("open Notes", Settings { base_url: "bad" }, Scenario {})
+        assert !out.failed && out.text.contains("front") && Probe.state().index == 0
+    }
+}
+test "ToolCallTests reentrant or missing inspection cannot reach approval" {
+    provide { Harness } {
+        let session = Session { busy: true }
+        assert tool_call(mut session, Settings {}, "list_apps", "{}")?.failed
+        session.busy = false
+        assert tool_call(mut session, Settings {}, "press", r#"{"id":"e1"}"#)?.failed
+        assert Probe.state().called.is_empty() && Probe.state().reviewed == 0
+    }
+}
+test "ToolCallTests direct shortcut requires consent and never executes after denial" {
+    provide { Harness } {
+        let session = Session {}
+        Probe.prepare(Scenario { approve: false })
+        assert tool_call(mut session, Settings {}, "key_combo", r#"{"keys":"cmd+n"}"#)?.failed
+        assert Probe.state().reviewed == 1 && Probe.state().called.is_empty()
+    }
+}

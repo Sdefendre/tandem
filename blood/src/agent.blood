@@ -1,0 +1,110 @@
+namespace tandem.core
+
+pub service Planner {
+    fn next(mut c: Chat, s: Settings, key: str, deadline: u64) -> Action fails { Invalid };
+}
+
+pub struct Evidence { last: str = "", unverified: bool = false }
+pub fn Evidence.record(mut e: Evidence, output: Output) {
+    e.unverified = true
+    if output.failed { return }
+    if output.switched {
+        e.last = "the requested app came to the front."
+        e.unverified = false
+    } else if output.change is .Some(ch) {
+        if ch.changed { e.last = redact(ch.summary); e.unverified = false }
+    }
+}
+pub fn Evidence.finish(e: Evidence, message: str) -> str {
+    let out = redact(message)
+    if !e.last.is_empty() {
+        out.push("\nFinished — last verified change: ${e.last}")
+        if e.unverified { out.push("\nFinal desktop action: no observed change.") }
+    } else if e.unverified { out.push("\nFinished — no observed change: no desktop action produced a verified UI change.") }
+    out
+}
+
+pub fn run(goal: str, s: Settings, key: str, mut router: Router, mut queue: Corrections, history: Vec<Turn>) -> Output needs { Planner, Desktop, Front } {
+    let session = Session { deadline: Front.now_ms() + std.num.clamp(s.timeout, 1u64, 1800u64) * 1000 }
+    if s.live { return stopped("Live vision is unsupported by this build.") }
+    let local = router.route(goal, s)
+    let c = Chat {}
+    let prepared = false
+    let evidence = Evidence {}
+    let notes: Vec<str> = []
+    let succeeded: Option<bool> = .None
+    for _ in 0..std.num.clamp(s.max_steps, 1u64, 100u64) {
+        let reason = interrupted(session)
+        if !reason.is_empty() { return stopped(reason) }
+        let correction = Front.correction()
+        if !correction.is_empty() { queue.add(correction, "", false) }
+        if !queue.rows.is_empty() { local = .None }
+        let a = Action { name: "", args: .Null }
+        if local is .Some(command) { a = command.clone() }
+        else {
+            if !prepared {
+                c = Chat.start(s, goal, history) ?? { return stopped("Check provider settings.") }
+                prepared = true
+            }
+            let endpoint = provider(s.base_url) ?? { return stopped("Invalid provider endpoint.") }
+            let folded = queue.fold(endpoint.loopback)
+            for text in folded {
+                c.correct(s, text)
+                if intent(text, true) == .Act { succeeded = .None }
+            }
+            a = try { Planner.next(mut c, s, key, session.deadline)? } catch { err => {
+                let stop = interrupted(session)
+                if !stop.is_empty() { return stopped(stop) }
+                return stopped(err.message)
+            } }
+            for _ in folded { Front.event("correction", "", "", "") }
+            queue.applied()
+            if !s.permits(a.name) { return stopped("Tool not enabled.") }
+            if a.name != "done" { c.record(a) }
+            if newer(mut queue, a) {
+                c.observe("Action not executed. Replan with the user's correction.", true)
+                continue
+            }
+        }
+        let stop = interrupted(session)
+        if !stop.is_empty() { return stopped(stop) }
+        Front.event("call", a.name, "", "")
+        if a.name == "done" {
+            let report = get(a.args, "message")
+            if c.outstanding && succeeded != .Some(true) && !blocker(report) {
+                if succeeded == .Some(false) { return stopped("The last desktop action failed. Check the target before retrying.") }
+                return stopped("The requested desktop action was not attempted.")
+            }
+            return Output { text: evidence.finish(report) }
+        }
+        let note = get(a.args, "text")
+        if a.name == "create_note" && notes.contains(note) {
+            Front.event("result", a.name, "ok", "")
+            c.observe("A matching temporary note was already created and verified. Do not repeat.", false)
+            continue
+        }
+        let result = dispatch(mut session, a, s, mut queue)
+        let counts = ""
+        if result.change is .Some(ch) { counts = ch.counts.clone() }
+        let status = if result.stop && result.text == "Cancelled." { "interrupted" } else if result.failed { "failed" } else { "ok" }
+        Front.event("result", a.name, status, counts)
+        if result.stop { return result }
+        if result.superseded {
+            if local.is_some() { local = .None } else { c.observe(result.text, true) }
+            continue
+        }
+        if desktop(a.name) {
+            succeeded = .Some(!result.failed)
+            evidence.record(result)
+        }
+        if a.name == "create_note" && !result.failed { notes.push(note) }
+        let after = interrupted(session)
+        if !after.is_empty() { return stopped(after) }
+        if local.is_some() {
+            if result.failed { return result }
+            return Output { text: evidence.finish("Handled locally without a model call.") }
+        }
+        c.observe(result.text, result.failed)
+    }
+    stopped("Step limit reached.")
+}
