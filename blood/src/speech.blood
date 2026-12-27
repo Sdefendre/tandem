@@ -1,0 +1,49 @@
+namespace tandem.core
+
+pub fn arrows(input: str) -> Vec<str> {
+    let text = input.clone()
+    for p in [",", ".", "!", "?"] { text = text.replace(p, " ") }
+    let result: Vec<str> = []
+    let need = true
+    for w in words(text) {
+        if !need && one(w, ["and", "then"]) { need = true }
+        else if direction(w) && result.len() < 8 { result.push(w.clone()); need = false }
+        else { return [] }
+    }
+    if need { return [] }
+    result
+}
+
+pub fn incomplete(input: str) -> bool {
+    let s = input.trim()
+    for p in [",", ":", ";", "–", "—", "-", "…", "..."] { if s.ends_with(p) { return true } }
+    let w = words(strip_end(s))
+    w.is_empty() || one(w[w.len()-1], ["and", "or", "but", "so", "um", "uh", "the", "to", "a", "an", "with", "for", "of", "in"])
+}
+
+pub struct Endpoint {
+    window: f64 = 0.4
+    quiet: f64 = 0.0
+    peak: f64 = 0.0
+    floor: f64 = 1000000.0
+    heard: bool = false
+    pending: bool = false
+    ended: bool = false
+}
+
+pub fn Endpoint.transcript(mut e: Endpoint, s: str) {
+    e.heard = e.heard || !s.trim().is_empty()
+    e.pending = incomplete(s)
+}
+pub fn Endpoint.sample(mut e: Endpoint, rms: f64, seconds: f64) -> bool {
+    if e.ended || !(seconds > 0.0 && seconds < 1e20 && rms >= 0.0 && rms < 1e20) { return false }
+    e.peak = std.num.max(rms, e.peak * std.f64.pow(0.5, seconds / 1.5))
+    e.floor = std.num.min(rms, e.floor + seconds * 0.001)
+    let bg = std.num.min(e.peak * 0.4, e.floor * 1.8)
+    let threshold = std.num.clamp(std.num.max(e.peak * 0.08, bg), 0.0015, 0.025)
+    if rms >= threshold { e.quiet = 0.0; return false }
+    e.quiet += seconds
+    let window = if e.pending { 0.7 } else { std.num.clamp(e.window, 0.35, 0.7) }
+    e.ended = e.heard && e.quiet >= window
+    e.ended
+}

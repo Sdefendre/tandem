@@ -1,0 +1,131 @@
+namespace tandem.core
+
+pub fn words(s: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for part in std.text.lower(s).replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("’", "'").split(" ") {
+        if !part.is_empty() { result.push(part.clone()) }
+    }
+    result
+}
+
+priv fn strip_end(s: str) -> str {
+    let t = s.trim()
+    while t.ends_with(".") || t.ends_with("!") || t.ends_with("?") { t = t[0..t.len()-1].trim() }
+    t
+}
+
+pub fn single(goal: str) -> str {
+    let text = strip_end(std.text.join(words(goal), " "))
+    for p in ["hey tandem, ", "tandem, "] { if text.starts_with(p) { text = text[p.len()..text.len()].trim() } }
+    while true {
+        let n = text.len()
+        for p in ["please ", "can you ", "could you ", "would you ", "will you "] {
+            if text.starts_with(p) { text = text[p.len()..text.len()].trim() }
+        }
+        for p in [", please", " please"] { if text.ends_with(p) { text = strip_end(text[0..text.len()-p.len()]) } }
+        if text.len() == n { break }
+    }
+    let w = words(text)
+    if w.is_empty() || text.contains(",") || text.contains(";") || text.starts_with("do not ") ||
+        one(w[0], ["don't", "dont", "never", "stop", "no", "not"]) || w.contains("and") || w.contains("then") { return "" }
+    text
+}
+
+priv fn launch(text: str) -> str {
+    for p in ["open up ", "open ", "launch ", "start ", "bring up ", "pull up ", "switch to "] {
+        if text.starts_with(p) {
+            let name = text[p.len()..text.len()].trim()
+            if name.starts_with("my ") { name = name[3..name.len()].trim() }
+            else if name.starts_with("the ") { name = name[4..name.len()].trim() }
+            if name.ends_with(" app") { name = name[0..name.len()-4].trim() }
+            return common_app(name)
+        }
+    }
+    ""
+}
+
+pub struct Router { last: Option<Action> = .None }
+
+pub fn Router.route(mut r: Router, goal: str, s: Settings) -> Option<Action> {
+    let text = single(goal)
+    if text.is_empty() { return .None }
+    let a = Action { name: "", args: .Null }
+    let keys = shortcut(text)
+    let app = launch(text)
+    if one(text, ["again", "repeat", "a little more"]) {
+        let .Some(last) = r.last else { return .None }
+        a = last.clone()
+        if text == "a little more" {
+            if a.name != "scroll" { return .None }
+            let amount = std.num.max(1i64, integer(a.args, "amount") / 2)
+            a.args = parse("{\"direction\":${q(get(a.args, "direction"))},\"amount\":$amount}")
+        }
+    } else if !keys.is_empty() {
+        a = decode("key_combo", "{\"keys\":${q(keys)}}") ?? { return .None }
+    } else if !app.is_empty() {
+        a = decode("open_app", "{\"name\":${q(app)}}") ?? { return .None }
+    } else {
+        let w = words(text)
+        if w.len() < 2 || w[0] != "scroll" || !direction(w[1]) { return .None }
+        let amount: u64 = 5
+        if text == "scroll ${w[1]} a lot" || text == "scroll ${w[1]} far" { amount = 15 }
+        else if w.len() != 2 { return .None }
+        a = decode("scroll", "{\"direction\":${q(w[1])},\"amount\":$amount}") ?? { return .None }
+    }
+    if !s.permits(a.name) { return .None }
+    r.last = .Some(a.clone())
+    .Some(a)
+}
+
+// Decision can only select a closed vocabulary. Never trust model-supplied
+// targets or let a generic scroll absorb a pane or line count.
+pub fn decision_phrase(goal: str, choice: str, probability: f64) -> str {
+    let text = single(goal)
+    if text.is_empty() || !(probability >= 0.8 && probability <= 1.0) { return "" }
+    for w in words(text) { if w.starts_with("scroll") || one(w, ["lines", "line", "row", "rows", "page", "page-up", "page-down"]) { return "" } }
+    if choice == "open_app" && !launch(text).is_empty() { return text }
+    let phrase = choice.replace("_", " ")
+    if !shortcut(phrase).is_empty() { return phrase }
+    for d in ["up", "down", "left", "right"] {
+        if phrase == "scroll $d" || phrase == "scroll $d far" { return phrase }
+    }
+    ""
+}
+
+@derive(Copy, Eq)
+pub enum Intent { Act, Withdraw, Other }
+
+pub fn intent(input: str, correction: bool) -> Intent {
+    let s = std.text.lower(input)
+    for ch in [",", ".", "?", "!", ":", ";", "'", "’", "—", "-"] { s = s.replace(ch, " ") }
+    let w = words(s)
+    let i: u64 = 0
+    if correction {
+        while i < w.len() {
+            let next = w.get_cloned(i+1) ?? ""
+            if one(w[i], ["dont", "stop", "nevermind", "forget"]) || one("${w[i]} $next", ["don t", "do not", "no need", "never mind"]) { return .Withdraw }
+            if !one(w[i], ["actually", "no", "wait", "instead", "also", "and", "then", "sorry", "just", "ok", "okay"]) { break }
+            i += 1
+        }
+    }
+    if i < w.len() && w[i] == "please" { i += 1 }
+    if i+1 < w.len() && one(w[i], ["can", "could", "will", "would"]) && w[i+1] == "you" { i += 2 }
+    if i < w.len() && w[i] == "please" { i += 1 }
+    if i < w.len() && one(w[i], ["add", "change", "click", "close", "create", "delete", "download", "edit", "fill", "launch", "make", "move", "open", "press", "remove", "rename", "save", "scroll", "send", "set", "submit", "turn", "type", "write"]) { return .Act }
+    .Other
+}
+
+pub fn blocker(message: str) -> bool {
+    let s = std.text.lower(message.trim()).replace("’", "'")
+    if s.ends_with("?") {
+        let w = words(s)
+        let body = s[0..s.len()-1].trim()
+        return w.len() > 1 && !body.contains(". ") && !body.contains("?") && !body.contains("!") && !body.contains("\n") &&
+            one(w[0], ["what", "which", "where", "when", "who", "how", "should", "can", "could", "do", "does", "would", "is", "are"])
+    }
+    if s == "blocked" || s.starts_with("blocked:") { return true }
+    for prefix in ["blocked by", "blocked from", "blocked because", "permission denied", "access denied", "missing permission", "i need", "cannot", "can't", "could not", "couldn't", "unable to", "failed to", "i cannot", "i can't", "i could not", "i couldn't", "i am unable to", "i failed to"] {
+        if s == prefix || s.starts_with("$prefix ") || s.starts_with("$prefix.") { return true }
+    }
+    false
+}

@@ -1,0 +1,122 @@
+namespace tandem.core
+
+test "LocalCommandRouterTests polite common launches" {
+    let r = Router {}
+    for phrase in ["Tandem, please open Notes.", "Could you launch the Notes app please?", "switch to notes", "Hey Tandem, pull up my Notes"] {
+        let a = r.route(phrase, Settings {})
+        assert a.is_some()
+        if a is .Some(action) { assert get(action.args, "name") == "Notes" }
+    }
+}
+test "LocalCommandRouterTests compounds negations and paths never launch" {
+    let r = Router {}
+    for s in ["please don't open Mail", "Open Mail then Notes", "open /tmp/Notes", "open mail and photos", "open safari; reload", "no", "repeat", "scroll down 7 lines", "scroll up in pane two"] {
+        assert r.route(s, Settings {}).is_none()
+    }
+}
+test "LocalCommandRouterTests relative repeats halve the last scroll" {
+    let r = Router {}
+    for phrase in ["scroll right far", "again", "a little more", "a little more"] {
+        let a = r.route(phrase, Settings {})
+        assert a.is_some()
+    }
+    if r.last is .Some(a) { assert integer(a.args, "amount") == 3 && get(a.args, "direction") == "right" }
+}
+test "LocalCommandRouterTests restricted requests leave history alone" {
+    let r = Router {}
+    assert r.route("new tab", Settings {}).is_some()
+    assert r.route("open Mail", Settings { allowed: .Some(["wait"]) }).is_none()
+    if r.route("again", Settings {}) is .Some(a) { assert get(a.args, "keys") == "cmd+t" && review(a, false) }
+    else { assert false }
+}
+test "DecisionRouterTests fixed choices preserve explicit scroll distance and target" {
+    assert decision_phrase("move down five rows", "scroll_down", 1.0).is_empty()
+    assert decision_phrase("scroll down in notes", "scroll_down", 0.99).is_empty()
+    assert decision_phrase("make it bigger", "zoom_in", 0.79).is_empty()
+    assert decision_phrase("make it bigger", "zoom_in", 0.8) == "zoom in"
+    assert decision_phrase("start Mail", "open_app", 0.98) == "start mail"
+    assert decision_phrase("do it", "open_app", 1.0).is_empty()
+}
+test "CorrectionTests spoken openers preserve execution intent" {
+    assert intent("No, wait, actually please scroll up", true) == .Act
+    assert intent("Actually, don't type it", true) == .Withdraw
+    assert intent("No, never mind", true) == .Withdraw
+    assert intent("How do I open Notes?", false) == .Other
+    assert intent("Could you please write a note?", false) == .Act
+}
+test "LoopTests clarification or honest blocker only" {
+    assert blocker("Can you choose a folder?") && blocker("Blocked: no permission")
+    assert blocker("I can't access it.") && !blocker("Opened. What next?") && !blocker("Permissions opened")
+}
+test "CorrectionTests queue tracks drafts and in-flight items" {
+    let q = Corrections {}
+    q.add(" ! ", "", false)
+    q.add("  one ", "private", false)
+    q.add("partial", "", true)
+    q.add("two", "", false)
+    assert q.fold(false) == ["one", "two"]
+    q.discard(1)
+    assert q.rows.len() == 3
+    assert q.drain() == ["one", "partial", "two"]
+    assert q.rows.is_empty()
+}
+test "CorrectionTests discard uses identity even for identical text" {
+    let q = Corrections {}
+    q.add("same", "a", false)
+    q.add("same", "b", false)
+    q.discard(1)
+    q.discard(1)
+    assert q.fold(true) == ["b"]
+    q.applied()
+    assert q.rows.is_empty()
+}
+test "CorrectionTests stopping retains only partial drafts" {
+    let q = Corrections {}
+    q.add("wait", "", false)
+    q.add("unfinished", "", true)
+    q.cancel()
+    assert q.drain() == ["unfinished"]
+}
+test "CoreTests newest complete conversation turns fit both limits" {
+    let ts = Vec.filled<Turn>(10, Turn { request: "q", report: "a" })
+    assert bounded(ts).len() == 8
+    ts.push(Turn { request: std.text.repeat("a", 2499), report: "x" })
+    assert bounded(ts).len() == 1
+}
+test "VoiceTests arrow vocabulary whole utterance only" {
+    assert arrows("UP, then down and left.") == ["up", "down", "left"]
+    for s in ["left then", "and left", "up click", "up up up up up up up up up"] { assert arrows(s).is_empty() }
+}
+test "SpeechEndpointTests silence alone never runs" {
+    let e = Endpoint {}
+    assert !e.sample(0.0, 1.0)
+}
+test "SpeechEndpointTests default window and no second end" {
+    let e = Endpoint {}
+    e.transcript("open Mail")
+    assert !e.sample(0.0, 0.39)
+    assert e.sample(0.0, 0.02)
+    assert !e.sample(0.0, 1.0)
+}
+test "SpeechEndpointTests incomplete clause and revision" {
+    let e = Endpoint {}
+    e.transcript("open the")
+    assert !e.sample(0.0, 0.5)
+    e.transcript("open the folder")
+    assert e.sample(0.0, 0.01)
+}
+test "SpeechEndpointTests audio activity resets silence" {
+    let e = Endpoint {}
+    e.transcript("go")
+    assert !e.sample(0.0, 0.35)
+    assert !e.sample(0.2, 0.1)
+    assert !e.sample(0.0, 0.35)
+    assert e.sample(0.0, 0.1)
+}
+test "SpeechEndpointTests withdrawn transcript uses seven hundred milliseconds" {
+    let e = Endpoint {}
+    e.transcript("open")
+    e.transcript("")
+    assert !e.sample(0.0, 0.6)
+    assert e.sample(0.0, 0.11)
+}

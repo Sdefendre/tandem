@@ -1,0 +1,52 @@
+namespace tandem.core
+
+priv fn shortcut(s: str) -> str {
+    if s == "next tab" { return "ctrl+tab" }
+    if s == "previous tab" { return "ctrl+shift+tab" }
+    if s == "new tab" { return "cmd+t" }
+    if s == "reopen tab" { return "cmd+shift+t" }
+    if s == "reload" { return "cmd+r" }
+    if s == "refresh" { return "cmd+r" }
+    if s == "go back" { return "cmd+[" }
+    if s == "go forward" { return "cmd+]" }
+    if s == "zoom in" { return "cmd+=" }
+    if s == "zoom out" { return "cmd+-" }
+    if s == "reset zoom" { return "cmd+0" }
+    if s == "top of page" { return "cmd+up" }
+    if s == "bottom of page" { return "cmd+down" }
+    if s == "copy" { return "cmd+c" }
+    if s == "paste" { return "cmd+v" }
+    if s == "cut" { return "cmd+x" }
+    if s == "undo" { return "cmd+z" }
+    if s == "redo" { return "cmd+shift+z" }
+    if s == "select all" { return "cmd+a" }
+    if s == "save" { return "cmd+s" }
+    if s == "minimize" { return "cmd+m" }
+    if s == "hide" { return "cmd+h" }
+    ""
+}
+
+priv fn common_app(s: str) -> str {
+    if s == "app store" { return "App Store" }
+    if s == "calendar" { return "Calendar" }
+    if s == "calculator" { return "Calculator" }
+    if s == "contacts" { return "Contacts" }
+    if s == "dictionary" { return "Dictionary" }
+    if s == "facetime" { return "FaceTime" }
+    if s == "finder" { return "Finder" }
+    if s == "mail" { return "Mail" }
+    if s == "maps" { return "Maps" }
+    if s == "messages" { return "Messages" }
+    if s == "music" { return "Music" }
+    if s == "notes" { return "Notes" }
+    if s == "photos" { return "Photos" }
+    if s == "podcasts" { return "Podcasts" }
+    if s == "preview" { return "Preview" }
+    if s == "reminders" { return "Reminders" }
+    if s == "safari" { return "Safari" }
+    if s == "system settings" { return "System Settings" }
+    if s == "textedit" { return "TextEdit" }
+    if s == "tv" { return "TV" }
+    if s == "voice memos" { return "Voice Memos" }
+    ""
+}

@@ -1,0 +1,54 @@
+namespace tandem.core
+
+@derive(Copy, Eq)
+pub enum Phase { Queued, Sending, Draft }
+pub struct Revision { id: u64, text: str, local: str, phase: Phase }
+pub struct Corrections { rows: Vec<Revision> = [], serial: u64 = 0 }
+
+pub fn Corrections.add(mut queue: Corrections, text: str, local: str, partial: bool) {
+    let useful = false
+    for c in text.chars() { if c > 127 || std.text.is_ascii_alnum(c.to_u8()) { useful = true } }
+    if !partial && !useful { return }
+    queue.serial += 1
+    let value = if partial { text.clone() } else { clip(text.trim(), 1000) }
+    queue.rows.push(Revision { id: queue.serial, text: value, local: clip(local, 1000), phase: if partial { .Draft } else { .Queued } })
+}
+
+pub fn Corrections.discard(mut queue: Corrections, id: u64) {
+    queue.rows.retain { r => r.id != id || r.phase != .Queued }
+}
+
+pub fn Corrections.fold(mut queue: Corrections, loopback: bool) -> Vec<str> {
+    let words: Vec<str> = []
+    for r in mut queue.rows {
+        if r.phase == .Queued {
+            words.push(if loopback && !r.local.is_empty() { r.local.clone() } else { r.text.clone() })
+            r.phase = .Sending
+            r.local = ""
+        }
+    }
+    words
+}
+
+pub fn Corrections.applied(mut queue: Corrections) { queue.rows.retain { r => r.phase != .Sending } }
+pub fn Corrections.cancel(mut queue: Corrections) { queue.rows.retain { r => r.phase == .Draft } }
+pub fn Corrections.drain(mut queue: Corrections) -> Vec<str> {
+    let result: Vec<str> = []
+    for r in queue.rows { result.push(r.text.clone()) }
+    queue.rows.clear()
+    result
+}
+
+pub struct Turn { request: str, report: str }
+pub fn bounded(turns: Vec<Turn>) -> Vec<Turn> {
+    let start = turns.len()
+    let left: u64 = 2500
+    while start > 0 && turns.len() - start < 8 {
+        let t = turns[start-1]
+        let cost = std.text.char_count(t.request) + std.text.char_count(t.report)
+        if cost > left { break }
+        left -= cost
+        start -= 1
+    }
+    turns.slice(start, turns.len())
+}
