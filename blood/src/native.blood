@@ -7,6 +7,9 @@ pub extern service Bridge {
     fn target(keys: u8) -> u64 = "tandem_target";
     fn review(prompt: [u8], mode: u8) -> u8 = "tandem_review";
     fn open(value: [u8], kind: u8) -> u8 = "tandem_open";
+    fn unwatch() = "tandem_unwatch";
+    fn cache_age() -> u64 = "tandem_cache_age";
+    fn cache_epoch() -> u64 = "tandem_cache_epoch";
     fn snapshot(keep: u8) -> u64 = "tandem_snapshot";
     fn ax(index: u64, replace: u8, value: [u8]) -> u8 = "tandem_ax";
     fn key(code: u16, flags: u64) -> u8 = "tandem_key";

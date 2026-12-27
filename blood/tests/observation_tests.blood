@@ -107,3 +107,9 @@ test "FrameSelectionTests longEdgePreservesAspectAndDoesNotUpscale" {
     assert dimensions(640, 400, 1280) == (640, 400)
     assert dimensions(900, 900, 449) == (448, 448)
 }
+
+test "AXLiveCacheTests only reuse an observed unexpired window" {
+    assert tandem.mac.cache_mode(1, 0) == 3 && tandem.mac.cache_mode(1, 1499) == 3
+    assert tandem.mac.cache_mode(1, 1500) == 2
+    assert tandem.mac.cache_mode(0, 12) == 2 && tandem.mac.cache_mode(0, std.u64.MAX) == 2
+}

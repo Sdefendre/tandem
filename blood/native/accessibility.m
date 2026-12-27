@@ -40,6 +40,7 @@ static bool secure(id element) {
     return err != kAXErrorSuccess || ![subrole isKindOfClass:NSString.class] || [subrole isEqual:@"AXSecureTextField"];
 }
 
+void tandem_unwatch(void);
 uint64_t tandem_target(uint8_t keys) {
     @autoreleasepool {
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -49,6 +50,7 @@ uint64_t tandem_target(uint8_t keys) {
         id focused = attribute(app, kAXFocusedUIElementAttribute);
         if (!window || (keys && (!focused || secure(focused)))) return TDReply(nil);
         if (owner != front.processIdentifier || !same(window, windowRef) || (keys && !same(focused, focusRef))) {
+            tandem_unwatch();
             ++generation;
             elements = metadata = retainedFrames = nil;
         }
@@ -97,8 +99,57 @@ static void visit(id e, int depth, NSMutableArray *refs, NSMutableArray *rows, b
         visit(children[i], depth + 1, refs, rows, cut);
     }
 }
+// Only local resolution reuses the front window. Inspections, action evidence
+// and hit validation always read through. Notifications never touch TDReply.
+static AXObserverRef observer;
+static id activationToken;
+static uint64_t epoch = 1, cachedEpoch;
+static double cachedAt;
+static void invalidateCache(void) { ++epoch; cachedEpoch = 0; }
+static void axChanged(AXObserverRef source, AXUIElementRef element, CFStringRef name, void *context) {
+    if (source == observer) invalidateCache();
+}
+void tandem_unwatch(void) {
+    invalidateCache();
+    if (observer) {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopDefaultMode);
+        CFRelease(observer);
+        observer = NULL;
+    }
+    if (activationToken) [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:activationToken];
+    activationToken = nil;
+}
+static void watchWindow(void) {
+    if (observer || !current()) return;
+    if (AXObserverCreate(owner, axChanged, &observer) != kAXErrorSuccess) return;
+    id app = application(owner);
+    for (NSString *event in @[@"AXFocusedUIElementChanged", @"AXFocusedWindowChanged",
+                              @"AXMainWindowChanged", @"AXWindowCreated", @"AXUIElementDestroyed",
+                              @"AXTitleChanged", @"AXLayoutChanged", @"AXValueChanged", @"AXSelectedTextChanged"]) {
+        AXError err = AXObserverAddNotification(observer, (__bridge AXUIElementRef)app,
+                                                (__bridge CFStringRef)event, NULL);
+        if (err != kAXErrorSuccess && [event hasPrefix:@"AXFocused"]) { tandem_unwatch(); return; }
+    }
+    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopDefaultMode);
+    activationToken = [NSWorkspace.sharedWorkspace.notificationCenter
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:NSOperationQueue.mainQueue
+        usingBlock:^(NSNotification *note){ invalidateCache(); }];
+}
+uint64_t tandem_cache_epoch(void) {
+    return observer && current() && cachedEpoch == epoch ? epoch : 0;
+}
+uint64_t tandem_cache_age(void) {
+    if (!tandem_cache_epoch() || !metadata.count) return UINT64_MAX;
+    return (uint64_t)((NSProcessInfo.processInfo.systemUptime - cachedAt) * 1000);
+}
 uint64_t tandem_snapshot(uint8_t keep) {
     @autoreleasepool {
+        if (keep == 3 && tandem_cache_epoch() && tandem_cache_age() < 1500)
+            return TDReply(@{@"nodes":metadata, @"truncated":@NO});
+        invalidateCache();
+        if (keep >= 2) watchWindow();
+        uint64_t started = epoch;
+        double stamp = NSProcessInfo.processInfo.systemUptime;
         if (keep) elements = metadata = retainedFrames = nil;
         if (!current()) return TDReply(nil);
         NSMutableArray *refs = [NSMutableArray array], *rows = [NSMutableArray array];
@@ -112,6 +163,10 @@ uint64_t tandem_snapshot(uint8_t keep) {
             retainedFrames = frames;
             elements = refs;
             metadata = rows;
+            if (keep >= 2 && observer && !cut && started == epoch) {
+                cachedAt = stamp;
+                cachedEpoch = started;
+            }
         }
         return TDReply(@{@"nodes": rows, @"truncated": @(cut)});
     }

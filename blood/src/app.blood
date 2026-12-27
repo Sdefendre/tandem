@@ -158,6 +158,7 @@ pub fn binding_notice(result: u8) -> str {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, tandem.mac.Bridge, Panel, PanelFront, Keyed, tandem.mac.MacDesktop } {
+        defer tandem.mac.Bridge.unwatch()
         let smoke = std.os.args() == ["--smoke"]
         tandem.mac.Bridge.setup(0)
         if Panel.open(if smoke { 1 } else { 0 }) != 1 { return 1 }

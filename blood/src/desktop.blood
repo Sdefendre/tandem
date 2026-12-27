@@ -100,11 +100,17 @@ priv fn input(mut session: tandem.core.Session, a: tandem.core.Action, target: s
     tandem.core.Output { text: change.summary.clone(), change: .Some(change) }
 }
 
+// Mode 2 warms observed references. Mode 3 asks the native owner to revalidate
+// and reuse them. Unobserved, partial and invalidated reads have epoch zero.
+pub fn cache_mode(epoch: u64, age_ms: u64) -> u8 {
+    if epoch != 0 && age_ms < 1500 { 3 } else { 2 }
+}
+
 pub layer MacDesktop: tandem.core.Desktop needs { Bridge, std.sys.Clock } {
     fn local_tree() -> tandem.core.Tree {
         let target = read(Bridge.target(0))
         if target.is_empty() { return tandem.core.Tree {} }
-        snapshot(target, 1)
+        snapshot(target, cache_mode(Bridge.cache_epoch(), Bridge.cache_age()))
     }
     fn target(a: tandem.core.Action) -> str {
         if !tandem.core.foreground(a) { return "This Mac" }
