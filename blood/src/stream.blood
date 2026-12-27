@@ -1,0 +1,134 @@
+namespace tandem.core
+
+pub struct Stream {
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+    text: str = ""
+    call: bool = false
+    finished: bool = false
+}
+
+priv fn optional_string(v: std.json.Value, k: str) -> str fails { Invalid } {
+    let x = field(v, k)
+    if x.is_null() { return "" }
+    x.as_str() ?? { fail Invalid {} }
+}
+
+priv fn Stream.append(mut next: Stream, part: std.json.Value) fails { Invalid } {
+    let id = optional_string(part, "id")?
+    if !id.is_empty() {
+        if !next.id.is_empty() && id != next.id { fail Invalid {} }
+        next.id = id
+    }
+    let f = field(part, "function")
+    if !f.is_object() && !f.is_null() { fail Invalid {} }
+    let name = optional_string(f, "name")?
+    if !name.is_empty() && name != next.name {
+        if !next.arguments.is_empty() { fail Invalid {} }
+        next.name.push(name)
+    }
+    next.arguments.push(optional_string(f, "arguments")?)
+    if next.arguments.len() > 16384 { fail Invalid {} }
+    next.call = true
+}
+
+// Keep the original accumulator intact unless every field is valid.
+pub fn Stream.consume(mut st: Stream, payload: str) fails { Invalid } {
+    if st.finished && payload == "[DONE]" { return }
+    if st.finished || payload.len() > 1048576 { fail Invalid {} }
+    let choices = field(parse(payload), "choices")
+    if !choices.is_array() || choices.len() > 1 { fail Invalid {} }
+    if choices.len() == 0 { return }
+    let choice = choices.at(0) ?? .Null
+    if !field(choice, "index").is_null() && integer(choice, "index") != 0 { fail Invalid {} }
+    let delta = field(choice, "delta")
+    let finish = optional_string(choice, "finish_reason")?
+    if !delta.is_object() && !(delta.is_null() && !finish.is_empty()) { fail Invalid {} }
+    if !field(delta, "role").is_null() && get(delta, "role") != "assistant" { fail Invalid {} }
+    let next = st.clone()
+    let calls = field(delta, "tool_calls")
+    if !calls.is_null() {
+        if !calls.is_array() || calls.len() > 1 { fail Invalid {} }
+        if calls.len() == 1 {
+            let part = calls.at(0) ?? .Null
+            if integer(part, "index") != 0 || (!field(part, "type").is_null() && get(part, "type") != "function") { fail Invalid {} }
+            next.append(part)?
+        }
+    }
+    if !field(choice, "finish_reason").is_null() {
+        if finish != "stop" && !(finish == "tool_calls" && next.call) { fail Invalid {} }
+        next.finished = true
+    }
+    next.text.push(optional_string(delta, "content")?)
+    st = next
+}
+
+pub fn Stream.action(st: Stream, observed: bool, key: str) -> Action fails { Invalid } {
+    if !st.finished || (!key.is_empty() && (st.text.contains(key) || st.id.contains(key) || st.name.contains(key) || st.arguments.contains(key))) { fail Invalid {} }
+    if st.call {
+        if st.id.is_empty() || redact(st.id) != st.id { fail Invalid {} }
+        let a = decode(st.name, st.arguments)?
+        if !key.is_empty() && a.args.encode().contains(key) { fail Invalid {} }
+        a.id = st.id.clone()
+        return a
+    }
+    if !observed || st.text.is_empty() { fail Invalid {} }
+    let text = st.text.clone()
+    if text.starts_with("done\n") {
+        text = text[5..text.len()].clone()
+        let arg = parse(text)
+        if known(arg, ["message"]) && field(arg, "message").is_str() { text = get(arg, "message") }
+    }
+    if text.starts_with("<message>") && text.ends_with("</message>") { text = text[9..text.len()-10].clone() }
+    Action { name: "done", args: parse("{\"message\":${q(clip(redact(text), 4096))}}") }
+}
+
+pub fn completion(raw: str, observed: bool, key: str) -> Action fails { Invalid } {
+    if !key.is_empty() && raw.contains(key) { fail Invalid {} }
+    let choices = field(parse(raw), "choices")
+    if !choices.is_array() || choices.len() != 1 { fail Invalid {} }
+    let choice = choices.at(0) ?? .Null
+    let msg = field(choice, "message")
+    let finish = get(choice, "finish_reason")
+    if get(msg, "role") != "assistant" || (has(choice, "finish_reason") && !one(finish, ["stop", "tool_calls"])) { fail Invalid {} }
+    let calls = field(msg, "tool_calls")
+    if !calls.is_null() && (!calls.is_array() || calls.len() > 1) { fail Invalid {} }
+    let st = Stream { finished: true, text: get(msg, "content") }
+    if calls.len() == 1 {
+        let part = calls.at(0) ?? .Null
+        if get(part, "type") != "function" { fail Invalid {} }
+        st.append(part)?
+    } else if finish != "stop" { fail Invalid {} }
+    st.action(observed, key)?
+}
+
+pub struct Events { data: str = "", skip: bool = false, stream: Stream = Stream {} }
+
+pub fn Events.line(mut events: Events, line: str) fails { Invalid } {
+    if line.len() > 1048576 { fail Invalid {} }
+    if line.is_empty() {
+        if !events.skip && !events.data.is_empty() { events.stream.consume(events.data)? }
+        events.data = ""
+        events.skip = false
+    } else if line.starts_with("event:") {
+        let kind = line[6..line.len()].trim()
+        if kind == "error" { fail Invalid {} }
+        events.skip = one(kind, ["ping", "keepalive", "keep-alive", "heartbeat"])
+    } else if line.starts_with("data:") {
+        if !events.data.is_empty() { events.data.push("\n") }
+        let start: u64 = if line.starts_with("data: ") { 6 } else { 5 }
+        events.data.push(line[start..line.len()])
+        if events.data.len() > 1048576 { fail Invalid {} }
+    }
+}
+
+pub fn sse(raw: str, observed: bool, key: str) -> Action fails { Invalid } {
+    if !key.is_empty() && raw.contains(key) { fail Invalid {} }
+    let events = Events {}
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        events.line(line)?
+        if events.stream.finished { break }
+    }
+    events.stream.action(observed, key)?
+}

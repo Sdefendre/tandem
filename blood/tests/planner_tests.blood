@@ -1,0 +1,128 @@
+namespace tandem.core
+
+test "ChatStreamTests splitStringsAndEscapes" {
+    let st = Stream {}
+    for part in [
+        r#"{"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"a","type":"function"}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"type_"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"text","arguments":"{\"text\":\"hel"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"type_text","arguments":"lo\\"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"nworld\"}"}}]}}]}"#
+    ] {
+        st.consume(part)?
+        assert !st.finished && (try st.action(false, "")).is_err()
+    }
+    st.consume(r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)?
+    assert st.finished && st.id == "a"
+    assert get(st.action(false, "")?.args, "text") == "hello\nworld"
+    st.consume("[DONE]")?
+    assert st.finished
+}
+
+test "ChatStreamTests rejectsDuplicateBackwardsAndNonzeroIndices" {
+    for parts in [r#"{"index":0},{"index":0}"#, r#"{"index":0},{"index":1}"#, r#"{"index":1}"#, r#"{"index":-1}"#] {
+        let st = Stream {}
+        assert (try st.consume("{\"choices\":[{\"delta\":{\"tool_calls\":[$parts]}}]}")).is_err()
+        assert !st.finished
+    }
+}
+
+test "ChatStreamTests invalidFramesLeaveCallAndTextUnchanged" {
+    let st = Stream {}
+    st.consume(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{"}}]}}]}"#)?
+    for raw in [r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b"}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"_late"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"content":"ignored","tool_calls":[{"index":0,"function":{"arguments":"!"}}]},"finish_reason":"length"}]}"#] {
+        assert (try st.consume(raw)).is_err()
+        assert !st.finished && st.text.is_empty() && st.arguments == "{"
+    }
+    st.consume(r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"}"}}]},"finish_reason":"stop"}]}"#)?
+    assert st.action(false, "")?.name == "list_apps"
+}
+test "ChatStreamTests badFramesCannotFinishACall" {
+    for raw in ["[DONE]", "{", "bad line", r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#, r#"{"choices":[{"delta":{"tool_calls":[{"index":2}]}}]}"#, r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":1}}]}}]}"#] {
+        let st = Stream { call: true, id: "a", name: "list_apps", arguments: "{}" }
+        assert (try st.consume(raw)).is_err()
+        assert !st.finished
+    }
+}
+test "ChatStreamTests punctuationInsideArgumentsIsLiteral" {
+    let a = decode("type_text", r#"{"text":"an escaped quote \",} and ,]"}"#)?
+    assert get(a.args, "text") == "an escaped quote \",} and ,]"
+}
+test "ChatStreamTests sealedCallsStillRequireValidArguments" {
+    for raw in [r#"{"text":"abc""#, r#"{"text":"abc",}"#, r#"{"text":42}"#] {
+        let st = Stream { id: "a", name: "type_text", arguments: raw.clone(), call: true, finished: true }
+        assert (try st.action(false, "")).is_err()
+    }
+}
+test "CoreTests valid endpoints require HTTPS or exact loopback" {
+    for bad in ["http://example.org", "https://a:b@host", "http://localhost.attacker", "https://x/?secret", "https://x/#a", "http://127.0.0.1:0", "file:///tmp"] { assert (try provider(bad)).is_err() }
+    assert provider("HTTP://localhost:18642/v1///")?.base == "http://localhost:18642/v1"
+    assert provider("http://[::1]")?.loopback && !provider("https://example.org")?.loopback
+}
+test "LiveSettingsTests remote live vision rejected before planning" {
+    assert (try Chat.start(Settings { live: true, vision: true, base_url: "https://example.org" }, "read", [])).is_err()
+    assert (try Chat.start(Settings { live: true }, "read", [])).is_err()
+}
+test "StreamingPlannerTests SSE metadata multiline data and line endings" {
+    let raw = "event: ping\r\ndata: ping\r\n\r\ndata: {\"choices\":\rdata: [{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\r\r"
+    assert get(sse(raw, true, "")?.args, "message") == "hi"
+    assert (try sse(raw, false, "")).is_err()
+    assert (try sse("event: error\n\n$raw", true, "")).is_err()
+}
+test "CoreTests text after an observation can finish but never dispatch" {
+    let raw = r#"{"choices":[{"message":{"role":"assistant","content":"<message>open_app</message>"},"finish_reason":"stop"}]}"#
+    assert (try completion(raw, false, "")).is_err()
+    let a = completion(raw, true, "")?
+    assert a.name == "done" && get(a.args, "message") == "open_app"
+}
+test "StreamingPlannerTests single call only and no credential echo" {
+    let call = r#"{"id":"a","type":"function","function":{"name":"list_apps","arguments":"{}"}}"#
+    let start = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+    let end = "]},\"finish_reason\":\"tool_calls\"}]}"
+    assert completion("$start$call$end", false, "")?.name == "list_apps"
+    assert (try completion("$start$call,$call$end", false, "")).is_err()
+    assert (try completion("$start$call$end", false, "list_apps")).is_err()
+}
+test "StreamingPlannerTests initial capability rejection only" {
+    assert retry_stream(400, "", true) && !retry_stream(400, "", false)
+    assert retry_stream(422, "streaming is not supported", false)
+    assert !retry_stream(400, "upstream quota", true) && !retry_stream(429, "unsupported streaming", true)
+}
+test "CorrectionTests tool result precedes a merged redacted correction" {
+    let s = Settings { allowed: .Some(["list_apps"]) }
+    let c = Chat.start(s, "look", [])?
+    let initial = parse(c.body(s))
+    assert get(initial, "tool_choice") == "required" && field(initial, "tools").len() == 2
+    assert field(initial, "parallel_tool_calls").as_bool() == .Some(false)
+    let a = decode("list_apps", "{}")?
+    a.id = "a"
+    c.record(a)
+    c.observe("111-22-3333", false)
+    c.correct(s, "first")
+    c.correct(s, "second")
+    let raw = c.body(s)
+    let body = parse(raw)
+    let m = field(body, "messages")
+    assert m.len() == 5 && get(m.at(3)?, "role") == "tool" && get(m.at(4)?, "content").contains("second")
+    assert !raw.contains("111-22") && get(body, "tool_choice") == "auto"
+}
+test "CorrectionTests action corrections re-arm and withdrawals release execution requirement" {
+    let s = Settings {}
+    let c = Chat.start(s, "What is open?", [])?
+    assert !c.outstanding
+    c.correct(s, "Actually, open Notes")
+    assert c.outstanding
+    c.correct(s, "No wait, never mind")
+    assert !c.outstanding
+}
+test "RedactionTests secret model name is refused" {
+    assert (try Chat.start(Settings { model: "sk-${std.text.repeat("a", 30)}" }, "go", [])).is_err()
+}
+test "LiveRequestTests older results compact before the latest four" {
+    let c = Chat {}
+    for _ in 0..6 { c.observe(std.text.repeat("a", 8000), false) }
+    assert c.messages[0].contains("omitted") && c.messages[1].contains("omitted")
+    assert !c.messages[2].contains("omitted")
+}
