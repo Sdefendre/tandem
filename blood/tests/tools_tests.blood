@@ -92,3 +92,13 @@ test "CLIToolListTests missing inspection identifies the dependent tool" {
     let s = Settings { allowed: .Some(["press", "wait"]) }
     assert inspection_dependency(s) == "Include get_ui_tree in --tools to use press."
 }
+
+test "AnnotationTests MCP and planner publish both caption color descriptions" {
+    let schema = parse(spec_for("annotate")?.schema())
+    let marks = field(field(schema, "properties"), "marks")
+    let props = field(field(marks, "items"), "properties")
+    for part in ["text", "background"] {
+        let color = field(props, "${part}_color")
+        assert get(color, "description") == "Hex color #RGB or #RRGGBB for caption $part."
+    }
+}

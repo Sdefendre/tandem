@@ -36,3 +36,8 @@ clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework App
     -framework ApplicationServices -framework Speech -framework AVFoundation -framework EventKit \
     native/bridge.m native/speech.m tests/panel.m -o "$out/panel-test"
 "$out/panel-test"
+if [ -x "$out/debug/tandem" ]; then
+    python3 tests/reference.py "$out/debug/tandem" "$out/tandem-blood"
+else
+    echo "SKIP Swift metadata comparison (build the Swift CLI first)"
+fi
