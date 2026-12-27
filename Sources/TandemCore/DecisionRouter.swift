@@ -4,7 +4,9 @@ import Foundation
 @MainActor
 struct DecisionRouter {
     var apiKey: String? = ProcessInfo.processInfo.environment["GEMINI_API_KEY"]
-    var session: URLSession?
+    var send: @MainActor (URLRequest) async throws -> (Data, URLResponse) = { request in
+        try await transport.data(for: request, delegate: RefuseRedirects())
+    }
 
     private static let transport: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -77,7 +79,7 @@ struct DecisionRouter {
             "model": "gemini-decision-2", "input": SecretRedactor.redact(goal), "questions": ["command": question]
         ]) else { return nil }
         request.httpBody = body
-        guard let (data, response) = try? await (session ?? Self.transport).data(for: request, delegate: RefuseRedirects()),
+        guard let (data, response) = try? await send(request),
               !Task.isCancelled, let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let answer = try? JSONDecoder().decode(Response.self, from: data).answers["command"],
               let probability = answer.probabilities[answer.choice], (0.8...1).contains(probability)
