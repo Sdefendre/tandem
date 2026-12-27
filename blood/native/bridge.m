@@ -3,6 +3,8 @@
 #import <Speech/Speech.h>
 #import <EventKit/EventKit.h>
 #import <signal.h>
+#import <poll.h>
+#import <sys/ioctl.h>
 #import <unistd.h>
 
 static volatile sig_atomic_t interrupted;
@@ -27,8 +29,21 @@ void tandem_setup(uint8_t mcp) {
 }
 
 void TDStop(void) { interrupted = 1; }
-bool TDStopped(void) { return interrupted != 0; }
-uint8_t tandem_cancelled(void) { TDPump(0); return TDStopped(); }
+bool TDStopped(void) {
+    // Never consume protocol bytes from the native side. A hung-up pipe
+    // cancels a pending review, helper, capture or wait in the nested run loop.
+    if (serving && !interrupted) {
+        struct pollfd input = { STDIN_FILENO, POLLIN, 0 };
+        if (poll(&input, 1, 0) > 0) {
+            int pending = 0;
+            if ((input.revents & (POLLHUP | POLLERR | POLLNVAL)) ||
+                ((input.revents & POLLIN) && !ioctl(STDIN_FILENO, FIONREAD, &pending) && pending == 0))
+                interrupted = 1;
+        }
+    }
+    return interrupted != 0;
+}
+uint8_t tandem_cancelled(void) { TDPump(0); return interrupted != 0; }
 
 void TDPump(double seconds) {
     @autoreleasepool {
@@ -42,7 +57,7 @@ void TDPump(double seconds) {
             } else {
                 [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:until];
             }
-        } while (!TDStopped() && until.timeIntervalSinceNow > 0);
+        } while (until.timeIntervalSinceNow > 0 && !TDStopped());
     }
 }
 

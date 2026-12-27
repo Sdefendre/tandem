@@ -31,8 +31,13 @@ static bool current(void) {
            (!keyboard || same(focusRef, attribute(app, kAXFocusedUIElementAttribute)));
 }
 static bool secure(id element) {
-    return [attribute(element, kAXSubroleAttribute) isEqual:@"AXSecureTextField"] ||
-           [attribute(element, kAXRoleAttribute) isEqual:@"AXSecureTextField"];
+    id role = attribute(element, kAXRoleAttribute);
+    if (![role isKindOfClass:NSString.class] || ![role length] || [role isEqual:@"AXSecureTextField"]) return true;
+    CFTypeRef value = NULL;
+    AXError err = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, kAXSubroleAttribute, &value);
+    id subrole = CFBridgingRelease(value);
+    if (err == kAXErrorAttributeUnsupported || err == kAXErrorNoValue) return false;
+    return err != kAXErrorSuccess || ![subrole isKindOfClass:NSString.class] || [subrole isEqual:@"AXSecureTextField"];
 }
 
 uint64_t tandem_target(uint8_t keys) {
@@ -251,6 +256,7 @@ uint8_t tandem_click(int64_t x, int64_t y) {
         CFRelease(sys);
         if (err || !under) return 0;
         id node = CFBridgingRelease(under);
+        if (!elements) return 0;
         NSUInteger index = [elements indexOfObject:node];
         if (index == NSNotFound || index >= retainedFrames.count || !verified(index)) return 0;
         CGRect original = [retainedFrames[index] rectValue];

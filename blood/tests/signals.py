@@ -1,11 +1,11 @@
-"""Real stdio server termination with stdin open. No desktop interaction."""
+"""Real stdio server termination by signal or EOF. No desktop interaction."""
 import json
 import signal
 import subprocess
 import sys
 import time
 
-for sig in [signal.SIGINT, signal.SIGTERM]:
+for sig in [signal.SIGINT, signal.SIGTERM, None]:
     with subprocess.Popen([sys.argv[1], "mcp", "--tools", "wait"], text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
         def send(method, params, request_id=None):
@@ -22,10 +22,13 @@ for sig in [signal.SIGINT, signal.SIGTERM]:
             send("notifications/initialized", {})
             send("tools/call", dict(name="wait", arguments=dict(milliseconds=5000)), 2)
             time.sleep(.1)
-            p.send_signal(sig)
+            if sig is None:
+                p.stdin.close()
+            else:
+                p.send_signal(sig)
             assert p.wait(timeout=3) == 0
             assert not p.stdout.read()
-            print("PASS", sig.name, "during wait")
+            print("PASS", sig.name if sig else "EOF", "during wait")
         finally:
             if p.poll() is None:
                 p.kill()

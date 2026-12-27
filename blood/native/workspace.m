@@ -41,8 +41,8 @@ static bool dialogReview(NSString *prompt, bool client) {
     NSAlert *alert = [NSAlert new];
     alert.alertStyle = NSAlertStyleWarning;
     alert.messageText = client ? @"Allow an MCP client to perform this action?" : @"Allow Tandem to perform this action?";
-    alert.informativeText = client ? @"The client will receive the result. Review all arguments below." :
-                                    @"Review the target and all arguments below.";
+    alert.informativeText = client ? @"The client will receive the result, which may include window content. Review the target and arguments, then click to allow once." :
+                                    @"Results may include window content shared with the provider. Review the target and arguments, then click to allow once.";
     NSScrollView *scroll = [NSTextView scrollableTextView];
     scroll.frame = NSMakeRect(0, 0, 460, 220);
     NSTextView *view = scroll.documentView;
@@ -58,14 +58,24 @@ static bool dialogReview(NSString *prompt, bool client) {
     alert.window.level = NSModalPanelWindowLevel;
     [NSApp activate];
     NSTimeInterval unlock = NSProcessInfo.processInfo.systemUptime + .6;
+    __block BOOL clicked = NO;
+    id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskKeyDown
+        handler:^NSEvent *(NSEvent *event) {
+            clicked = event.type == NSEventTypeLeftMouseDown && event.timestamp >= unlock &&
+                event.window == alert.window && allow.enabled && event.CGEvent &&
+                CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID) != getpid() &&
+                NSPointInRect([allow convertPoint:event.locationInWindow fromView:nil], allow.bounds);
+            return event;
+        }];
     NSTimer *watch = [NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *t) {
-        if (TDStopped()) [NSApp abortModal];
+        if (TDStopped() && NSApp.modalWindow == alert.window) [NSApp abortModal];
         else allow.enabled = NSProcessInfo.processInfo.systemUptime >= unlock;
     }];
     [NSRunLoop.mainRunLoop addTimer:watch forMode:NSModalPanelRunLoopMode];
     NSModalResponse result = [alert runModal];
     [watch invalidate];
-    return result == NSAlertSecondButtonReturn && !TDStopped();
+    if (monitor) [NSEvent removeMonitor:monitor];
+    return clicked && result == NSAlertSecondButtonReturn && !TDStopped();
 }
 
 uint8_t tandem_review(const uint8_t *bytes, size_t size, uint8_t mode) {
