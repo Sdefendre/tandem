@@ -24,7 +24,7 @@ void TDQuiet(void);
 @property(nonatomic) NSTextView *trail;
 @property(nonatomic) NSDictionary *pending;
 @property(nonatomic) NSMutableArray<NSString *> *corrections;
-@property(nonatomic) BOOL running, closing, reviseAfterStop;
+@property(nonatomic) BOOL running, closing, reviseAfterStop, hidden;
 @property(nonatomic) NSString *original;
 @end
 
@@ -187,7 +187,7 @@ bool TDIsApp(void) { return controller != nil; }
         NSRect screen = (self.panel.screen ?: NSScreen.mainScreen).visibleFrame;
         [self.hud setFrameOrigin:NSMakePoint(NSMidX(screen)-151, NSMinY(screen)+20)];
         self.activity.stringValue = @"Thinking…";
-        [self.hud orderFrontRegardless];
+        if (!self.hidden) [self.hud orderFrontRegardless];
     } else [self.hud orderOut:nil];
     self.stop.enabled = self.revise.enabled = busy;
     self.base.enabled = self.model.enabled = self.vision.enabled = self.guide.enabled = self.key.enabled = !busy;
@@ -248,6 +248,7 @@ uint8_t tandem_panel(uint8_t hidden) {
         }
         [NSApp finishLaunching];
         controller = [TDController new];
+        controller.hidden = hidden != 0;
         [controller build];
         if (!controller.panel || !controller.draft || !controller.trail || !controller.hud || !controller.activity) {
             fputs("Could not initialize the panel and HUD.\n", stderr);
@@ -299,7 +300,10 @@ void tandem_end_run(const uint8_t *bytes, size_t length, const uint8_t *draft, s
         [controller.corrections removeAllObjects];
         if (controller.draft.stringValue.length) [parts addObject:controller.draft.stringValue];
         controller.draft.stringValue = [parts componentsJoinedByString:@" "];
-        if (controller.reviseAfterStop) [controller.panel makeKeyAndOrderFront:nil];
+        if (controller.reviseAfterStop) {
+            [controller append:@"Some actions may already have run. Check the desktop before resubmitting."];
+            if (!controller.hidden) [controller.panel makeKeyAndOrderFront:nil];
+        }
         controller.original = nil;
     }
 }

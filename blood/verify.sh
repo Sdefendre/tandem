@@ -32,3 +32,7 @@ fields = set(json.load(sys.stdin))
 assert fields == {"bundle", "AXIsProcessTrusted", "CGPreflightScreenCaptureAccess", "microphone", "speech", "calendar"}
 print("PASS permission status fields")
 '
+clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework AppKit \
+    -framework ApplicationServices -framework Speech -framework AVFoundation -framework EventKit \
+    native/bridge.m native/speech.m tests/panel.m -o "$out/panel-test"
+"$out/panel-test"
