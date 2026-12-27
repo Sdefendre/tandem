@@ -42,7 +42,9 @@
 @end
 
 static TDResponse *active;
+static NSData *pendingKey;
 void tandem_close_http(void) {
+    pendingKey = nil;
     [active.session invalidateAndCancel];
     active.session = nil;
     active.task = nil;
@@ -52,7 +54,7 @@ static bool usable(void) {
     return active && !active.failed && !TDStopped() &&
            NSProcessInfo.processInfo.systemUptime < active.deadline;
 }
-static int32_t sendRequest(bool decision, const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
+static int32_t sendRequest(bool early, bool decision, const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
                     const uint8_t *key, size_t klen, uint64_t timeout) {
     @autoreleasepool {
         tandem_close_http();
@@ -60,6 +62,7 @@ static int32_t sendRequest(bool decision, const uint8_t *url, size_t ulen, const
         NSString *secret = TDString(key, klen);
         if (!endpoint.host.length || endpoint.user || endpoint.password || endpoint.query || endpoint.fragment ||
             !secret || [secret rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return -1;
+        if (early && (klen || ![@[@"localhost",@"127.0.0.1",@"::1",@"[::1]"] containsObject:endpoint.host.lowercaseString])) return -1;
         if (![endpoint.scheme isEqual:@"https"] &&
             !([endpoint.scheme isEqual:@"http"] && [@[@"localhost", @"127.0.0.1", @"::1", @"[::1]"] containsObject:endpoint.host.lowercaseString])) return -1;
         NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:endpoint];
@@ -79,6 +82,7 @@ static int32_t sendRequest(bool decision, const uint8_t *url, size_t ulen, const
         active.session = [NSURLSession sessionWithConfiguration:config delegate:active delegateQueue:NSOperationQueue.mainQueue];
         active.task = [active.session dataTaskWithRequest:req];
         [active.task resume];
+        if (early) return 1;
         while (usable() && !active.status && !active.finished) TDPump(0.005);
         return usable() ? active.status : -1;
     }
@@ -122,10 +126,36 @@ uint64_t tandem_receive(void) {
 
 int32_t tandem_http(const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
                     const uint8_t *key, size_t klen, uint64_t timeout) {
-    return sendRequest(false, url, ulen, body, blen, key, klen, timeout);
+    return sendRequest(false, false, url, ulen, body, blen, key, klen, timeout);
 }
 int32_t tandem_decision(const uint8_t *body, size_t blen, const uint8_t *key, size_t klen, uint64_t timeout) {
     static const uint8_t endpoint[] = "https://generativelanguage.googleapis.com/v1beta/decisions";
     if (!klen || !timeout || timeout > 1000) return -1;
-    return sendRequest(true, endpoint, sizeof(endpoint)-1, body, blen, key, klen, timeout);
+    return sendRequest(false, true, endpoint, sizeof(endpoint)-1, body, blen, key, klen, timeout);
+}
+
+// Dictation has no executor. It starts one ephemeral, nonstreaming request
+// and can only pass bytes back to the submitted planner with the same key.
+void tandem_prefetch(const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
+                     const uint8_t *match, size_t mlen) {
+    @autoreleasepool {
+        tandem_close_http();
+        if (!mlen || TDStopped()) return;
+        if (sendRequest(true,false,url,ulen,body,blen,(const uint8_t *)"",0,15000) == 1)
+            pendingKey = [NSData dataWithBytes:match length:mlen];
+    }
+}
+uint64_t tandem_take_plan(const uint8_t *match, size_t n, uint64_t ms) {
+    @autoreleasepool {
+        if (!pendingKey) return 0;
+        NSData *answer = nil;
+        if (pendingKey.length == n && !memcmp(match,pendingKey.bytes,n)) {
+            double until = NSProcessInfo.processInfo.systemUptime + MIN(1.0, ms/1000.0);
+            while (usable() && !active.finished && NSProcessInfo.processInfo.systemUptime < until) TDPump(.005);
+            if (usable() && active.finished && !active.stream && active.status >= 200 && active.status < 300)
+                answer = active.buffer.copy;
+        }
+        tandem_close_http();
+        return TDReply(answer);
+    }
 }

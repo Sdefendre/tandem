@@ -1,5 +1,6 @@
 namespace tandem.core
 
+@derive(std.Json)
 pub struct Settings {
     base_url: str = "http://127.0.0.1:18642/v1"
     decision_env: str = ""

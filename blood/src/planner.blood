@@ -159,3 +159,19 @@ pub fn Chat.retry(mut c: Chat, code: u64, body: str) -> bool {
     if c.streaming && retry_stream(code, body, c.last.is_empty()) { c.streaming = false; return true }
     false
 }
+
+// Preserve instructions, history, corrections, tool filtering and settings.
+// Tolerate only a final punctuation mark added by speech recognition.
+pub fn Chat.plan_key(c: Chat, s: Settings) -> str {
+    let copy = c.clone()
+    let suffix = "\nCall exactly one tool now. Wait for the result before calling done. Never send parallel calls."
+    let ending = if copy.trailing.ends_with(suffix) { suffix } else { "" }
+    let text = copy.trailing[0..copy.trailing.len()-ending.len()].trim()
+    if !text.contains("User correction while running:") && !text.ends_with("...") &&
+        (text.ends_with(".") || text.ends_with("?") || text.ends_with("!")) {
+        text = text[0..text.len()-1].trim()
+    }
+    copy.trailing = "$text$ending"
+    copy.streaming = false
+    "${std.json.encode(s)}\n${copy.body(s)}"
+}

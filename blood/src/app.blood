@@ -1,6 +1,9 @@
 namespace tandem.app
 
 pub extern service Panel {
+    fn key_absent(account: [u8]) -> u8 = "tandem_key_absent";
+    fn prefetch(url: [u8], body: [u8], identity: [u8]) = "tandem_prefetch";
+    fn take(identity: [u8], ms: u64) -> u64 = "tandem_take_plan";
     fn ordinary(text: [u8]) -> u64 = "tandem_ordinary";
     fn pointer(check: u8) -> u64 = "tandem_pointer";
     fn routines() -> u64 = "tandem_routines";
@@ -136,6 +139,14 @@ priv layer Keyed: tandem.core.Planner needs { Panel, tandem.mac.Bridge, std.sys.
         let secret = ""
         if stored.starts_with("key:") { secret = stored[4..stored.len()].clone() }
         else if stored != "absent" || !endpoint.loopback { fail tandem.core.Invalid { message: "Check the provider’s Keychain entry." } }
+        if secret.is_empty() && endpoint.loopback && c.last.is_empty() && !s.live {
+            let now = std.sys.Clock.now()/1000000
+            if now >= deadline { fail tandem.core.Invalid { message: "Timed out." } }
+            let raw = tandem.mac.read(Panel.take(c.plan_key(s),deadline-now))
+            if !raw.is_empty() {
+                if (try tandem.core.completion(raw,false,"")).ok() is .Some(a) { return a }
+            }
+        }
         tandem.mac.plan(mut c, s, secret, deadline)?
     }
 }
@@ -204,10 +215,15 @@ pub fn main() -> u8 {
         let model = Model {}
         model.clips.enabled = Panel.clips(0) != 0
         let mic = Microphone {}
+        let early = Speculation {}
+        defer tandem.mac.Bridge.close_http()
         let asked = Vec.filled<bool>(4,false)
         while true {
             let request = tandem.core.parse(tandem.mac.read(Panel.request()))
             if !request.is_object() { break }
+            let kind = tandem.core.get(request,"kind")
+            if kind != "poll" && kind != "audio" && (kind != "run" || !(tandem.core.field(request,"preload").as_bool() ?? false) ||
+                early.session != tandem.core.integer(request,"session")) { tandem.mac.Bridge.close_http() }
             if tandem.core.get(request,"kind") == "launcher" { edit_routines(); continue }
             if tandem.core.get(request,"kind") == "poll" { model.clips.poll(); continue }
             if tandem.core.get(request,"kind") == "clips" {
@@ -218,6 +234,7 @@ pub fn main() -> u8 {
             if tandem.core.get(request, "kind") == "audio" {
                 if (tandem.core.field(request,"preload").as_bool() ?? false) {
                     model.preload.warm(request)
+                    early.update(request,model)
                 }
                 if mic.feed(request) { Panel.end_dictation(mic.session) }
                 continue
@@ -232,6 +249,8 @@ pub fn main() -> u8 {
             if tandem.core.get(request, "kind") == "key" { edit(request); continue }
             let queue = tandem.core.Corrections {}
             let result = model.submit(request, mut queue)
+            tandem.mac.Bridge.close_http()
+            early = Speculation {}
             tandem.mac.Bridge.clear()
             if tandem.mac.Bridge.cancelled() != 0 { queue.cancel() }
             Panel.finish(result.text, std.text.join(queue.drain(), " "), if result.failed { 1 } else { 0 })

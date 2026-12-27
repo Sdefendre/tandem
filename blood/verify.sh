@@ -9,6 +9,7 @@ export TMPDIR="$(cd "$out/tmp" && pwd)"
 blood --version
 blood pkg lock
 blood check --all-errors
+blood lint
 blood test
 blood build
 blood build --release
@@ -20,7 +21,7 @@ python3 tests/loopback.py "$out/tandem-blood"
 python3 tests/signals.py "$out/tandem-blood"
 clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework AppKit \
     -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework Speech \
-    -framework AVFoundation -framework EventKit -framework Security \
+    -framework AVFoundation -framework EventKit -framework Security -framework LocalAuthentication \
     native/*.m tests/blackout.m -o "$out/blackout"
 "$out/blackout"
 answer="$(printf 'return 6 * 7' | "$out/TandemScriptBlood")"
@@ -34,7 +35,7 @@ print("PASS permission status fields")
 '
 clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework AppKit \
     -framework ApplicationServices -framework Speech -framework AVFoundation -framework EventKit \
-    native/bridge.m native/speech.m tests/panel.m -o "$out/panel-test"
+    native/bridge.m native/transport.m native/speech.m tests/panel.m -o "$out/panel-test"
 "$out/panel-test"
 if [ -x "$out/debug/tandem" ]; then
     python3 tests/reference.py "$out/debug/tandem" "$out/tandem-blood"

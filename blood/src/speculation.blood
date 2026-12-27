@@ -1,0 +1,46 @@
+namespace tandem.app
+
+pub struct Speculation {
+    session: i64 = 0
+    last: str = ""
+    changed: u64 = 0
+    started: bool = false
+}
+
+pub fn can_preload(goal: str, s: tandem.core.Settings) -> bool {
+    let endpoint = tandem.core.provider(s.base_url) ?? { return false }
+    let router = tandem.core.Router {}
+    let text = tandem.core.single(goal)
+    if !endpoint.loopback || s.live || goal.trim().is_empty() || tandem.core.incomplete(goal) ||
+        tandem.core.redact(goal) != goal || tandem.core.one(tandem.core.strip_end(std.text.lower(goal)),["stop","cancel","never mind","nevermind"]) ||
+        router.route(goal,s).is_some() || !tandem.core.press_label(goal).is_empty() ||
+        !launch_query(goal).is_empty() || answer(goal).is_some() || clip_position(goal).is_some() ||
+        text.starts_with("run ") || text.starts_with("start ") || text.contains("clipboard history") ||
+        !pointing(goal).is_empty() { return false }
+    true
+}
+
+pub fn Speculation.update(mut early: Speculation, packet: std.json.Value, model: Model)
+    needs { Panel, tandem.mac.Bridge, std.sys.Clock } {
+    let now = std.sys.Clock.now()/1000000
+    let session = tandem.core.integer(packet,"session")
+    let goal = tandem.core.get(packet,"goal")
+    if session < 1 || session < early.session { return }
+    if session != early.session || goal != early.last {
+        tandem.mac.Bridge.close_http()
+        early = Speculation { session, last: goal, changed: now }
+        return
+    }
+    if early.started || now < early.changed+250 || tandem.core.get(packet,"text").is_empty() { return }
+    early.started = true
+    let s = settings(packet)
+    if !can_preload(goal,s) { return }
+    let endpoint = tandem.core.provider(s.base_url) ?? { return }
+    let scoped = model.clone()
+    scoped.configure(s)
+    let chat = tandem.core.Chat.start(s,goal,scoped.turns) ?? { return }
+    if Panel.key_absent(endpoint.base) == 0 { return }
+    let identity = chat.plan_key(s)
+    chat.streaming = false
+    Panel.prefetch("${endpoint.base}/chat/completions",chat.body(s),identity)
+}

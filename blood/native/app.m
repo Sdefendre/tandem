@@ -7,6 +7,7 @@ NSDictionary *TDAudioNext(void);
 uint64_t TDDraftSession(NSString *text);
 void TDStopSpeech(void);
 void TDQuiet(void);
+void tandem_close_http(void);
 
 @interface TDPanel : NSPanel
 @end
@@ -40,6 +41,7 @@ bool TDIsApp(void) { return controller != nil; }
         if (sender == nil && self.mic.enabled) [self dictate:nil];
     } else if (self.panel.visible) {
         TDQuiet();
+        tandem_close_http();
         TDStopSpeech();
         self.mic.title = @"Dictate";
         [self.panel orderOut:nil];
@@ -51,6 +53,7 @@ bool TDIsApp(void) { return controller != nil; }
 - (void)escape:(NSEvent *)event {
     if (event.keyCode != kVK_Escape || event.isARepeat || !event.CGEvent ||
         CGEventGetIntegerValueField(event.CGEvent,kCGEventSourceUnixProcessID) == getpid()) return;
+    if (!self.running) tandem_close_http();
     TDStopSpeech();
     self.mic.title = @"Dictate";
     if (self.lastEscape && event.timestamp - self.lastEscape <= 1) {
@@ -114,7 +117,7 @@ bool TDIsApp(void) { return controller != nil; }
     self.status = [NSTextField labelWithString:@"Ready"];
     self.status.frame = NSMakeRect(20,389,140,23);
     self.status.lineBreakMode = NSLineBreakByTruncatingTail;
-    self.preload = [NSButton checkboxWithTitle:@"Preload" target:nil action:nil];
+    self.preload = [NSButton checkboxWithTitle:@"Preload" target:self action:@selector(preloadChanged:)];
     self.preload.frame = NSMakeRect(164,391,96,22);
     self.preload.toolTip = @"Use nearby labels and pointer context during dictation. A keyless local model may receive a stable draft before Run. No actions run until submission.";
     [self.panel.contentView addSubview:self.preload];
@@ -164,7 +167,16 @@ bool TDIsApp(void) { return controller != nil; }
         attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13], NSForegroundColorAttributeName:NSColor.labelColor}]];
     [self.trail scrollRangeToVisible:NSMakeRange(self.trail.string.length,0)];
 }
-- (void)dictate:(id)sender { TDDictate(self.draft, self.status, self.mic, !self.running); }
+- (void)dictate:(id)sender { if (!self.running) tandem_close_http(); TDDictate(self.draft, self.status, self.mic, !self.running); }
+- (void)preloadChanged:(id)sender {
+    if (self.preload.state == NSControlStateValueOff) { tandem_close_http(); return; }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Preload while dictating?";
+    alert.informativeText = self.preload.toolTip;
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert addButtonWithTitle:@"Allow this session"];
+    if ([alert runModal] != NSAlertSecondButtonReturn) self.preload.state = NSControlStateValueOff;
+}
 - (void)launcherSettings:(id)sender {
     if (self.running || self.pending) return;
     TDStopSpeech();

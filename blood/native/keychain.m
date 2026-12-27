@@ -1,5 +1,6 @@
 #import "bridge.h"
 #import <Security/Security.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 
 // Deliberately isolate preview credentials from the installed Swift application.
 static NSDictionary *query(NSString *account) {
@@ -51,5 +52,19 @@ uint8_t tandem_edit_key(const uint8_t *bytes, size_t n) {
             code = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
         }
         return code == errSecSuccess;
+    }
+}
+
+// Do not read a credential speculatively. An inaccessible entry counts as
+// present, so a locked Keychain cannot trigger an unauthenticated request.
+uint8_t tandem_key_absent(const uint8_t *bytes, size_t n) {
+    @autoreleasepool {
+        NSString *account = TDString(bytes,n);
+        if (!account.length) return 0;
+        NSMutableDictionary *match = [query(account) mutableCopy];
+        LAContext *context = [LAContext new];
+        context.interactionNotAllowed = YES;
+        match[(__bridge id)kSecUseAuthenticationContext] = context;
+        return SecItemCopyMatching((__bridge CFDictionaryRef)match,NULL) == errSecItemNotFound;
     }
 }

@@ -97,3 +97,26 @@ test "DictationPreloadTests explicit and terminal pointer phrases" {
     assert pointing("Put it here please") == "here" && pointing("over here") == "over here"
     assert pointing("what does this do?") == "this"
 }
+
+test "SpeculativePlan excludes remote live local shortcuts secrets and incomplete phrases" {
+    let s = tandem.core.Settings {}
+    assert can_preload("Summarize a short story",s)
+    for goal in ["Open Mail","press save","paste clip two","cancel","send this to","click this","111-22-3333","start coding"] {
+        assert !can_preload(goal,s)
+    }
+    s.base_url = "https://example.org"
+    assert !can_preload("Summarize a short story",s)
+    assert !can_preload("Summarize a short story",tandem.core.Settings { live:true, vision:true })
+}
+test "SpeculativePlan reuses only an equivalent submitted first request" {
+    let s = tandem.core.Settings {}
+    let c = tandem.core.Chat.start(s,"Please describe the screen",[])?
+    let key = c.plan_key(s)
+    assert key == tandem.core.Chat.start(s,"Please describe the screen.",[])?.plan_key(s)
+    assert key != tandem.core.Chat.start(s,"Please describe the screen...",[])?.plan_key(s)
+    assert key != tandem.core.Chat.start(s,"Please describe the screen",[tandem.core.Turn { request:"a", report:"b" }])?.plan_key(s)
+    c.correct(s,"Wait")
+    assert c.plan_key(s) != key
+    s.model = "changed"
+    assert tandem.core.Chat.start(s,"Please describe the screen",[])?.plan_key(s) != key
+}
