@@ -25,6 +25,11 @@
     answer(NSURLSessionResponseAllow);
 }
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    // Rejection diagnostics are never surfaced. Retain at most the probe prefix.
+    if (self.status >= 400) {
+        [self.buffer appendBytes:data.bytes length:MIN(data.length, 8192 - self.buffer.length)];
+        return;
+    }
     if (data.length + self.buffer.length > 8 * 1024 * 1024) {
         self.failed = YES;
         [task cancel];
@@ -86,6 +91,14 @@ uint64_t tandem_receive(void) {
         size_t scanned = 0;
         while (usable()) {
             size_t n = active.buffer.length;
+            if (active.status >= 400 && (active.finished || n >= 8192)) {
+                // The byte cap can land in the middle of a UTF-8 scalar.
+                for (size_t i = 0; i <= MIN(3, n); i++) {
+                    NSString *text = TDString(active.buffer.bytes, n - i);
+                    if (text) return TDReply(text);
+                }
+                return TDReply(@"unreadable");
+            }
             if (!active.stream && active.finished) return TDReply([active.buffer copy]);
             if (active.stream) {
                 const uint8_t *p = active.buffer.bytes;

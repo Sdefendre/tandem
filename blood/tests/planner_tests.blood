@@ -157,3 +157,36 @@ priv fn sse(raw: str, observed: bool, key: str) -> Action fails { Invalid } {
     }
     events.stream.action(observed, key)?
 }
+
+test "FastPlannerTests exact provider and model controls only" {
+    let s = Settings { base_url: "https://API.DeepSeek.com:443/v1/" }
+    let direct = Chat.start(s, "read", [])?
+    assert get(field(parse(direct.body(s)), "thinking"), "type") == "disabled"
+    assert !has(parse(direct.body(s)), "reasoning")
+    s.base_url = "https://OPENROUTER.ai/api/v1"
+    for other in ["openai/gpt-5", "deepseek-other/model", "other/deepseek"] {
+        s.model = other.clone()
+        assert Chat.start(s, "read", [])?.control.is_empty()
+    }
+    s.model = "DeepSeek/model"
+    let routed = parse(Chat.start(s, "read", [])?.body(s))
+    assert field(field(routed, "reasoning"), "enabled").as_bool() == .Some(false)
+    assert !has(routed, "thinking")
+    for other in ["https://api.deepseek.com.example.org", "https://example.org/api.deepseek.com", "https://proxy.openrouter.ai", "http://[::1]:8321"] {
+        s.base_url = other.clone()
+        assert Chat.start(s, "read", [])?.control.is_empty()
+    }
+}
+test "FastPlannerTests bounded rejection and independent stream fallback" {
+    for stream in [true, false] {
+        let s = Settings { base_url: "https://api.deepseek.com", streaming: stream }
+        let c = Chat.start(s, "read", [])?
+        assert !c.retry(422, "thinking") && !c.retry(400, "reasoning_content missing")
+        assert !c.retry(400, "rethinking") && c.retry(400, "Invalid Reasoning.enabled")
+        assert !c.retry(400, "thinking") && c.streaming == stream
+        c.correct(s, "again")
+        assert !has(parse(c.body(s)), "thinking")
+        assert c.retry(400, "unsupported streaming") == stream
+        assert !c.retry(400, "unsupported streaming")
+    }
+}
