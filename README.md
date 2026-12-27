@@ -201,9 +201,12 @@ Tandem appends `/chat/completions` to the base URL. Select a model that can requ
 | [OpenAI](https://platform.openai.com/docs/api-reference/chat/create) | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | [xAI](https://docs.x.ai/docs/overview) | `https://api.x.ai/v1` | `XAI_API_KEY` |
 | [Gemini](https://ai.google.dev/gemini-api/docs/openai) | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
+| [DeepSeek](https://api-docs.deepseek.com/) | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` |
 | [OpenRouter](https://openrouter.ai/docs/quickstart) | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | [Ollama](https://docs.ollama.com/api/openai-compatibility) | `http://localhost:11434/v1` | Usually omitted locally |
 | [LM Studio](https://lmstudio.ai/docs/developer/openai-compat) | `http://localhost:1234/v1` | Omit if authentication is disabled |
+
+For `api.deepseek.com` and `deepseek/` models on `openrouter.ai`, the planner asks the provider to skip thinking before each tool call, including after failures and user corrections. [DeepSeek's thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/) requires replaying reasoning with tool history, and Tandem discards that content. If an HTTP 400 names thinking or reasoning, Tandem retries once without the switch and leaves it out for the rest of the run. Local servers, OpenAI and other providers keep their existing defaults.
 
 ## MCP stdio server
 
