@@ -5,7 +5,7 @@ Package {
     ffi: Ffi {
         symbols: ["tandem_*"]
         macos: Link {
-            c_sources: ["native/bridge.m", "native/transport.m"]
+            c_sources: ["native/bridge.m", "native/transport.m", "native/workspace.m", "native/accessibility.m"]
             c_flags: ["-std=c23", "-fobjc-arc"]
             frameworks: ["AppKit", "Foundation", "ApplicationServices", "AVFoundation", "Speech", "Security", "EventKit"]
         }

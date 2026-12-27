@@ -1,0 +1,14 @@
+namespace tandem.mac
+
+test "Input translates US shortcuts and rejects malformed chords" {
+    assert chord("cmd+shift+g") == .Some((5, 1179648))
+    assert chord("CTRL+tab") == .Some((48, 262144))
+    assert chord("left") == .Some((123, 0))
+    assert chord("cmd++x").is_none() && chord("fn+delete").is_none()
+}
+
+test "Element references are scoped to the pruned inspection" {
+    let t = tandem.core.Tree { nodes: [tandem.core.Node { role: "AXButton", handle: 7 }] }
+    assert handle(t, "e1") == .Some(7)
+    assert handle(t, "e01").is_none() && handle(t, "e2").is_none() && handle(t, "0").is_none()
+}

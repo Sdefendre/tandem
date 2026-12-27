@@ -1,0 +1,122 @@
+namespace tandem.mac
+
+priv fn snapshot(target: str, keep: u8) -> tandem.core.Tree needs { Bridge } {
+    let packet = tandem.core.parse(read(Bridge.snapshot(keep)))
+    let rows = tandem.core.field(packet, "nodes")
+    let raw: Vec<tandem.core.Node> = []
+    if !rows.is_array() || rows.len() == 0 || rows.len() > 160 { return tandem.core.Tree {} }
+    for i in 0..rows.len() {
+        let row = rows.at(i) ?? .Null
+        let depth = tandem.core.integer(row, "depth")
+        if depth < 0 || depth > 10 || tandem.core.integer(row, "handle") != i.to_i64() { return tandem.core.Tree {} }
+        raw.push(tandem.core.Node {
+            role: tandem.core.get(row, "role"), depth: depth.to_u64(), handle: i,
+            title: tandem.core.get(row, "title"), value: tandem.core.get(row, "value"),
+            identifier: tandem.core.get(row, "identifier"),
+            secure: tandem.core.field(row, "secure").as_bool() ?? false,
+            focused: tandem.core.field(row, "focused").as_bool() ?? false,
+            selected: tandem.core.field(row, "selected").as_bool() ?? false,
+            enabled: tandem.core.field(row, "enabled").as_bool() ?? true
+        })
+    }
+    let tree = tandem.core.prune(raw, target, 160, 10, 80)
+    if tandem.core.field(packet, "truncated").as_bool() ?? true { tree.partial = true; tree.truncated = true }
+    tree
+}
+
+priv fn workspace(a: tandem.core.Action) -> tandem.core.Output needs { Bridge } {
+    let name = a.name.clone()
+    if name == "list_apps" {
+        let apps = read(Bridge.apps())
+        if apps.is_empty() { return tandem.core.failure("No running regular apps available.") }
+        return tandem.core.Output { text: apps }
+    }
+    let kind: u8 = 0
+    let value = tandem.core.get(a.args, "name")
+    let message = "Application activated."
+    if name == "open_folder" {
+        kind = 1
+        value = std.text.lower(tandem.core.get(a.args, "folder"))
+        if value.starts_with("~/") { value = value[2..value.len()].clone() }
+        if value == "~" { value = "home" }
+        message = "Finder accepted the requested folder."
+    } else if name == "create_note" {
+        kind = 2
+        value = tandem.core.get(a.args, "text")
+        message = "Created and verified a temporary note. Requested Finder reveal. Do not repeat."
+    } else if name == "open_url" {
+        kind = 3
+        value = tandem.core.get(a.args, "url")
+        message = "Safari accepted the URL. Page contents have not been verified."
+    } else if name != "open_app" || value.is_empty() || value.contains("/") { return tandem.core.failure("Expected an app name.") }
+    if Bridge.open(value, kind) == 0 { return tandem.core.failure("Could not verify the requested workspace action.") }
+    tandem.core.Output { text: message, switched: kind == 0 }
+}
+
+priv fn handle(t: tandem.core.Tree, id: str) -> Option<u64> {
+    if !tandem.core.valid_id(id) { return .None }
+    let index = std.num.parse_u64(id[1..id.len()]) ?? 0
+    if index == 0 || index > t.nodes.len() { return .None }
+    .Some(t.nodes[index-1].handle)
+}
+
+pub fn chord(keys: str) -> Option<(u16, u64)> {
+    let parts = std.text.lower(keys).split("+")
+    if parts.is_empty() { return .None }
+    let code = key_code(parts[parts.len()-1])?
+    let flags: u64 = 0
+    for i in 0..parts.len()-1 {
+        let modifier = parts[i]
+        if tandem.core.one(modifier, ["command", "cmd"]) { flags = flags | 1048576 }
+        else if tandem.core.one(modifier, ["control", "ctrl"]) { flags = flags | 262144 }
+        else if tandem.core.one(modifier, ["option", "alt"]) { flags = flags | 524288 }
+        else if modifier == "shift" { flags = flags | 131072 }
+        else { return .None }
+    }
+    .Some((code, flags))
+}
+
+priv fn input(session: tandem.core.Session, a: tandem.core.Action, target: str) -> tandem.core.Output needs { Bridge } {
+    let before = snapshot(target, 0)
+    if before.window.is_empty() { return tandem.core.failure("Window unavailable before input.") }
+    let sent: u8 = 0
+    if a.name == "press" || a.name == "set_value" {
+        let .Some(index) = handle(session.inspection, tandem.core.get(a.args, "id")) else { return tandem.core.failure("Unknown element ID.") }
+        sent = Bridge.ax(index, if a.name == "set_value" { 1 } else { 0 }, tandem.core.get(a.args, "value"))
+    } else if a.name == "key_combo" {
+        let .Some(keys) = chord(tandem.core.get(a.args, "keys")) else { return tandem.core.failure("Unknown shortcut.") }
+        sent = Bridge.key(keys.0, keys.1)
+    } else if a.name == "type_text" { sent = Bridge.type_text(tandem.core.get(a.args, "text")) }
+    if sent == 0 { return tandem.core.failure("Input failed or the reviewed target changed. Check before retrying.") }
+    if Bridge.pause(100) == 0 { return tandem.core.stopped("Cancelled.") }
+    let after = snapshot(target, 0)
+    let change = tandem.core.diff(before, after)
+    tandem.core.Output { text: change.summary.clone(), change: .Some(change) }
+}
+
+pub layer MacDesktop: tandem.core.Desktop needs { Bridge } {
+    fn unsupported(a: tandem.core.Action) -> str {
+        if tandem.core.one(a.name, ["click_at", "scroll", "screenshot", "run_applescript", "annotate", "clear_annotations", "highlight"]) {
+            return "${a.name} is unsupported by this build."
+        }
+        ""
+    }
+    fn target(a: tandem.core.Action) -> str {
+        if !tandem.core.foreground(a) { return "This Mac" }
+        read(Bridge.target(if a.name == "type_text" || a.name == "key_combo" { 1 } else { 0 }))
+    }
+    fn approve(prompt: str, external: bool) -> bool { Bridge.review(prompt, if external { 1 } else { 0 }) == 1 }
+    fn execute(mut session: tandem.core.Session, a: tandem.core.Action, target: str) -> tandem.core.Output {
+        if a.name == "wait" {
+            if Bridge.pause(tandem.core.integer(a.args, "milliseconds").to_u64()) == 0 { return tandem.core.stopped("Cancelled.") }
+            return tandem.core.Output { text: "Waited." }
+        }
+        if a.name == "get_ui_tree" {
+            session.inspection = snapshot(target, 1)
+            if session.inspection.nodes.is_empty() { return tandem.core.failure("Accessibility tree unavailable.") }
+            return tandem.core.Output { text: session.inspection.render() }
+        }
+        if tandem.core.changes(a.name) { return input(session, a, target) }
+        workspace(a)
+    }
+}

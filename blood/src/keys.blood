@@ -1,0 +1,65 @@
+namespace tandem.mac
+
+priv fn key_code(name: str) -> Option<u16> {
+    if name == "a" { return .Some(0) }
+    if name == "s" { return .Some(1) }
+    if name == "d" { return .Some(2) }
+    if name == "f" { return .Some(3) }
+    if name == "h" { return .Some(4) }
+    if name == "g" { return .Some(5) }
+    if name == "z" { return .Some(6) }
+    if name == "x" { return .Some(7) }
+    if name == "c" { return .Some(8) }
+    if name == "v" { return .Some(9) }
+    if name == "b" { return .Some(11) }
+    if name == "q" { return .Some(12) }
+    if name == "w" { return .Some(13) }
+    if name == "e" { return .Some(14) }
+    if name == "r" { return .Some(15) }
+    if name == "y" { return .Some(16) }
+    if name == "t" { return .Some(17) }
+    if name == "1" { return .Some(18) }
+    if name == "2" { return .Some(19) }
+    if name == "3" { return .Some(20) }
+    if name == "4" { return .Some(21) }
+    if name == "6" { return .Some(22) }
+    if name == "5" { return .Some(23) }
+    if name == "=" { return .Some(24) }
+    if name == "9" { return .Some(25) }
+    if name == "7" { return .Some(26) }
+    if name == "-" { return .Some(27) }
+    if name == "8" { return .Some(28) }
+    if name == "0" { return .Some(29) }
+    if name == "]" { return .Some(30) }
+    if name == "o" { return .Some(31) }
+    if name == "u" { return .Some(32) }
+    if name == "[" { return .Some(33) }
+    if name == "i" { return .Some(34) }
+    if name == "p" { return .Some(35) }
+    if name == "return" { return .Some(36) }
+    if name == "enter" { return .Some(36) }
+    if name == "l" { return .Some(37) }
+    if name == "j" { return .Some(38) }
+    if name == "'" { return .Some(39) }
+    if name == "k" { return .Some(40) }
+    if name == ";" { return .Some(41) }
+    if name == "\\" { return .Some(42) }
+    if name == "," { return .Some(43) }
+    if name == "/" { return .Some(44) }
+    if name == "n" { return .Some(45) }
+    if name == "m" { return .Some(46) }
+    if name == "." { return .Some(47) }
+    if name == "tab" { return .Some(48) }
+    if name == "space" { return .Some(49) }
+    if name == "`" { return .Some(50) }
+    if name == "delete" { return .Some(51) }
+    if name == "backspace" { return .Some(51) }
+    if name == "esc" { return .Some(53) }
+    if name == "escape" { return .Some(53) }
+    if name == "forwarddelete" { return .Some(117) }
+    if name == "left" { return .Some(123) }
+    if name == "right" { return .Some(124) }
+    if name == "down" { return .Some(125) }
+    if name == "up" { return .Some(126) }
+    .None
+}

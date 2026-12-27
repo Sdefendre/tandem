@@ -20,6 +20,7 @@ pub struct Session {
 }
 
 pub service Desktop {
+    fn unsupported(a: Action) -> str;
     fn target(a: Action) -> str;
     fn approve(prompt: str, external: bool) -> bool;
     fn execute(mut session: Session, a: Action, target: str) -> Output;
@@ -52,6 +53,8 @@ pub fn dispatch(mut session: Session, a: Action, s: Settings, mut queue: Correct
     defer { session.busy = false }
     let reason = interrupted(session)
     if !reason.is_empty() { return stopped(reason) }
+    let unavailable = Desktop.unsupported(a)
+    if !unavailable.is_empty() { return stopped(unavailable) }
     let target = Desktop.target(a)
     if foreground(a) && target.is_empty() { return stopped("No accessible foreground window.") }
     if one(a.name, ["press", "set_value", "screenshot", "click_at", "highlight"]) || (a.name == "scroll" && has(a.args, "id")) || (a.name == "annotate" && foreground(a)) {
