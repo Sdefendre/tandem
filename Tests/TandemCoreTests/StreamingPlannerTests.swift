@@ -512,6 +512,38 @@ struct StreamingPlannerTests {
         }
     }
 
+    @Test func correctionsAndFailuresKeepThinkingOffAndPrivateDeltasOutOfHistory() async throws {
+        for (base, model, field) in [
+            ("https://api.deepseek.com", "deepseek-flash", "thinking"),
+            ("https://openrouter.ai/api/v1", "deepseek/deepseek-v4.1-flash-1214", "reasoning")
+        ] {
+            var settings = Settings()
+            settings.baseURL = base
+            settings.model = model
+            var visible = ""
+            var requests = 0
+            let chat = try planner(settings, onEvent: { if case .assistantText(let text) = $0 { visible += text } }) { stub in
+                let body = stub.body
+                #expect(body[field] != nil)
+                #expect(!String(describing: body).contains("private reasoning"))
+                requests += 1
+                stub.start()
+                stub.send(#"data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"private reasoning","content":null}}]}"# + "\n\n")
+                stub.send(list + finish)
+                stub.end()
+            }
+            for _ in 0..<2 {
+                #expect(try await chat.next() == .listApps)
+                chat.observe(ActionResult("No change", failed: true))
+            }
+            #expect(try await chat.next() == .listApps)
+            chat.observe(ActionResult("Finder"))
+            #expect(chat.correct("That was the wrong window. Check again."))
+            #expect(try await chat.next() == .listApps)
+            #expect(visible.isEmpty && requests == 4)
+        }
+    }
+
     @Test func unrelatedBadRequestsDoNotDisableStreaming() async throws {
         for (first, message, retry) in [
             (true, "context length exceeded", false),

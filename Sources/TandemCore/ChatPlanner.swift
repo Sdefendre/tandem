@@ -81,6 +81,11 @@ final class ChatPlanner: LivePlanner {
     private let session: URLSession
     private let onEvent: Trail
     private var streaming: Bool
+    // Keep the mode stable even on corrections. DeepSeek thinking-mode tool
+    // calls require replaying reasoning_content, which we deliberately discard.
+    private enum ThinkingControl { case deepSeek, openRouter }
+    private var thinkingControl: ThinkingControl?
+
     // Settings are fixed for this planner. Reuse only schemas, never request content.
     private lazy var tools: [[String: Any]] = Tool.all.filter { settings.permits($0.name) }.map { tool in
         if settings.liveVision && tool.name == "screenshot" {
@@ -161,6 +166,12 @@ final class ChatPlanner: LivePlanner {
         self.settings = settings
         endpoint = try settings.provider().completions
         self.apiKey = apiKey
+        switch endpoint.host?.lowercased() {
+        case "api.deepseek.com": thinkingControl = .deepSeek
+        case "openrouter.ai" where settings.model.lowercased().hasPrefix("deepseek/"):
+            thinkingControl = .openRouter
+        default: break
+        }
         if Self.requestsExecution(goal, settings) {
             executionRequests = 1
             actionOutstanding = true
@@ -275,10 +286,16 @@ final class ChatPlanner: LivePlanner {
             guard settings.liveVision else { throw AgentError.invalidVision }
             Self.appendUser(&outgoing, [ChatTransport.image(liveImage)])
         }
-        return [
+        var body: [String: Any] = [
             "model": settings.model, "messages": outgoing, "tool_choice": callID.isEmpty ? "required" : "auto",
             "parallel_tool_calls": false, "tools": tools
         ]
+        switch thinkingControl {
+        case .deepSeek: body["thinking"] = ["type": "disabled"]
+        case .openRouter: body["reasoning"] = ["enabled": false]
+        case nil: break
+        }
+        return body
     }
 
     private func makeRequest() throws -> URLRequest {

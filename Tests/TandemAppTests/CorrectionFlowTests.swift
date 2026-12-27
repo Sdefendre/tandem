@@ -349,6 +349,26 @@ struct CorrectionFlowTests {
         #expect(provider.requests.count == 1 && app.trail.last?.kind == .finished)
     }
 
+    @Test func speculativeBodyMatchesSubmissionEvenWithAHostedModelName() async throws {
+        defer { provider.stop() }
+        var settings = app.settings
+        settings.model = "deepseek/deepseek-v4.1-flash-1214"
+        let goal = "Explain the report title"
+        let plan = try #require(try SpeculativePlan(goal: goal, settings: settings, context: []))
+        defer { plan.cancel() }
+        let planner = try ChatPlanner(goal: goal, settings: settings, apiKey: "")
+        let request = try planner.requestBody(liveImage: nil)
+        try await until { !provider.requests.isEmpty }
+        let posted = try #require(provider.requests.first)
+        #expect(try ChatTransport.encode(request) == Data(posted.utf8))
+        #expect(request["reasoning"] == nil && request["thinking"] == nil)
+        let reply = LoopbackProvider.call("done", #"{"message":"Ready."}"#, id: "early")
+        provider.reply(reply)
+        let hit = try await plan.take(settings: settings, request: request)
+        #expect(hit?.0 == Data(reply.utf8))
+        #expect(provider.requests.count == 1)
+    }
+
     @Test func speculativeRequestHonorsConfiguredTimeout() async throws {
         defer { provider.stop() }
         var settings = app.settings
