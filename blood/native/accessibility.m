@@ -156,3 +156,64 @@ uint8_t tandem_type(const uint8_t *bytes, size_t length) {
         return 1;
     }
 }
+
+static CGRect bounds(id e) {
+    id p = attribute(e, kAXPositionAttribute), s = attribute(e, kAXSizeAttribute);
+    CGRect frame = CGRectZero;
+    if (!p || !s || CFGetTypeID((__bridge CFTypeRef)p) != AXValueGetTypeID() ||
+        CFGetTypeID((__bridge CFTypeRef)s) != AXValueGetTypeID() ||
+        !AXValueGetValue((__bridge AXValueRef)p, kAXValueCGPointType, &frame.origin) ||
+        !AXValueGetValue((__bridge AXValueRef)s, kAXValueCGSizeType, &frame.size)) return CGRectZero;
+    return frame;
+}
+uint64_t tandem_bounds(uint64_t index) {
+    @autoreleasepool {
+        id e = verified(index);
+        if (!e) return TDReply(nil);
+        CGRect rect = bounds(e);
+        if (CGRectIsEmpty(rect) || CGRectIsInfinite(rect)) return TDReply(nil);
+        return TDReply(@{@"x": @(rect.origin.x), @"y": @(rect.origin.y),
+                         @"width": @(rect.size.width), @"height": @(rect.size.height)});
+    }
+}
+
+// Scroll at the existing pointer only. A nested scroll area consumes the wheel
+// before its container, so verify the closest one and the focused window.
+static bool hit(CGPoint pt, id pane) {
+    AXUIElementRef sys = AXUIElementCreateSystemWide(), element = NULL;
+    AXError result = AXUIElementCopyElementAtPosition(sys, pt.x, pt.y, &element);
+    CFRelease(sys);
+    if (result != kAXErrorSuccess || !element) return false;
+    id node = CFBridgingRelease(element);
+    if (!same(node, windowRef) && !same(attribute(node, kAXWindowAttribute), windowRef)) return false;
+    if (!pane) return true;
+    for (int i = 0; i < 32 && node && !same(node, windowRef); ++i) {
+        NSString *role = attribute(node, kAXRoleAttribute);
+        if (!role) return false;
+        if ([role isEqual:@"AXScrollArea"]) return same(node, pane);
+        node = attribute(node, kAXParentAttribute);
+    }
+    return false;
+}
+uint8_t tandem_scroll(int64_t index, int32_t y, int32_t x) {
+    @autoreleasepool {
+        if (!current()) return 0;
+        id pane = index >= 0 ? verified(index) : nil;
+        if (index >= 0 && ![attribute(pane, kAXRoleAttribute) isEqual:@"AXScrollArea"]) return 0;
+        CGEventRef position = CGEventCreate(NULL);
+        if (!position) return 0;
+        CGPoint pt = CGEventGetLocation(position);
+        CFRelease(position);
+        if (!CGRectContainsPoint(bounds(windowRef), pt) || (pane && !CGRectContainsPoint(bounds(pane), pt)) ||
+            !hit(pt, pane) || !current()) return 0;
+        CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 2, y, x);
+        if (!event) return 0;
+        CGEventSetLocation(event, pt);
+        CGEventRef last = CGEventCreate(NULL);
+        bool ok = last && CGPointEqualToPoint(CGEventGetLocation(last), pt) && !TDStopped();
+        if (last) CFRelease(last);
+        if (ok) CGEventPostToPid(owner, event);
+        CFRelease(event);
+        return ok;
+    }
+}

@@ -12,3 +12,18 @@ test "Element references are scoped to the pruned inspection" {
     assert handle(t, "e1") == .Some(7)
     assert handle(t, "e01").is_none() && handle(t, "e2").is_none() && handle(t, "0").is_none()
 }
+
+test "AnnotationTests element coordinates and caption colors survive resolution" {
+    let frame = tandem.core.parse(r#"{"x":-100,"y":20,"width":60,"height":30}"#)
+    let mark = tandem.core.parse(r##"{"kind":"label","id":"e1","text":"Save","text_color":"#fff"}"##)
+    let resolved = position(mark, frame)
+    assert number(resolved, "x") == -70.0 && number(resolved, "y") == 82.0
+    assert !tandem.core.has(resolved, "id") && tandem.core.get(resolved, "text_color") == "#fff"
+}
+test "AnnotationTests arrow targets the center and missing frames fail" {
+    let frame = tandem.core.parse(r#"{"x":42,"y":21,"width":60,"height":30}"#)
+    let mark = tandem.core.parse(r#"{"kind":"arrow","id":"e2","from_x":4,"from_y":7}"#)
+    let resolved = position(mark, frame)
+    assert number(resolved, "x") == 72.0 && number(resolved, "y") == 36.0
+    assert number(resolved, "from_x") == 4.0 && position(mark, .Null).is_null()
+}

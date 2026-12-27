@@ -11,6 +11,10 @@ pub extern service Bridge {
     fn type_text(text: [u8]) -> u8 = "tandem_type";
     fn script_eval(input: [u8]) -> u64 = "tandem_script_eval";
     fn script_run(input: [u8], timeout: u64) -> u64 = "tandem_script_run";
+    fn bounds(index: u64) -> u64 = "tandem_bounds";
+    fn overlay(marks: [u8], flash: u8) -> u8 = "tandem_overlay";
+    fn clear() = "tandem_clear";
+    fn scroll(index: i64, y: i32, x: i32) -> u8 = "tandem_scroll";
     fn setup(mcp: u8) = "tandem_setup";
     fn cancelled() -> u8 = "tandem_cancelled";
     fn pause(ms: u64) -> u8 = "tandem_pause";

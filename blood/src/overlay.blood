@@ -1,0 +1,70 @@
+namespace tandem.mac
+
+priv fn number(o: std.json.Value, k: str) -> f64 { tandem.core.field(o, k).as_f64() ?? 0.0 }
+
+pub fn position(mark: std.json.Value, frame: std.json.Value) -> std.json.Value {
+    let kind = tandem.core.get(mark, "kind")
+    let x = number(frame, "x")
+    let y = number(frame, "y")
+    let w = number(frame, "width")
+    let h = number(frame, "height")
+    if w <= 0.0 || h <= 0.0 { return .Null }
+    let fields = "{\"kind\":${tandem.core.q(kind)}"
+    if kind == "circle" { fields.push(",\"x\":$x,\"y\":$y,\"width\":$w,\"height\":$h") }
+    else if kind == "label" { fields.push(",\"x\":${x+w/2.0},\"y\":${y+h+32.0}") }
+    else {
+        let fx = if tandem.core.has(mark, "from_x") { number(mark, "from_x") } else { x-64.0 }
+        let fy = if tandem.core.has(mark, "from_y") { number(mark, "from_y") } else { y-48.0 }
+        fields.push(",\"x\":${x+w/2.0},\"y\":${y+h/2.0},\"from_x\":$fx,\"from_y\":$fy")
+    }
+    for key in ["text", "text_color", "background_color"] {
+        if tandem.core.has(mark, key) { fields.push(",\"$key\":${tandem.core.q(tandem.core.get(mark, key))}") }
+    }
+    tandem.core.parse("$fields}")
+}
+
+pub fn overlay(mut session: tandem.core.Session, a: tandem.core.Action) -> tandem.core.Output needs { Bridge } {
+    if a.name == "clear_annotations" {
+        Bridge.clear()
+        session.marks.clear()
+        return tandem.core.Output { text: "Teaching marks cleared." }
+    }
+    let flash = a.name == "highlight"
+    let marks = tandem.core.field(a.args, "marks")
+    if flash { marks = tandem.core.parse("[{\"kind\":\"circle\",\"id\":${tandem.core.q(tandem.core.get(a.args, "id"))}}]") }
+    let resolved: Vec<str> = []
+    for i in 0..marks.len() {
+        let mark = marks.at(i) ?? .Null
+        let id = tandem.core.get(mark, "id")
+        if id.is_empty() { resolved.push(mark.encode()) }
+        else {
+            let .Some(index) = handle(session.inspection, id) else { return tandem.core.failure("Unknown annotation target.") }
+            let frame = tandem.core.parse(read(Bridge.bounds(index)))
+            resolved.push(position(mark, frame).encode())
+        }
+    }
+    let replace = flash || (tandem.core.field(a.args, "replace").as_bool() ?? false)
+    let batch = tandem.core.parse("{\"marks\":[${std.text.join(resolved, ",")}],\"replace\":$replace}")
+    let next = tandem.core.updated_marks(session.marks, batch) ?? { return tandem.core.failure("Check mark count and target bounds.") }
+    let all_marks: Vec<str> = []
+    for m in next { all_marks.push(m.encode()) }
+    if Bridge.overlay("[${std.text.join(all_marks, ",")}]", if flash { 1 } else { 0 }) == 0 {
+        return tandem.core.failure("Could not display teaching marks.")
+    }
+    if !flash { session.marks = next }
+    tandem.core.Output { text: "Displayed teaching marks." }
+}
+
+pub fn scroll(session: tandem.core.Session, a: tandem.core.Action) -> tandem.core.Output needs { Bridge } {
+    let index: i64 = -1
+    if tandem.core.has(a.args, "id") {
+        let .Some(h) = handle(session.inspection, tandem.core.get(a.args, "id")) else { return tandem.core.failure("Unknown pane.") }
+        index = h.to_i64()
+    }
+    let dir = tandem.core.get(a.args, "direction")
+    let n = tandem.core.integer(a.args, "amount").to_i32()
+    let y: i32 = if dir == "up" { n } else if dir == "down" { -n } else { 0 }
+    let x: i32 = if dir == "left" { n } else if dir == "right" { -n } else { 0 }
+    if Bridge.scroll(index, y, x) == 0 { return tandem.core.failure("Position the pointer inside the requested window or pane and inspect it again.") }
+    tandem.core.Output { text: "Scroll dispatched. Inspect again to verify the result." }
+}
