@@ -52,3 +52,25 @@ pub fn Tree.resolve(t: Tree, label: str) -> str {
     }
     ""
 }
+
+priv fn choice_ids(t: Tree, label: str) -> Vec<str> {
+    let name = label.clone()
+    for prefix in ["on ", "the "] {
+        let hits = t.candidates(name)
+        if hits.len() > 1 { return hits }
+        if name.starts_with(prefix) { name = name[prefix.len()..name.len()].trim() }
+    }
+    let hits = t.candidates(name)
+    if hits.len() > 1 { return hits }
+    if name.ends_with(" button") { return t.candidates(name[0..name.len()-7]) }
+    []
+}
+
+pub fn number_choice(answer: str, count: u64) -> u64 {
+    let value = std.text.lower(strip_end(answer))
+    if value.starts_with("number ") { value = value[7..value.len()].trim() }
+    let names = ["one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen","sixteen","seventeen","eighteen","nineteen","twenty"]
+    for i in 0..std.num.min(count,names.len()) { if value == names[i] { return i+1 } }
+    let index = std.num.parse_u64(value) ?? 0
+    if index <= count { index } else { 0 }
+}

@@ -14,8 +14,11 @@ pub fn Corrections.add(mut queue: Corrections, text: str, local: str, partial: b
     queue.rows.push(Revision { id: queue.serial, text: value, local: clip(local, 1000), phase: if partial { .Draft } else { .Queued } })
 }
 
-pub fn Corrections.discard(mut queue: Corrections, id: u64) {
-    queue.rows.retain { r => r.id != id || r.phase != .Queued }
+// Stopping drops every submitted item. A single withdrawal can only
+// remove the named revision before it has been sent.
+pub fn Corrections.discard(mut queue: Corrections, id: Option<u64>) {
+    if id is .Some(serial) { queue.rows.retain { r => r.id != serial || r.phase != .Queued } }
+    else { queue.rows.retain { r => r.phase == .Draft } }
 }
 
 pub fn Corrections.fold(mut queue: Corrections, loopback: bool) -> Vec<str> {
@@ -31,7 +34,7 @@ pub fn Corrections.fold(mut queue: Corrections, loopback: bool) -> Vec<str> {
 }
 
 pub fn Corrections.applied(mut queue: Corrections) { queue.rows.retain { r => r.phase != .Sending } }
-pub fn Corrections.cancel(mut queue: Corrections) { queue.rows.retain { r => r.phase == .Draft } }
+pub fn Corrections.cancel(mut queue: Corrections) { queue.discard(.None) }
 pub fn Corrections.drain(mut queue: Corrections) -> Vec<str> {
     let result: Vec<str> = []
     for r in queue.rows { result.push(r.text.clone()) }

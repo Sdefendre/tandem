@@ -75,3 +75,14 @@ test "VoiceTests arrows convert whole final phrases only, stop and ignore are di
     assert arrow_keys("right right right right right right right right right") == .Some([])
     for text in ["Stop.", "cancel", "Never mind!", ""] { assert arrow_keys(text).is_none() }
 }
+
+test "PermissionTests independent preflight attempts and external grants" {
+    let denied = tandem.core.parse(r#"{"CGPreflightScreenCaptureAccess":false,"AXIsProcessTrusted":false,"microphone":2,"speech":0}"#)
+    for i in 0..2 {
+        assert access(denied,i,false) == "Request" && access(denied,i,true) == "Open Settings"
+    }
+    assert access(denied,2,false) == "Open Settings" && access(denied,3,false) == "Request"
+    let granted = tandem.core.parse(r#"{"AXIsProcessTrusted":true,"speech":3,"microphone":1}"#)
+    assert access(granted,0,true) == "Granted" && access(granted,3,true) == "Granted"
+    assert access(granted,2,false) == "Restricted" && access(granted,1,false) == "Unavailable"
+}

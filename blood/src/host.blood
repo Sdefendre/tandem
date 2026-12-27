@@ -35,6 +35,7 @@ pub service Desktop {
 pub service Front {
     fn now_ms() -> u64;
     fn cancelled() -> bool;
+    fn choose(rows: Vec<str>) -> u64;
     fn correction() -> str;
     fn event(kind: str, tool: str, status: str, change: str);
 }

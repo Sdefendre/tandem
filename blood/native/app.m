@@ -20,7 +20,7 @@ void TDQuiet(void);
 @property(nonatomic) NSStatusItem *item;
 @property(nonatomic) NSTimeInterval lastEscape;
 @property(nonatomic) NSTextField *draft, *status, *base, *model;
-@property(nonatomic) NSButton *arrows, *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
+@property(nonatomic) NSButton *permissions, *arrows, *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
 @property(nonatomic) NSTextView *trail;
 @property(nonatomic) NSDictionary *pending;
 @property(nonatomic) NSMutableArray<NSString *> *corrections;
@@ -136,6 +136,7 @@ bool TDIsApp(void) { return controller != nil; }
     self.stop.enabled = self.revise.enabled = NO;
     NSScrollView *scroll = [NSTextView scrollableTextView];
     scroll.frame = NSMakeRect(20,108,544,176);
+    self.permissions = [self button:@"Permissions…" action:@selector(setup:) x:150 y:68 width:138];
     self.arrows = [self button:@"Voice Arrows" action:@selector(arrowMode:) x:16 y:68 width:132];
     self.trail = scroll.documentView;
     self.trail.editable = NO;
@@ -156,6 +157,13 @@ bool TDIsApp(void) { return controller != nil; }
     [self.trail scrollRangeToVisible:NSMakeRange(self.trail.string.length,0)];
 }
 - (void)dictate:(id)sender { TDDictate(self.draft, self.status, self.mic, !self.running); }
+- (void)setup:(id)sender {
+    if (!self.running && !self.pending) {
+        TDStopSpeech();
+        self.mic.title = @"Dictate";
+        self.pending = @{@"kind":@"permissions"};
+    }
+}
 - (void)arrowMode:(id)sender {
     if (self.running || self.pending || self.guide.state == NSControlStateValueOn) return;
     TDStopSpeech();
@@ -202,7 +210,7 @@ bool TDIsApp(void) { return controller != nil; }
         if (!self.hidden) [self.hud orderFrontRegardless];
     } else [self.hud orderOut:nil];
     self.stop.enabled = self.revise.enabled = busy;
-    self.arrows.enabled = !busy;
+    self.permissions.enabled = self.arrows.enabled = !busy;
     self.mic.enabled = self.run.enabled = self.draft.enabled = YES;
     self.base.enabled = self.model.enabled = self.vision.enabled = self.guide.enabled = self.key.enabled = !busy;
     self.run.title = busy ? @"Correct" : @"Run";
@@ -319,5 +327,48 @@ void tandem_end_run(const uint8_t *bytes, size_t length, const uint8_t *draft, s
             if (!controller.hidden) [controller.panel makeKeyAndOrderFront:nil];
         }
         controller.original = nil;
+    }
+}
+
+int64_t tandem_checklist(const uint8_t *bytes, size_t n) {
+    @autoreleasepool {
+        NSArray *rows = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:n] options:0 error:nil];
+        if (rows.count != 4) return -1;
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Tandem permissions";
+        alert.informativeText = @"Accessibility controls apps. Screen Recording captures reviewed windows. Microphone and Speech Recognition enable voice input. Choose a permission to request access or open Settings.";
+        [alert addButtonWithTitle:@"Continue"];
+        for (NSString *row in rows) {
+            NSButton *button = [alert addButtonWithTitle:row];
+            button.enabled = [row hasSuffix:@"Request"] || [row hasSuffix:@"Open Settings"];
+        }
+        [alert addButtonWithTitle:@"Refresh"];
+        return [alert runModal] - NSAlertSecondButtonReturn;
+    }
+}
+
+uint64_t tandem_ask(const uint8_t *bytes, size_t n) {
+    @autoreleasepool {
+        NSArray *rows = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:n] options:0 error:nil];
+        if (!rows.count || TDStopped()) return 0;
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Which control?";
+        alert.informativeText = @"Choose a row, type its number, or say a number. You’ll review the press separately.";
+        NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0,0,450,64)];
+        NSPopUpButton *list = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,32,450,30)];
+        [list addItemsWithTitles:rows];
+        [box addSubview:list];
+        NSTextField *number = [[NSTextField alloc] initWithFrame:NSMakeRect(0,0,450,24)];
+        number.placeholderString = @"Number (optional)";
+        [box addSubview:number];
+        alert.accessoryView = box;
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Choose"];
+        [alert addButtonWithTitle:@"Say number"];
+        NSModalResponse result = [alert runModal];
+        if (TDStopped()) return 0;
+        if (result == NSAlertThirdButtonReturn) return TDReply(@"listen");
+        if (result != NSAlertSecondButtonReturn) return 0;
+        return TDReply(number.stringValue.length ? number.stringValue : @(list.indexOfSelectedItem+1).stringValue);
     }
 }

@@ -55,7 +55,7 @@ test "CorrectionTests queue tracks drafts and in-flight items" {
     q.add("partial", "", true)
     q.add("two", "", false)
     assert q.fold(false) == ["one", "two"]
-    q.discard(1)
+    q.discard(.Some(1))
     assert q.rows.len() == 3
     assert q.drain() == ["one", "partial", "two"]
     assert q.rows.is_empty()
@@ -64,8 +64,8 @@ test "CorrectionTests discard uses identity even for identical text" {
     let q = Corrections {}
     q.add("same", "a", false)
     q.add("same", "b", false)
-    q.discard(1)
-    q.discard(1)
+    q.discard(.Some(1))
+    q.discard(.Some(1))
     assert q.fold(true) == ["b"]
     q.applied()
     assert q.rows.is_empty()

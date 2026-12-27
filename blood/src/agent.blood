@@ -29,13 +29,29 @@ pub fn run(goal: str, s: Settings, key: str, mut router: Router, mut queue: Corr
     run_selected(goal, s, key, mut router, mut queue, history, .None)
 }
 
-priv fn local_action(goal: str, s: Settings, mut router: Router, mut session: Session) -> Option<Action> needs { Desktop } {
+priv fn local_action(goal: str, s: Settings, mut router: Router, mut session: Session) -> Option<Action> needs { Desktop, Front } fails { Invalid } {
     let local = router.route(goal, s)
     if local.is_none() && s.permits("press") {
         let label = press_label(goal)
         if !label.is_empty() {
             let tree = Desktop.local_tree()
             let id = tree.resolve(label)
+            if id.is_empty() && !tree.partial {
+                let ids = choice_ids(tree,label)
+                if ids.len() > 1 {
+                    let rows: Vec<str> = []
+                    for hit in ids {
+                        let index = std.num.parse_u64(hit[1..hit.len()]) ?? 0
+                        if index == 0 || index > tree.nodes.len() { fail Invalid {} }
+                        let node = tree.nodes[index-1]
+                        let title = if node.title.is_empty() { node.value.clone() } else { node.title.clone() }
+                        rows.push(reveal(redact("${rows.len()+1}. $title · ${node.role} · $hit · ${tree.window}")))
+                    }
+                    let picked = Front.choose(rows)
+                    if picked == 0 || picked > ids.len() { fail Invalid {} }
+                    id = ids[picked-1].clone()
+                }
+            }
             if !id.is_empty() {
                 session.inspection = tree
                 local = .Some(Action { name: "press", args: parse("{\"id\":\"$id\"}") })
@@ -57,14 +73,14 @@ pub fn run_selected(goal: str, s: Settings, key: str, mut router: Router, mut qu
     if local is .Some(picked) {
         if !s.permits(picked.name) || !one(picked.name, ["open_app", "open_folder"]) { return stopped("Launcher action disabled.") }
         router.last = .Some(picked.clone())
-    } else if queue.rows.is_empty() { local = local_action(goal, s, mut router, mut session) }
+    } else if queue.rows.is_empty() { local = local_action(goal, s, mut router, mut session) ?? { return stopped("Control choice cancelled.") } }
     if local.is_none() && queue.rows.is_empty() && !s.decision_env.is_empty() {
         let body = decision_body(goal, s)
         if !body.is_empty() && interrupted(session).is_empty() {
             let response = Planner.decide(body, s.decision_env, session.deadline)
             let phrase = suggested(goal, response, s)
             if !phrase.is_empty() && interrupted(session).is_empty() {
-                local = local_action(phrase, s, mut router, mut session)
+                local = local_action(phrase, s, mut router, mut session) ?? { return stopped("Control choice cancelled.") }
             }
         }
     }

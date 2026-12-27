@@ -88,3 +88,29 @@ uint8_t tandem_pause(uint64_t millis) {
     }
     return !TDStopped();
 }
+
+void tandem_permission(uint64_t index, uint8_t prompt) {
+    @autoreleasepool {
+        NSArray *panes = @[@"Accessibility",@"ScreenCapture",@"Microphone",@"SpeechRecognition"];
+        if (index >= panes.count || TDStopped()) return;
+        if (!prompt) {
+            NSString *url = [@"x-apple.systempreferences:com.apple.preference.security?Privacy_" stringByAppendingString:panes[index]];
+            [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:url]];
+        } else if (index == 0) {
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt:@YES});
+        } else if (index == 1) {
+            CGRequestScreenCaptureAccess();
+        } else {
+            NSString *key = index == 2 ? @"NSMicrophoneUsageDescription" : @"NSSpeechRecognitionUsageDescription";
+            if (![[NSBundle.mainBundle objectForInfoDictionaryKey:key] length]) return;
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            if (index == 2) [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted){
+                dispatch_semaphore_signal(done);
+            }];
+            else [SFSpeechRecognizer requestAuthorization:^(SFSpeechRecognizerAuthorizationStatus status){
+                dispatch_semaphore_signal(done);
+            }];
+            while (!TDStopped() && dispatch_semaphore_wait(done, DISPATCH_TIME_NOW)) TDPump(.05);
+        }
+    }
+}

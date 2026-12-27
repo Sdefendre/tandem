@@ -1,0 +1,36 @@
+namespace tandem.app
+
+pub fn access(packet: std.json.Value, index: u64, attempted: bool) -> str {
+    let keys = ["AXIsProcessTrusted","CGPreflightScreenCaptureAccess","microphone","speech"]
+    if index >= keys.len() { return "Unavailable" }
+    let key = keys[index].clone()
+    if index < 2 {
+        let .Some(granted) = tandem.core.field(packet,key).as_bool() else { return "Unavailable" }
+        if granted { return "Granted" }
+        if attempted { return "Open Settings" }
+        return "Request"
+    }
+    let state = tandem.core.integer(packet,key)
+    if state == 3 { return "Granted" }
+    if state == 0 && !attempted { return "Request" }
+    if (index == 2 && state == 1) || (index == 3 && state == 2) { return "Restricted" }
+    if state >= 0 && state <= 2 { return "Open Settings" }
+    "Unavailable"
+}
+
+priv fn permissions(mut asked: Vec<bool>) needs { Panel, tandem.mac.Bridge } {
+    let names = ["Accessibility","Screen Recording","Microphone","Speech Recognition"]
+    while tandem.mac.Bridge.cancelled() == 0 {
+        let packet = tandem.core.parse(tandem.mac.read(tandem.mac.Bridge.permissions()))
+        let rows: Vec<str> = []
+        for i in 0..4 { rows.push("${names[i]}   ·   ${access(packet,i,asked[i])}") }
+        let choice = Panel.checklist(std.json.encode(rows))
+        if choice < 0 { break }
+        if choice >= 4 { continue }
+        let index = choice.to_u64()
+        let status = access(tandem.core.parse(tandem.mac.read(tandem.mac.Bridge.permissions())),index,asked[index])
+        if status != access(packet,index,asked[index]) { continue }
+        if status == "Request" { asked[index] = true; Panel.permission(index,1) }
+        if status == "Open Settings" { Panel.permission(index,0); break }
+    }
+}

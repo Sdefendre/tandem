@@ -4,6 +4,7 @@ priv layer Console: tandem.core.Front needs { tandem.mac.Bridge, std.sys.Stdio, 
     fn now_ms() -> u64 { std.sys.Clock.now() / 1000000 }
     fn event(kind: str, tool: str, status: str, change: str) { tandem.cli.log(kind, tool, status, change) }
     fn cancelled() -> bool { tandem.mac.Bridge.cancelled() != 0 }
+    fn choose(rows: Vec<str>) -> u64 { 0 }
     fn correction() -> str { "" }
 }
 pub fn main() -> u8 {

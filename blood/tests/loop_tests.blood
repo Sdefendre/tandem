@@ -1,6 +1,8 @@
 namespace tandem.core
 
 pub struct Scenario {
+    choice: u64 = 0
+    ambiguous: bool = false
     begun: u64 = 0
     ended: u64 = 0
     live_ok: bool = true
@@ -49,7 +51,11 @@ pub layer Harness: Planner, Desktop, Front, Probe {
         frames.seen += 1
         parse(r#"{"jpeg":"AQID","jpeg_bytes":3,"width":448,"height":252}"#)
     }
-    fn local_tree() -> Tree { window([control("Save")]) }
+    fn choose(rows: Vec<str>) -> u64 { store.with { mut v => v.choice } }
+    fn local_tree() -> Tree {
+        if (store.with { mut v => v.ambiguous }) { return window([control("Save"),control("Save")]) }
+        window([control("Save")])
+    }
     fn target(a: Action) -> str {
         store.with { mut v => if v.switch_target && v.reviewed > 0 { "B" } else { "A" } }
     }
@@ -237,5 +243,17 @@ test "LiveCaptureTests no unreviewed or stale image on idle or denial" {
         Probe.prepare(Scenario { live_ok: false })
         assert (try reviewed_frame(mut f,s,true,session)).is_err()
         assert Probe.state().reviewed == 0
+    }
+}
+
+test "IdaUXTests spoken choices still require review and cancellation never falls through" {
+    assert number_choice("Number two.",2) == 2 && number_choice("two and one",2) == 0
+    provide { Harness } {
+        let cancelled = play("press save",Settings {},Scenario { ambiguous:true })
+        assert cancelled.failed && Probe.state().index == 0 && Probe.state().called.is_empty()
+        let denied = play("press save",Settings {},Scenario { ambiguous:true,choice:2,approve:false })
+        assert denied.failed && Probe.state().reviewed == 1 && Probe.state().called.is_empty()
+        assert !play("press save",Settings {},Scenario { ambiguous:true,choice:2 }).failed
+        assert Probe.state().called == ["press"]
     }
 }

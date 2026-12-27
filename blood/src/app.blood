@@ -1,6 +1,9 @@
 namespace tandem.app
 
 pub extern service Panel {
+    fn checklist(rows: [u8]) -> i64 = "tandem_checklist";
+    fn permission(index: u64, prompt: u8) = "tandem_permission";
+    fn ask(rows: [u8]) -> u64 = "tandem_ask";
     fn listen() -> u8 = "tandem_listen";
     fn speech_packet() -> u64 = "tandem_speech_packet";
     fn silence() = "tandem_silence";
@@ -21,6 +24,20 @@ pub extern service Panel {
 priv layer PanelFront: tandem.core.Front needs { Panel, tandem.mac.Bridge, std.sys.Clock } {
     fn now_ms() -> u64 { std.sys.Clock.now() / 1000000 }
     fn cancelled() -> bool { tandem.mac.Bridge.cancelled() != 0 }
+    fn choose(rows: Vec<str>) -> u64 {
+        for _ in 0..3 {
+            let answer = tandem.mac.read(Panel.ask(std.json.encode(rows)))
+            if answer == "listen" {
+                Panel.append("Say a number from 1 to ${rows.len()} or cancel.")
+                answer = hear("")
+            }
+            if tandem.core.one(std.text.lower(tandem.core.strip_end(answer)), ["", "stop", "cancel", "never mind"]) { break }
+            let index = tandem.core.number_choice(answer,rows.len())
+            if index > 0 { return index }
+            Panel.append("Try again with a number from the list.")
+        }
+        0
+    }
     fn correction() -> str { tandem.mac.read(Panel.correction()) }
     fn event(kind: str, tool: str, status: str, change: str) {
         if kind == "confirmation" { Panel.append("Review requested · $tool") }
@@ -169,6 +186,7 @@ pub fn main() -> u8 {
         Panel.append(binding_notice(Panel.shortcuts()))
         let model = Model {}
         let mic = Microphone {}
+        let asked = Vec.filled<bool>(4,false)
         while true {
             let request = tandem.core.parse(tandem.mac.read(Panel.request()))
             if !request.is_object() { break }
@@ -176,6 +194,7 @@ pub fn main() -> u8 {
                 if mic.feed(request) { Panel.end_dictation(mic.session) }
                 continue
             }
+            if tandem.core.get(request, "kind") == "permissions" { permissions(mut asked); continue }
             if tandem.core.get(request, "kind") == "arrows" {
                 let report = voice_arrows()
                 Panel.finish(report, "", 0)
