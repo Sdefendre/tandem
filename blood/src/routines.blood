@@ -1,0 +1,66 @@
+namespace tandem.app
+
+priv fn routine_key(text: str) -> str { std.text.join(tandem.core.words(text)," ") }
+
+pub fn valid_routine(draft: std.json.Value, all: std.json.Value) -> bool {
+    let name = routine_key(tandem.core.get(draft,"name"))
+    let steps = tandem.core.field(draft,"steps")
+    let id = tandem.core.get(draft,"id")
+    if id.is_empty() || name.is_empty() || name.len() > 48 || !steps.is_array() || steps.len() < 1 || steps.len() > 12 { return false }
+    for c in name.chars() { if c > 127 || (c != 32 && !std.text.is_ascii_alnum(c.to_u8())) { return false } }
+    for i in 0..all.len() {
+        let row = all.at(i) ?? .Null
+        if tandem.core.get(row,"id") != id && routine_key(tandem.core.get(row,"name")) == name { return false }
+    }
+    let seen: Vec<str> = []
+    for i in 0..steps.len() {
+        let step = steps.at(i) ?? .Null
+        let path = tandem.core.get(step,"path")
+        if !path.starts_with("/") || seen.contains(path) || !tandem.core.one(tandem.core.get(step,"tool"),["open_folder","open_app"]) { return false }
+        seen.push(path)
+    }
+    true
+}
+
+priv fn edit_routines() needs { Panel, tandem.mac.Bridge } {
+    let raw = tandem.mac.read(Panel.editor())
+    if raw.is_empty() { return }
+    let item = tandem.core.parse(raw)
+    let all = tandem.core.parse(tandem.mac.read(Panel.routines()))
+    let remove = tandem.core.field(item,"delete").as_bool() ?? false
+    if !remove && !valid_routine(item,all) { Panel.append("Use a unique routine name with 1–48 ASCII letters, digits or spaces and 1–12 destinations."); return }
+    if Panel.save_routine(raw) == 0 { Panel.append("Could not save launcher settings."); return }
+    Panel.append(if remove { "Routine removed." } else { "Routine saved." })
+}
+
+pub fn routine_match(goal: str, name: str) -> bool {
+    let key = routine_key(name)
+    tandem.core.one(tandem.core.strip_end(routine_key(goal)), ["start $key","run $key","run routine $key"])
+}
+
+priv fn routine(goal: str, s: tandem.core.Settings) -> Option<tandem.core.Output> needs { Panel, tandem.mac.Bridge } {
+    let all = tandem.core.parse(tandem.mac.read(Panel.routines()))
+    for i in 0..all.len() {
+        let item = all.at(i) ?? .Null
+        let name = tandem.core.get(item,"name")
+        if !routine_match(goal,name) { continue }
+        if !valid_routine(item,all) { return .Some(tandem.core.stopped("Check launcher settings.")) }
+        let steps = tandem.core.field(item,"steps")
+        let lines: Vec<str> = []
+        for j in 0..steps.len() {
+            let step = steps.at(j) ?? .Null
+            let tool = tandem.core.get(step,"tool")
+            if !s.permits(tool) { return .Some(tandem.core.stopped("Routine blocked by tool settings.")) }
+            lines.push("${j+1}. $tool · ${tandem.core.reveal(tandem.core.get(step,"path"))}")
+        }
+        if tandem.mac.Bridge.review("Run $name?\n${std.text.join(lines,"\n")}",0) == 0 { return .Some(tandem.core.stopped("Routine declined.")) }
+        for j in 0..steps.len() {
+            if tandem.mac.Bridge.cancelled() != 0 || Panel.launch_step((steps.at(j) ?? .Null).encode()) == 0 {
+                return .Some(tandem.core.stopped("Stopped at step ${j+1}. Check which destinations opened."))
+            }
+        }
+        return .Some(tandem.core.Output { text: "Completed ${steps.len()} launch requests." })
+    }
+    if routine_key(goal).starts_with("run routine ") { return .Some(tandem.core.stopped("No matching routine.")) }
+    .None
+}

@@ -1,6 +1,10 @@
 namespace tandem.app
 
 pub extern service Panel {
+    fn routines() -> u64 = "tandem_routines";
+    fn editor() -> u64 = "tandem_routine_edit";
+    fn save_routine(draft: [u8]) -> u8 = "tandem_save_routine";
+    fn launch_step(step: [u8]) -> u8 = "tandem_launch_step";
     fn clips(mode: u8) -> u8 = "tandem_clips";
     fn clip_poll() -> u64 = "tandem_clip_poll";
     fn clip_menu(rows: [u8], enabled: u8) -> i64 = "tandem_clip_menu";
@@ -160,6 +164,7 @@ priv fn Model.submit(mut m: Model, request: std.json.Value, mut revisions: tande
     m.configure(s)
     if clip_position(goal) is .Some(index) { m.clips.poll(); return m.clips.insert(index,s) }
     if tandem.core.one(tandem.core.single(goal), ["show clipboard history","open clipboard history"]) { return m.clips.menu(s) }
+    if routine(goal,s) is .Some(result) { return result }
     if answer(goal) is .Some(text) { return tandem.core.Output { text } }
     let choice = try { pick(goal, s)? } catch { err => { return tandem.core.stopped(err.message) } }
     let output = tandem.core.run_selected(goal, s, "", mut m.router, mut revisions, m.turns, choice)
@@ -198,6 +203,7 @@ pub fn main() -> u8 {
         while true {
             let request = tandem.core.parse(tandem.mac.read(Panel.request()))
             if !request.is_object() { break }
+            if tandem.core.get(request,"kind") == "launcher" { edit_routines(); continue }
             if tandem.core.get(request,"kind") == "poll" { model.clips.poll(); continue }
             if tandem.core.get(request,"kind") == "clips" {
                 let result = model.clips.menu(settings(request))

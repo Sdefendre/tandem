@@ -20,7 +20,7 @@ void TDQuiet(void);
 @property(nonatomic) NSStatusItem *item;
 @property(nonatomic) NSTimeInterval lastEscape;
 @property(nonatomic) NSTextField *draft, *status, *base, *model;
-@property(nonatomic) NSButton *clips, *permissions, *arrows, *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
+@property(nonatomic) NSButton *launcher, *clips, *permissions, *arrows, *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
 @property(nonatomic) NSTextView *trail;
 @property(nonatomic) NSDictionary *pending;
 @property(nonatomic) NSMutableArray<NSString *> *corrections;
@@ -136,6 +136,7 @@ bool TDIsApp(void) { return controller != nil; }
     self.stop.enabled = self.revise.enabled = NO;
     NSScrollView *scroll = [NSTextView scrollableTextView];
     scroll.frame = NSMakeRect(20,108,544,176);
+    self.launcher = [self button:@"Launcher…" action:@selector(launcherSettings:) x:402 y:68 width:162];
     self.clips = [self button:@"Clips…" action:@selector(clips:) x:289 y:68 width:110];
     self.permissions = [self button:@"Permissions…" action:@selector(setup:) x:150 y:68 width:138];
     self.arrows = [self button:@"Voice Arrows" action:@selector(arrowMode:) x:16 y:68 width:132];
@@ -158,6 +159,12 @@ bool TDIsApp(void) { return controller != nil; }
     [self.trail scrollRangeToVisible:NSMakeRange(self.trail.string.length,0)];
 }
 - (void)dictate:(id)sender { TDDictate(self.draft, self.status, self.mic, !self.running); }
+- (void)launcherSettings:(id)sender {
+    if (self.running || self.pending) return;
+    TDStopSpeech();
+    self.mic.title = @"Dictate";
+    self.pending = @{@"kind":@"launcher"};
+}
 - (void)clips:(id)sender {
     if (self.running || self.pending) return;
     TDStopSpeech();
@@ -219,7 +226,7 @@ bool TDIsApp(void) { return controller != nil; }
         if (!self.hidden) [self.hud orderFrontRegardless];
     } else [self.hud orderOut:nil];
     self.stop.enabled = self.revise.enabled = busy;
-    self.clips.enabled = self.permissions.enabled = self.arrows.enabled = !busy;
+    self.launcher.enabled = self.clips.enabled = self.permissions.enabled = self.arrows.enabled = !busy;
     self.mic.enabled = self.run.enabled = self.draft.enabled = YES;
     self.base.enabled = self.model.enabled = self.vision.enabled = self.guide.enabled = self.key.enabled = !busy;
     self.run.title = busy ? @"Correct" : @"Run";

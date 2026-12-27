@@ -54,3 +54,13 @@ test "ClipTarget numbered commands stay local even when unavailable" {
     assert clip_position("paste clip 21") == .Some(0)
     assert clip_position("paste clip 1 and send").is_none()
 }
+
+test "LauncherTests routine names, identity and destinations" {
+    let draft = tandem.core.parse(r#"{"id":"a","name":"Coding","steps":[{"tool":"open_folder","path":"/tmp"}]}"#)
+    assert valid_routine(draft,tandem.core.parse(r#"[{"id":"a","name":"coding"}]"#))
+    assert !valid_routine(draft,tandem.core.parse(r#"[{"id":"b","name":" Coding "}]"#))
+    assert !valid_routine(tandem.core.parse(r#"{"id":"a","name":"Coding","steps":[{"tool":"open_url","path":"/tmp"}]}"#),.Null)
+    assert !valid_routine(tandem.core.parse(r#"{"id":"a","name":"Coding","steps":[]}"#),.Null)
+    assert routine_match("Start coding.","Coding") && routine_match("run routine  Coding","coding")
+    assert !routine_match("start coding and mail","Coding")
+}
