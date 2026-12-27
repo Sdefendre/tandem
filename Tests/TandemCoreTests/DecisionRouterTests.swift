@@ -2,27 +2,11 @@ import Foundation
 import Testing
 @testable import TandemCore
 
-private final class DecisionStub: URLProtocol, @unchecked Sendable {
-    @MainActor static var respond: (DecisionStub) -> Void = { _ in Issue.record("Unexpected request") }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Task { @MainActor in Self.respond(self) } }
-    override func stopLoading() {}
-
-    func reply(status: Int, body: String) {
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-}
-
 private func answer(_ choice: String, probability: Double = 0.97) -> String {
     #"{"answers":{"command":{"choice":"\#(choice)","probabilities":{"\#(choice)":\#(probability)}}}}"#
 }
 
-@Suite(.serialized) @MainActor
+@Suite @MainActor
 final class DecisionRouterTests {
     private var requests = [URLRequest]()
     private var providerLookups = 0
@@ -37,16 +21,15 @@ final class DecisionRouterTests {
                                                 frontWindow: { [unowned self] in self.window })
 
     private func prepare(_ goal: String = "copy that", key: String? = "fake-key", localGoal: String? = nil) async throws -> (any Planner, any Executor) {
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [DecisionStub.self]
-        let decision = DecisionRouter(apiKey: key, session: URLSession(configuration: config))
-        DecisionStub.respond = { [self] stub in
-            requests.append(stub.request)
+        // A URLProtocol reply queued on the main actor can miss the real one-second deadline under load.
+        let decision = DecisionRouter(apiKey: key) { [self] request in
+            requests.append(request)
             onDecision?()
-            if let error { stub.client?.urlProtocol(stub, didFailWithError: URLError(error)) }
-            else { stub.reply(status: status, body: response) }
+            if let error { throw URLError(error) }
+            let url = try #require(request.url)
+            let http = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            return (Data(response.utf8), http)
         }
-        defer { DecisionStub.respond = { _ in Issue.record("Unexpected request") } }
         return try await Agent.prepare(goal: goal, settings: settings, providerKey: {
             self.providerLookups += 1
             return self.providerKey
@@ -86,14 +69,7 @@ final class DecisionRouterTests {
         #expect(request.httpMethod == "POST")
         #expect(request.value(forHTTPHeaderField: "x-goog-api-key") == "fake-key")
         #expect(request.timeoutInterval == 1)
-        let json: Any
-        if let stream = request.httpBodyStream {
-            stream.open()
-            defer { stream.close() }
-            json = try JSONSerialization.jsonObject(with: stream)
-        } else {
-            json = try JSONSerialization.jsonObject(with: #require(request.httpBody))
-        }
+        let json = try JSONSerialization.jsonObject(with: #require(request.httpBody))
         let body = try #require(json as? [String: Any])
         #expect(Set(body.keys) == ["model", "input", "questions"])
         #expect(body["model"] as? String == "gemini-decision-2")
