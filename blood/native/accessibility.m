@@ -348,3 +348,17 @@ uint64_t tandem_selection(void) {
         return TDReply([NSString stringWithFormat:@"%ld:%ld",value.location,value.length]);
     }
 }
+
+uint8_t tandem_clip_insert(const uint8_t *bytes, size_t n) {
+    @autoreleasepool {
+        if (!n || n > 8192 || !keyboard || !current() || secure(focusRef)) return 0;
+        if (![@[@"AXTextField",@"AXTextArea",@"AXComboBox"] containsObject:stringAttr(focusRef,kAXRoleAttribute)]) return 0;
+        AXUIElementRef field = (__bridge AXUIElementRef)focusRef;
+        Boolean writable = false;
+        if (AXUIElementIsAttributeSettable(field,kAXSelectedTextAttribute,&writable) != kAXErrorSuccess || !writable) return 0;
+        NSString *text = TDString(bytes,n);
+        if (!text || !current() || secure(focusRef) || NSApp.keyWindow) return 0;
+        invalidateCache();
+        return AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute,(__bridge CFStringRef)text) == kAXErrorSuccess;
+    }
+}

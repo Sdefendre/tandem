@@ -34,3 +34,23 @@ test "LauncherTests spoken punctuation and attached units work offline" {
     assert answer("convert 12usd to ft?").is_none()
     assert answer("   ").is_none()
 }
+
+test "ClipHistory ignores disabled, secret, blank and oversized text and keeps 20 distinct entries" {
+    let clips = Clips {}
+    clips.remember("before opt-in")
+    clips.enabled = true
+    for text in [" ", "111-22-3333", std.text.repeat("x",8193)] { clips.remember(text) }
+    assert clips.entries.is_empty()
+    for i in 0..22 { clips.remember("clip $i") }
+    clips.remember("clip 3")
+    assert clips.entries.len() == 20 && clips.entries[0] == "clip 3" && clips.entries[1] == "clip 21"
+    assert !clips.entries.contains("clip 1")
+}
+test "ClipTarget numbered commands stay local even when unavailable" {
+    assert clip_position("Paste the last thing I copied.") == .Some(1)
+    assert clip_position("paste previous clip") == .Some(2)
+    assert clip_position("paste the fourth-to-last copy") == .Some(4)
+    assert clip_position("paste clipboard item number twenty") == .Some(20)
+    assert clip_position("paste clip 21") == .Some(0)
+    assert clip_position("paste clip 1 and send").is_none()
+}

@@ -1,0 +1,61 @@
+namespace tandem.app
+
+pub struct Clips { enabled: bool = false, entries: Vec<str> = [] }
+
+pub fn Clips.remember(mut clips: Clips, text: str) {
+    if !clips.enabled || text.len() > 8192 || text.trim().is_empty() || tandem.core.redact(text) != text { return }
+    let next: Vec<str> = [text.clone()]
+    for entry in clips.entries {
+        if entry != text && next.len() < 20 { next.push(entry.clone()) }
+    }
+    clips.entries = next
+}
+
+pub fn Clips.poll(mut clips: Clips) needs { Panel, tandem.mac.Bridge } {
+    if clips.enabled { clips.remember(tandem.mac.read(Panel.clip_poll())) }
+}
+
+pub fn clip_position(goal: str) -> Option<u64> {
+    let text = tandem.core.single(goal).replace("-", " ")
+    for prefix in ["paste clip ", "paste clipboard item "] {
+        if text.starts_with(prefix) { return .Some(tandem.core.number_choice(text[prefix.len()..text.len()],20)) }
+    }
+    for noun in ["thing i copied","copy","clip","clipboard item"] {
+        let names = ["last","previous","third to last","fourth to last","fifth to last"]
+        for i in 0..names.len() {
+            let rank = names[i].clone()
+            if tandem.core.one(text,["paste $rank $noun","paste the $rank $noun"]) { return .Some(i+1) }
+        }
+        if text == "paste the latest $noun" || text == "paste latest $noun" { return .Some(1) }
+        if text == "paste the second to last $noun" || text == "paste second to last $noun" { return .Some(2) }
+    }
+    .None
+}
+
+pub fn Clips.insert(mut clips: Clips, index: u64, s: tandem.core.Settings) -> tandem.core.Output needs { Panel, tandem.mac.Bridge } {
+    if !clips.enabled || !s.permits("type_text") { return tandem.core.stopped("Clipboard history or text insertion is disabled.") }
+    if index == 0 || index > clips.entries.len() { return tandem.core.stopped("Choose an available clip. The newest is number 1.") }
+    let text = clips.entries[index-1].clone()
+    let target = tandem.mac.read(tandem.mac.Bridge.target(1))
+    if target.is_empty() { return tandem.core.stopped("Focus an editable field in another app.") }
+    let prompt = "Replace selected text in ${tandem.core.reveal(target)} with clip $index?\n${tandem.core.reveal(tandem.core.q(text))}"
+    if tandem.mac.Bridge.review(prompt,0) == 0 { return tandem.core.stopped("Insertion cancelled.") }
+    if tandem.mac.read(tandem.mac.Bridge.target(1)) != target || Panel.insert(text) == 0 {
+        return tandem.core.stopped("The field changed or does not support selected-text replacement.")
+    }
+    tandem.core.Output { text: "The field accepted clip $index." }
+}
+
+pub fn Clips.menu(mut clips: Clips, s: tandem.core.Settings) -> tandem.core.Output needs { Panel, tandem.mac.Bridge } {
+    clips.poll()
+    let rows: Vec<str> = []
+    for entry in clips.entries { rows.push("${rows.len()+1}. ${tandem.core.reveal(tandem.core.clip(entry,60))}") }
+    let choice = Panel.clip_menu(std.json.encode(rows),if clips.enabled { 1 } else { 0 })
+    if choice > 0 { return clips.insert(choice.to_u64(),s) }
+    if choice < 0 {
+        let mode: u8 = if choice == -2 { 3 } else if clips.enabled { 2 } else { 1 }
+        clips.enabled = Panel.clips(mode) != 0
+        clips.entries.clear()
+    }
+    tandem.core.Output { text: if clips.enabled { "Clipboard history is on." } else { "Clipboard history is off." } }
+}

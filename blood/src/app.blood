@@ -1,6 +1,10 @@
 namespace tandem.app
 
 pub extern service Panel {
+    fn clips(mode: u8) -> u8 = "tandem_clips";
+    fn clip_poll() -> u64 = "tandem_clip_poll";
+    fn clip_menu(rows: [u8], enabled: u8) -> i64 = "tandem_clip_menu";
+    fn insert(text: [u8]) -> u8 = "tandem_clip_insert";
     fn checklist(rows: [u8]) -> i64 = "tandem_checklist";
     fn permission(index: u64, prompt: u8) = "tandem_permission";
     fn ask(rows: [u8]) -> u64 = "tandem_ask";
@@ -48,6 +52,7 @@ priv layer PanelFront: tandem.core.Front needs { Panel, tandem.mac.Bridge, std.s
 }
 
 pub struct Model {
+    clips: Clips = Clips {}
     router: tandem.core.Router = tandem.core.Router {}
     turns: Vec<tandem.core.Turn> = []
     scope: str = ""
@@ -153,6 +158,8 @@ priv fn Model.submit(mut m: Model, request: std.json.Value, mut revisions: tande
     let s = settings(request)
     let goal = tandem.core.get(request, "goal")
     m.configure(s)
+    if clip_position(goal) is .Some(index) { m.clips.poll(); return m.clips.insert(index,s) }
+    if tandem.core.one(tandem.core.single(goal), ["show clipboard history","open clipboard history"]) { return m.clips.menu(s) }
     if answer(goal) is .Some(text) { return tandem.core.Output { text } }
     let choice = try { pick(goal, s)? } catch { err => { return tandem.core.stopped(err.message) } }
     let output = tandem.core.run_selected(goal, s, "", mut m.router, mut revisions, m.turns, choice)
@@ -185,11 +192,18 @@ pub fn main() -> u8 {
         if smoke { return 0 }
         Panel.append(binding_notice(Panel.shortcuts()))
         let model = Model {}
+        model.clips.enabled = Panel.clips(0) != 0
         let mic = Microphone {}
         let asked = Vec.filled<bool>(4,false)
         while true {
             let request = tandem.core.parse(tandem.mac.read(Panel.request()))
             if !request.is_object() { break }
+            if tandem.core.get(request,"kind") == "poll" { model.clips.poll(); continue }
+            if tandem.core.get(request,"kind") == "clips" {
+                let result = model.clips.menu(settings(request))
+                Panel.append(result.text)
+                continue
+            }
             if tandem.core.get(request, "kind") == "audio" {
                 if mic.feed(request) { Panel.end_dictation(mic.session) }
                 continue
