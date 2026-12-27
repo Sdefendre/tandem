@@ -94,9 +94,9 @@ priv fn input(session: tandem.core.Session, a: tandem.core.Action, target: str) 
     tandem.core.Output { text: change.summary.clone(), change: .Some(change) }
 }
 
-pub layer MacDesktop: tandem.core.Desktop needs { Bridge } {
+pub layer MacDesktop: tandem.core.Desktop needs { Bridge, std.sys.Clock } {
     fn unsupported(a: tandem.core.Action) -> str {
-        if tandem.core.one(a.name, ["click_at", "scroll", "screenshot", "run_applescript", "annotate", "clear_annotations", "highlight"]) {
+        if tandem.core.one(a.name, ["click_at", "scroll", "screenshot", "annotate", "clear_annotations", "highlight"]) {
             return "${a.name} is unsupported by this build."
         }
         ""
@@ -107,6 +107,14 @@ pub layer MacDesktop: tandem.core.Desktop needs { Bridge } {
     }
     fn approve(prompt: str, external: bool) -> bool { Bridge.review(prompt, if external { 1 } else { 0 }) == 1 }
     fn execute(mut session: tandem.core.Session, a: tandem.core.Action, target: str) -> tandem.core.Output {
+        if a.name == "run_applescript" {
+            let now = std.sys.Clock.now() / 1000000
+            if now >= session.deadline { return tandem.core.stopped("Timed out.") }
+            let timeout = std.num.min(1800000u64, session.deadline - now)
+            let text = read(Bridge.script_run(tandem.core.get(a.args, "script"), timeout))
+            if text.is_empty() { return tandem.core.failure("AppleScript failed or helper unavailable. Check the result before retrying.") }
+            return tandem.core.Output { text }
+        }
         if a.name == "wait" {
             if Bridge.pause(tandem.core.integer(a.args, "milliseconds").to_u64()) == 0 { return tandem.core.stopped("Cancelled.") }
             return tandem.core.Output { text: "Waited." }

@@ -1,0 +1,11 @@
+namespace tandem.script
+
+test "RedactionTests helper masks before byte truncation" {
+    let lead = std.text.repeat("x", 8180)
+    let text = bounded_output("$lead sk-${std.text.repeat("a", 32)}")
+    assert !text.contains("sk-") && text.ends_with("[output truncated]")
+}
+test "RedactionTests helper output stays valid UTF-8" {
+    let lead = std.text.repeat("x", 8191)
+    assert bounded_output("$lead🌳") == "$lead\n[output truncated]"
+}

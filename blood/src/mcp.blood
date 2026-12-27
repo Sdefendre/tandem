@@ -73,6 +73,7 @@ pub fn serve(s: tandem.core.Settings) -> u8 needs { tandem.core.Desktop, tandem.
             }
             let raw = if oversized { "" } else { line.to_str() ?? "" }
             let response = server.receive(s, raw)
+            if tandem.core.Front.cancelled() { return 0 }
             if !response.is_empty() { std.sys.Stdio.write_out("$response\n")? }
             line.clear()
             oversized = false

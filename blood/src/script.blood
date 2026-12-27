@@ -1,0 +1,23 @@
+namespace tandem.script
+
+pub fn bounded_output(value: str) -> str {
+    let safe = tandem.core.redact(value)
+    if safe.len() <= 8192 { return safe }
+    let end = safe.floor_char_boundary(8192)
+    "${safe[0..end]}\n[output truncated]"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tandem.mac.Bridge } {
+        let input = std.sys.Stdio.read_all_bytes(16385) ?? { return 1 }
+        if input.len() > 16384 { return 1 }
+        let raw = tandem.mac.read(tandem.mac.Bridge.script_eval(input.view_of()))
+        let answer = tandem.core.parse(raw)
+        let .Some(value) = tandem.core.field(answer, "value").as_str() else {
+            std.sys.Stdio.eprintln("AppleScript failed.")
+            return 1
+        }
+        std.sys.Stdio.write_out(bounded_output(value)) ?? { return 1 }
+        0
+    }
+}
