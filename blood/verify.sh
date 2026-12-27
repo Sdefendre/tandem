@@ -22,7 +22,7 @@ python3 tests/signals.py "$out/tandem-blood"
 clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework AppKit \
     -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework Speech \
     -framework AVFoundation -framework EventKit -framework Security -framework LocalAuthentication \
-    native/*.m tests/blackout.m -o "$out/blackout"
+    native/bridge.m native/accessibility.m tests/blackout.m -o "$out/blackout"
 clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework AppKit \
     -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework Speech \
     -framework AVFoundation -framework EventKit -framework Security -framework LocalAuthentication \

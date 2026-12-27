@@ -93,44 +93,44 @@ NSData *TDMaskedJPEG(CGImageRef image, CGRect rect, NSArray<NSValue *> *rects) {
 
 static SCWindow *findWindow(pid_t pid, CGRect rect, id window) {
     if (pid == getpid()) return nil;
-        dispatch_semaphore_t listed = dispatch_semaphore_create(0);
-        __block SCShareableContent *available;
-        [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
-            completionHandler:^(SCShareableContent *content, NSError *error) {
-                available = error ? nil : content;
-                dispatch_semaphore_signal(listed);
-            }];
-        if (!waitFor(listed)) return nil;
-        SCWindow *selected = nil;
-        for (SCWindow *candidate in available.windows) {
-            if (candidate.owningApplication.processID != pid || candidate.windowLayer != 0 ||
-                !CGRectEqualToRect(candidate.frame, rect)) continue;
-            if (selected) return nil;
-            selected = candidate;
-        }
-        if (!selected || !unchanged(pid,rect,window)) return nil;
-        return selected;
+    dispatch_semaphore_t listed = dispatch_semaphore_create(0);
+    __block SCShareableContent *available;
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+        completionHandler:^(SCShareableContent *content, NSError *error) {
+            available = error ? nil : content;
+            dispatch_semaphore_signal(listed);
+        }];
+    if (!waitFor(listed)) return nil;
+    SCWindow *selected = nil;
+    for (SCWindow *candidate in available.windows) {
+        if (candidate.owningApplication.processID != pid || candidate.windowLayer != 0 ||
+            !CGRectEqualToRect(candidate.frame, rect)) continue;
+        if (selected) return nil;
+        selected = candidate;
+    }
+    if (!selected || !unchanged(pid,rect,window)) return nil;
+    return selected;
 }
 static NSData *freshImage(pid_t pid, CGRect rect, id window, SCContentFilter *filter,
                           SCStreamConfiguration *config, double quality, double *captureMS, double *encodeMS) {
-        double start = NSProcessInfo.processInfo.systemUptime;
-        NSMutableArray *covered = [NSMutableArray array];
-        int budget = 1200;
-        if (!masks(window, 0, &budget, covered) || !unchanged(pid,rect,window)) return nil;
-        dispatch_semaphore_t captured = dispatch_semaphore_create(0);
-        __block id image;
-        [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef cg, NSError *err) {
-            if (!err && cg) image = (__bridge id)cg;
-            dispatch_semaphore_signal(captured);
-        }];
-        if (!waitFor(captured) || !image || !unchanged(pid,rect,window)) return nil;
-        budget = 1200;
-        if (!masks(window, 0, &budget, covered) || !unchanged(pid,rect,window)) return nil;
-        double encoded = NSProcessInfo.processInfo.systemUptime;
-        NSData *jpeg = encodeJPEG((__bridge CGImageRef)image, rect, covered, quality);
-        if (captureMS) *captureMS = (encoded-start)*1000;
-        if (encodeMS) *encodeMS = (NSProcessInfo.processInfo.systemUptime-encoded)*1000;
-        return jpeg;
+    double start = NSProcessInfo.processInfo.systemUptime;
+    NSMutableArray *covered = [NSMutableArray array];
+    int budget = 1200;
+    if (!masks(window, 0, &budget, covered) || !unchanged(pid,rect,window)) return nil;
+    dispatch_semaphore_t captured = dispatch_semaphore_create(0);
+    __block id image;
+    [SCScreenshotManager captureImageWithFilter:filter configuration:config completionHandler:^(CGImageRef cg, NSError *err) {
+        if (!err && cg) image = (__bridge id)cg;
+        dispatch_semaphore_signal(captured);
+    }];
+    if (!waitFor(captured) || !image || !unchanged(pid,rect,window)) return nil;
+    budget = 1200;
+    if (!masks(window, 0, &budget, covered) || !unchanged(pid,rect,window)) return nil;
+    double encoded = NSProcessInfo.processInfo.systemUptime;
+    NSData *jpeg = encodeJPEG((__bridge CGImageRef)image, rect, covered, quality);
+    if (captureMS) *captureMS = (encoded-start)*1000;
+    if (encodeMS) *encodeMS = (NSProcessInfo.processInfo.systemUptime-encoded)*1000;
+    return jpeg;
 }
 
 uint64_t tandem_capture(void) {
@@ -165,19 +165,26 @@ uint64_t tandem_capture(void) {
 @property SCStreamConfiguration *config;
 @property SCStream *stream;
 @property NSData *luma;
+@property CMTime latest;
 @property BOOL failed;
 @property double quality, selectedMS;
+- (void)consume:(CMSampleBufferRef)buffer;
 @end
 @implementation TDLive
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     dispatch_async(dispatch_get_main_queue(), ^{ if (self.stream == stream) self.failed = YES; });
 }
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)buffer ofType:(SCStreamOutputType)type {
+    if (self.stream == stream && type == SCStreamOutputTypeScreen) [self consume:buffer];
+}
+- (void)consume:(CMSampleBufferRef)buffer {
     @autoreleasepool {
-        if (self.stream != stream || type != SCStreamOutputTypeScreen || !CMSampleBufferIsValid(buffer)) return;
+        if (!CMSampleBufferIsValid(buffer)) return;
         NSArray *attachments = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(buffer, false);
         NSNumber *status = attachments.firstObject[SCStreamFrameInfoStatus];
         if (!status || status.integerValue != SCFrameStatusComplete) return;
+        CMTime time = CMSampleBufferGetPresentationTimeStamp(buffer);
+        if (!CMTIME_IS_NUMERIC(time) || (CMTIME_IS_VALID(self.latest) && CMTimeCompare(time,self.latest) <= 0)) return;
         CVPixelBufferRef pixels = CMSampleBufferGetImageBuffer(buffer);
         if (!pixels || !CVPixelBufferGetPlaneCount(pixels) ||
             CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
@@ -192,7 +199,8 @@ uint64_t tandem_capture(void) {
             for (size_t y=0; y<64; y++) for (size_t x=0; x<64; x++)
                 sample[64*y+x] = base[(y*h/64)*stride+x*w/64];
             self.luma = [NSData dataWithBytes:sample length:sizeof(sample)];
-            double pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(buffer));
+            self.latest = time;
+            double pts = CMTimeGetSeconds(time);
             self.selectedMS = isfinite(pts) ? MAX(0, (NSProcessInfo.processInfo.systemUptime-pts)*1000) : 0;
         } else self.failed = YES;
         CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
