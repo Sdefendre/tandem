@@ -1,8 +1,25 @@
 namespace tandem
 
+priv layer Console: tandem.core.Front, tandem.core.Desktop, tandem.core.Planner needs { std.sys.Stdio, std.sys.Clock } {
+    fn now_ms() -> u64 { std.sys.Clock.now() / 1000000 }
+    fn event(kind: str, tool: str, status: str, change: str) { tandem.cli.log(kind, tool, status, change) }
+    fn cancelled() -> bool { false }
+    fn correction() -> str { "" }
+    fn target(a: tandem.core.Action) -> str { "" }
+    fn approve(prompt: str, external: bool) -> bool { false }
+    fn execute(mut session: tandem.core.Session, a: tandem.core.Action, target: str) -> tandem.core.Output {
+        if a.name == "wait" {
+            std.sys.Clock.sleep(std.time.millis(tandem.core.integer(a.args, "milliseconds")))
+            return tandem.core.Output { text: "Waited." }
+        }
+        tandem.core.failure("Desktop actions are unsupported by this build.")
+    }
+    fn next(mut c: tandem.core.Chat, s: tandem.core.Settings, key: str, deadline: u64) -> tandem.core.Action fails { tandem.core.Invalid } {
+        fail tandem.core.Invalid { message: "Provider transport is unsupported by this build." }
+    }
+}
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        std.sys.Stdio.eprintln("Tandem for Blood is under development.")
-        2
+    provide { std.sys.Host, Console } {
+        tandem.cli.start(std.os.args()) ?? 1
     }
 }

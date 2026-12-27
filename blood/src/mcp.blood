@@ -1,0 +1,82 @@
+namespace tandem.mcp
+
+pub struct Server {
+    phase: u8 = 0
+    session: tandem.core.Session = tandem.core.Session { external: true }
+}
+
+pub fn tools(s: tandem.core.Settings) -> str {
+    let result: Vec<str> = []
+    for spec in tandem.core.catalog() {
+        let name = spec.name.clone()
+        if name == "done" || !s.permits(name) { continue }
+        let read = tandem.core.one(name, ["list_apps", "get_ui_tree", "screenshot", "wait"])
+        let destructive = tandem.core.changes(name) || tandem.core.one(name, ["annotate", "clear_annotations", "run_applescript"])
+        let repeatable = read || name == "clear_annotations"
+        let open = name != "clear_annotations" && name != "wait"
+        let hints = "{\"title\":${tandem.core.q(spec.title)},\"readOnlyHint\":$read,\"destructiveHint\":$destructive,\"idempotentHint\":$repeatable,\"openWorldHint\":$open}"
+        result.push("{\"name\":${tandem.core.q(name)},\"description\":${tandem.core.q(spec.description)},\"inputSchema\":${spec.schema()},\"annotations\":$hints}")
+    }
+    "[${std.text.join(result, ",")}]"
+}
+
+priv fn error(id: str, code: i64, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${tandem.core.q(message)}}}"
+}
+priv fn reply(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+
+pub fn Server.receive(mut server: Server, s: tandem.core.Settings, frame: str) -> str needs { tandem.core.Desktop, tandem.core.Front, std.sys.Stdio } {
+    let req = std.json.Value.parse(frame) ?? { return error("null", -32700, "Parse error") }
+    let method = tandem.core.get(req, "method")
+    let params = tandem.core.field(req, "params")
+    if tandem.core.get(req, "jsonrpc") != "2.0" || method.is_empty() {
+        return error("null", -32600, "Invalid Request")
+    }
+    if !tandem.core.has(req, "id") {
+        if method == "notifications/initialized" && server.phase == 1 { server.phase = 2 }
+        else if method != "notifications/cancelled" { std.sys.Stdio.eprintln("tandem.mcp [warning] Ignored notification.") }
+        return ""
+    }
+    let rid = tandem.core.field(req, "id")
+    if !rid.is_str() && rid.as_i64().is_none() { return error("null", -32600, "Invalid request ID.") }
+    let id = rid.encode()
+    if method == "ping" { return reply(id, "{}") }
+    if method == "initialize" && server.phase == 0 {
+        let version = tandem.core.get(params, "protocolVersion")
+        let client = tandem.core.field(params, "clientInfo")
+        if version.is_empty() || !tandem.core.field(params, "capabilities").is_object() || tandem.core.get(client, "name").is_empty() || !tandem.core.field(client, "version").is_str() { return error(id, -32602, "Invalid initialization parameters.") }
+        server.phase = 1
+        let supported = if tandem.core.one(version, ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"]) { version } else { "2025-11-25" }
+        return reply(id, "{\"protocolVersion\":${tandem.core.q(supported)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"tandem\",\"title\":\"Tandem\",\"version\":\"0.1.0\"},\"instructions\":\"Call one tool at a time. Inspect before using element IDs. The person at the Mac reviews changes and sensitive reads. Unsupported capabilities return tool errors.\"}")
+    }
+    if server.phase != 2 { return error(id, -32600, "Initialize the server first.") }
+    if method == "tools/list" { return reply(id, "{\"tools\":${tools(s)}}") }
+    if method != "tools/call" { return error(id, -32601, "Method not found") }
+    let name = tandem.core.get(params, "name")
+    let args = if tandem.core.has(params, "arguments") { tandem.core.field(params, "arguments").encode() } else { "{}" }
+    let out = try { tandem.core.tool_call(mut server.session, s, name, args)? } catch { err => { return error(id, -32602, err.message) } }
+    reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${tandem.core.q(out.text)}}],\"isError\":${out.failed}}")
+}
+
+pub fn serve(s: tandem.core.Settings) -> u8 needs { tandem.core.Desktop, tandem.core.Front, std.sys.Stdio } fails { std.sys.IoError } {
+    let server = Server {}
+    let bytes = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    let oversized = false
+    while true {
+        bytes.clear()
+        if std.sys.Stdio.read_in(mut bytes)? == 0 { break }
+        for b in bytes.view_of() {
+            if b != 10 {
+                if line.len() < 1048576 { line.push_byte(b) } else { oversized = true }
+                continue
+            }
+            let raw = if oversized { "" } else { line.to_str() ?? "" }
+            let response = server.receive(s, raw)
+            if !response.is_empty() { std.sys.Stdio.write_out("$response\n")? }
+            line.clear()
+            oversized = false
+        }
+    }
+    0
+}

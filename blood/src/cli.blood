@@ -1,0 +1,105 @@
+namespace tandem.cli
+
+pub struct Options {
+    mode: str = "run"
+    settings: tandem.core.Settings = tandem.core.Settings {}
+    goal: str = ""
+    key_env: str = ""
+    timings: bool = false
+}
+
+pub fn usage() -> str {
+    "tandem --list-tools | --permissions | --help\ntandem mcp [--tools NAME,NAME] [--vision]\ntandem [--base-url URL] [--model NAME] [--key-env NAME] [--vision] [--no-stream] [--timings] [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] \"goal\""
+}
+
+pub fn options(args: Vec<str>) -> Options fails { tandem.core.Invalid } {
+    let bad = tandem.core.Invalid { message: usage() }
+    if args.is_empty() { fail bad }
+    if args.len() == 1 && tandem.core.one(args[0], ["--help", "--list-tools", "--permissions"]) {
+        return Options { mode: args[0].clone() }
+    }
+    let out = Options {}
+    let mcp = args[0] == "mcp"
+    if mcp { out.mode = "mcp" }
+    let i: u64 = if mcp { 1 } else { 0 }
+    if args[0] == "vision-bench" { fail tandem.core.Invalid { message: "Vision benchmarking is unsupported by this build." } }
+    while i < args.len() && args[i].starts_with("--") {
+        let opt = args[i].clone()
+        i += 1
+        if opt == "--vision" { out.settings.vision = true; continue }
+        if mcp && opt == "--help" { return Options { mode: "mcp-help" } }
+        if mcp && opt != "--tools" { fail bad }
+        if opt == "--live-vision" || opt.starts_with("--live-") { fail tandem.core.Invalid { message: "Live vision is unsupported by this build." } }
+        if opt == "--no-stream" { out.settings.streaming = false; continue }
+        if opt == "--timings" { out.timings = true; continue }
+        if i >= args.len() { fail bad }
+        let value = args[i].clone()
+        i += 1
+        if opt == "--tools" {
+            if out.settings.allowed.is_some() { fail bad }
+            let names: Vec<str> = []
+            for n in value.split(",") {
+                if n.trim().is_empty() { fail bad }
+                let _ = tandem.core.spec_for(n.trim())?
+                names.push(n.trim())
+            }
+            out.settings.allowed = .Some(names)
+        } else if opt == "--model" { out.settings.model = value }
+        else if opt == "--base-url" { out.settings.base_url = value }
+        else if opt == "--key-env" { out.key_env = value }
+        else if opt == "--instructions" { out.settings.instructions = value }
+        else if opt == "--timeout" { out.settings.timeout = std.num.parse_u64(value) ?? 0 }
+        else if opt == "--max-steps" { out.settings.max_steps = std.num.parse_u64(value) ?? 0 }
+        else { fail bad }
+    }
+    if mcp {
+        if i != args.len() { fail bad }
+        let missing = tandem.core.inspection_dependency(out.settings)
+        if !missing.is_empty() { fail tandem.core.Invalid { message: missing } }
+        if tandem.mcp.tools(out.settings) == "[]" { fail tandem.core.Invalid { message: "No tools enabled." } }
+    } else {
+        if i + 1 != args.len() || args[i].trim().is_empty() || out.settings.max_steps < 1 || out.settings.max_steps > 100 || out.settings.timeout < 1 || out.settings.timeout > 1800 { fail bad }
+        out.goal = args[i].clone()
+    }
+    out
+}
+
+pub fn signatures() -> str {
+    let lines: Vec<str> = []
+    for spec in tandem.core.catalog() { lines.push("${spec.name}(${std.text.join(spec.fields, ", ")})") }
+    std.text.join(lines, "\n")
+}
+
+pub fn log(kind: str, tool: str, status: str, change: str) needs { std.sys.Stdio, std.sys.Clock } {
+    let line = "{\"time\":${tandem.core.q(std.time.format_rfc3339(std.sys.Clock.wall()))},\"event\":${tandem.core.q(kind)}"
+    if !tool.is_empty() { line.push(",\"tool\":${tandem.core.q(tool)}") }
+    if !status.is_empty() {
+        let k = if kind == "stopped" { "reason" } else { "status" }
+        line.push(",\"$k\":${tandem.core.q(status)}")
+    }
+    if !change.is_empty() { line.push(",\"change\":${tandem.core.q(change)}") }
+    std.sys.Stdio.write_out("$line}\n") ?? { return }
+}
+
+pub fn start(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, tandem.core.Desktop, tandem.core.Front, tandem.core.Planner } fails { std.sys.IoError } {
+    let opts = try { options(args)? } catch { e => { std.sys.Stdio.eprintln(e.message); return 2 } }
+    if opts.mode == "mcp" { return tandem.mcp.serve(opts.settings)? }
+    if opts.mode == "mcp-help" { std.sys.Stdio.eprintln(usage()); return 0 }
+    if opts.mode == "--list-tools" { std.sys.Stdio.write_out("${signatures()}\n")?; return 0 }
+    if opts.mode == "--help" { std.sys.Stdio.write_out("${usage()}\n")?; return 0 }
+    if opts.mode == "--permissions" { std.sys.Stdio.eprintln("Permission reporting is unsupported by this build."); return 2 }
+    let key = ""
+    if !opts.key_env.is_empty() {
+        key = std.sys.Env.var(opts.key_env) ?? ""
+        if key.is_empty() { std.sys.Stdio.eprintln("Key variable is unset."); return 2 }
+    }
+    let r = tandem.core.Router {}
+    let queue = tandem.core.Corrections {}
+    let start = std.sys.Clock.now()
+    let result = tandem.core.run(opts.goal, opts.settings, key, mut r, mut queue, [])
+    if opts.timings { std.sys.Stdio.eprintln("Run time: ${(std.sys.Clock.now()-start)/1000000} ms") }
+    if result.failed { log("stopped", "", result.text, ""); return 1 }
+    log("finished", "", "", "")
+    if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(tandem.core.reveal(result.text)) }
+    0
+}

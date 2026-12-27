@@ -1,0 +1,56 @@
+namespace tandem.core
+
+test "CLIToolListTests all signatures offline in catalog order" {
+    let rows = tandem.cli.signatures().split("\n")
+    assert rows.len() == 19 && rows[0] == "open_folder(folder)" && rows[18] == "done(message)"
+    assert rows.contains("set_value(id, value)") && rows.contains("scroll(amount, direction)")
+}
+test "StdioTests invalid flags fail before reading stdin" {
+    for name in ["press", "click_at", "highlight", "set_value", "screenshot", "done", "wait,", ""] {
+        assert (try tandem.cli.options(["mcp", "--vision", "--tools", name.clone()])).is_err()
+    }
+    assert (try tandem.cli.options(["mcp", "--tools", "wait", "--tools", "open_app"])).is_err()
+    assert (try tandem.cli.options(["--timeout", "1801", "hello"])).is_err()
+    assert (try tandem.cli.options(["--max-steps", "101", "hello"])).is_err()
+}
+test "StdioTests metadata independent of approval" {
+    let s = Settings { vision: true }
+    let list = parse(tandem.mcp.tools(s))
+    assert list.len() == 18
+    for i in 0..list.len() {
+        let item = list.at(i)?
+        let name = get(item, "name")
+        let hints = field(item, "annotations")
+        assert hints.len() == 5 && !get(hints, "title").is_empty()
+        if name == "get_ui_tree" { assert field(hints, "readOnlyHint").as_bool() == .Some(true) }
+        if name == "annotate" { assert field(hints, "destructiveHint").as_bool() == .Some(true) }
+        assert field(item, "inputSchema") == parse(spec_for(name)?.schema())
+    }
+}
+test "StdioTests caller cannot use tools before initialization" {
+    provide { Harness, std.sys.Stdio.Capture } {
+        let server = tandem.mcp.Server {}
+        let response = parse(server.receive(Settings {}, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"open_app","arguments":{"name":"Mail"}}}"#))
+        assert integer(field(response, "error"), "code") == -32600
+        assert Probe.state().called.is_empty()
+    }
+}
+test "ToolCallTests static errors never echo client argument values" {
+    provide { Harness, std.sys.Stdio.Capture } {
+        let server = tandem.mcp.Server { phase: 2 }
+        let response = server.receive(Settings {}, r#"{"jsonrpc":"2.0","id":"request","method":"tools/call","params":{"name":"private-nonce"}}"#)
+        assert !response.contains("private-nonce") && response.contains("-32602")
+        assert Probe.state().called.is_empty()
+    }
+}
+test "ToolCallTests wait bounds give a tool error, malformed type gives invalid params" {
+    provide { Harness, std.sys.Stdio.Capture } {
+        let server = tandem.mcp.Server { phase: 2 }
+        let prefix = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"wait\",\"arguments\":{\"milliseconds\":"
+        let a = parse(server.receive(Settings {}, "${prefix}0}}}"))
+        let b = parse(server.receive(Settings {}, "${prefix}false}}}"))
+        assert field(field(a, "result"), "isError").as_bool() == .Some(true)
+        assert integer(field(b, "error"), "code") == -32602
+        assert Probe.state().called.is_empty()
+    }
+}
