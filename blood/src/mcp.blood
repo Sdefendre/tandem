@@ -55,7 +55,9 @@ pub fn Server.receive(mut server: Server, s: tandem.core.Settings, frame: str) -
     let name = tandem.core.get(params, "name")
     let args = if tandem.core.has(params, "arguments") { tandem.core.field(params, "arguments").encode() } else { "{}" }
     let out = try { tandem.core.tool_call(mut server.session, s, name, args)? } catch { err => { return error(id, -32602, err.message) } }
-    reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${tandem.core.q(out.text)}}],\"isError\":${out.failed}}")
+    let image = ""
+    if !out.jpeg.is_empty() { image = ",{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":${tandem.core.q(out.jpeg)}}" }
+    reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${tandem.core.q(out.text)}}$image],\"isError\":${out.failed}}")
 }
 
 pub fn serve(s: tandem.core.Settings) -> u8 needs { tandem.core.Desktop, tandem.core.Front, std.sys.Stdio } fails { std.sys.IoError } {

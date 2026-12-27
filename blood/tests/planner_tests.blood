@@ -126,3 +126,23 @@ test "LiveRequestTests older results compact before the latest four" {
     assert c.messages[0].contains("omitted") && c.messages[1].contains("omitted")
     assert !c.messages[2].contains("omitted")
 }
+
+test "LiveRequestTests reviewed screenshot expires after one request retaining corrections" {
+    let s = Settings { vision: true }
+    let c = Chat.start(s, "inspect", [])?
+    let a = decode("screenshot", "{}")?
+    a.id = "photo"
+    c.record(a)
+    c.observe("Image attached.", false)
+    c.image = "AAAA//+/"
+    c.correct(s, "look again")
+    let raw = c.body(s)
+    let messages = field(parse(raw), "messages")
+    let parts = field(messages.at(messages.len()-1)?, "content")
+    assert parts.len() == 2
+    assert get(field(parts.at(0)?, "image_url"), "url") == "data:image/jpeg;base64,AAAA//+/"
+    assert get(parts.at(1)?, "text").contains("look again")
+    c.record(decode("list_apps", "{}")?)
+    let later = c.body(s)
+    assert later.contains("Screenshot shown") && later.contains("look again") && !later.contains("data:image/jpeg")
+}

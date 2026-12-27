@@ -15,6 +15,7 @@ pub extern service Bridge {
     fn overlay(marks: [u8], flash: u8) -> u8 = "tandem_overlay";
     fn clear() = "tandem_clear";
     fn scroll(index: i64, y: i32, x: i32) -> u8 = "tandem_scroll";
+    fn capture() -> u64 = "tandem_capture";
     fn setup(mcp: u8) = "tandem_setup";
     fn cancelled() -> u8 = "tandem_cancelled";
     fn pause(ms: u64) -> u8 = "tandem_pause";

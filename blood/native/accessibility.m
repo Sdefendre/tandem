@@ -217,3 +217,12 @@ uint8_t tandem_scroll(int64_t index, int32_t y, int32_t x) {
         return ok;
     }
 }
+
+bool TDWindow(pid_t *pid, CGRect *frame, id *element) {
+    if (!current()) return false;
+    *pid = owner;
+    *frame = bounds(windowRef);
+    *element = windowRef;
+    return !CGRectIsEmpty(*frame) && !CGRectIsInfinite(*frame);
+}
+CGRect TDFrame(id e) { return bounds(e); }

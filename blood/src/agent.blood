@@ -105,6 +105,7 @@ pub fn run(goal: str, s: Settings, key: str, mut router: Router, mut queue: Corr
             return Output { text: evidence.finish("Handled locally without a model call.") }
         }
         c.observe(result.text, result.failed)
+        if a.name == "screenshot" && !result.failed { c.image = result.jpeg.clone() }
     }
     stopped("Step limit reached.")
 }

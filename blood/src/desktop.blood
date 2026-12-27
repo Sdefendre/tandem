@@ -96,7 +96,7 @@ priv fn input(session: tandem.core.Session, a: tandem.core.Action, target: str) 
 
 pub layer MacDesktop: tandem.core.Desktop needs { Bridge, std.sys.Clock } {
     fn unsupported(a: tandem.core.Action) -> str {
-        if tandem.core.one(a.name, ["click_at", "screenshot"]) {
+        if a.name == "click_at" {
             return "${a.name} is unsupported by this build."
         }
         ""
@@ -107,6 +107,11 @@ pub layer MacDesktop: tandem.core.Desktop needs { Bridge, std.sys.Clock } {
     }
     fn approve(prompt: str, external: bool) -> bool { Bridge.review(prompt, if external { 1 } else { 0 }) == 1 }
     fn execute(mut session: tandem.core.Session, a: tandem.core.Action, target: str) -> tandem.core.Output {
+        if a.name == "screenshot" {
+            let jpeg = read(Bridge.capture())
+            if jpeg.is_empty() { return tandem.core.failure("Redacted screenshot unavailable. Check Screen Recording access and the inspected main-display window.") }
+            return tandem.core.Output { text: "Inspected window with accessible text masked.", jpeg }
+        }
         if a.name == "scroll" { return scroll(session, a) }
         if tandem.core.one(a.name, ["highlight", "annotate", "clear_annotations"]) { return overlay(mut session, a) }
         if a.name == "run_applescript" {

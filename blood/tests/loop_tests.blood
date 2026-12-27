@@ -179,3 +179,12 @@ test "ToolCallTests direct shortcut requires consent and never executes after de
         assert Probe.state().reviewed == 1 && Probe.state().called.is_empty()
     }
 }
+
+test "ToolCallTests unverified JPEG is refused" {
+    provide { Harness } {
+        let session = Session { inspection: window([control("Name")]) }
+        let result = tool_call(mut session, Settings { vision: true }, "screenshot", "{}")?
+        assert result.failed && result.jpeg.is_empty()
+        assert Probe.state().reviewed == 1
+    }
+}

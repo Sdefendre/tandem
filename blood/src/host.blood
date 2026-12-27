@@ -2,6 +2,7 @@ namespace tandem.core
 
 pub struct Output {
     text: str
+    jpeg: str = ""
     failed: bool = false
     stop: bool = false
     switched: bool = false
@@ -79,6 +80,8 @@ pub fn dispatch(mut session: Session, a: Action, s: Settings, mut queue: Correct
         return Output { text: "Action not executed. Replan with the user's correction.", failed: true, superseded: true }
     }
     let result = Desktop.execute(mut session, a, target)
+    if result.failed || a.name != "screenshot" { result.jpeg = "" }
+    else if result.jpeg.is_empty() { return failure("Redacted screenshot unavailable.") }
     if desktop(a.name) { session.inspection = Tree {} }
     if result.change is .Some(change) {
         let visible = if share { redact(change.summary) } else { change.counts.clone() }

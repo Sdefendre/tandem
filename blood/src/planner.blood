@@ -37,6 +37,7 @@ pub fn may_act(s: Settings) -> bool {
 pub struct Chat {
     messages: Vec<str> = []
     trailing: str = ""
+    image: str = ""
     last: str = ""
     outstanding: bool = false
     streaming: bool = true
@@ -73,7 +74,11 @@ pub fn Chat.correct(mut c: Chat, s: Settings, text: str) {
 
 pub fn Chat.body(c: Chat, s: Settings) -> str {
     let messages = c.messages.clone()
-    if !c.trailing.is_empty() { messages.push(message("user", c.trailing)) }
+    if !c.image.is_empty() && s.vision {
+        let parts = "{\"type\":\"image_url\",\"image_url\":{\"url\":${q("data:image/jpeg;base64,${c.image}")}}}"
+        if !c.trailing.is_empty() { parts.push(",{\"type\":\"text\",\"text\":${q(redact(c.trailing))}}") }
+        messages.push("{\"role\":\"user\",\"content\":[$parts]}")
+    } else if !c.trailing.is_empty() { messages.push(message("user", c.trailing)) }
     let tools: Vec<str> = []
     for spec in catalog() { if s.permits(spec.name) { tools.push(spec.function()) } }
     let mode = if c.last.is_empty() { "required" } else { "auto" }
@@ -82,6 +87,10 @@ pub fn Chat.body(c: Chat, s: Settings) -> str {
 }
 
 pub fn Chat.record(mut c: Chat, a: Action) {
+    if !c.image.is_empty() {
+        c.image = ""
+        c.trailing = "Screenshot shown at turn ${c.observations.len()+1}.\n${c.trailing}"
+    }
     if !c.trailing.is_empty() { c.messages.push(message("user", c.trailing)); c.trailing = "" }
     c.last = a.id.clone()
     c.messages.push("{\"role\":\"assistant\",\"tool_calls\":[{\"id\":${q(a.id)},\"type\":\"function\",\"function\":{\"name\":${q(a.name)},\"arguments\":${q(masked_json(a.args))}}}]}")
