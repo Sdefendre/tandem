@@ -19,6 +19,7 @@ pub struct Session {
     busy: bool = false
     deadline: u64 = std.u64.MAX
     external: bool = false
+    benchmark: bool = false
 }
 
 pub service Desktop {

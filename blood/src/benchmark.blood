@@ -1,0 +1,107 @@
+namespace tandem.cli
+
+pub fn benchmark_body(model: str, jpeg: str) -> str {
+    let prompt = "Name the frontmost app and one visible button."
+    let url = tandem.core.q("data:image/jpeg;base64,$jpeg")
+    let content = "[{\"type\":\"text\",\"text\":${tandem.core.q(prompt)}},{\"type\":\"image_url\",\"image_url\":{\"url\":$url}}]"
+    "{\"model\":${tandem.core.q(model)},\"messages\":[{\"role\":\"user\",\"content\":$content}],\"max_tokens\":64,\"temperature\":0}"
+}
+
+priv fn columns() -> Vec<str> {
+    ["width", "height", "jpeg_bytes", "capture_to_selected_ms", "fresh_capture_ms", "encode_ms", "vlm_ms", "prompt_tokens"]
+}
+
+pub fn metrics(frame: std.json.Value, reply: std.json.Value, elapsed: f64) -> Option<Vec<f64>> {
+    let choices = tandem.core.field(reply, "choices")
+    if !choices.is_array() || choices.len() != 1 { return .None }
+    let msg = tandem.core.field(choices.at(0) ?? .Null, "message")
+    if tandem.core.get(msg, "content").trim().is_empty() { return .None }
+    let row: Vec<f64> = []
+    let names = columns()
+    for i in 0..6 {
+        let value = tandem.core.field(frame, names[i]).as_f64()?
+        if value < 0.0 || !std.f64.is_finite(value) { return .None }
+        row.push(value)
+    }
+    row.push(elapsed)
+    let tokens = tandem.core.integer(tandem.core.field(reply,"usage"), "prompt_tokens")
+    if tokens >= 0 { row.push(tokens.to_f64()) }
+    .Some(row)
+}
+
+pub fn medians(rows: Vec<Vec<f64>>) -> Vec<f64> {
+    let result: Vec<f64> = []
+    for i in 0..columns().len() {
+        let values: Vec<f64> = []
+        for row in rows {
+            if i >= row.len() { continue }
+            let j = values.len()
+            values.push(row[i])
+            while j > 0 && values[j-1] > row[i] {
+                values[j] = values[j-1]
+                j -= 1
+            }
+            values[j] = row[i]
+        }
+        let n = values.len()
+        if n > 0 { result.push((values[(n-1)/2] + values[n/2])/2.0) }
+    }
+    result
+}
+
+priv fn report(values: Vec<f64>, edge: u64, index: u64) -> bool needs { std.sys.Stdio } {
+    let kind = if index == 0 { "median" } else { "frame" }
+    let row = "{\"event\":\"$kind\",\"max_edge\":\"$edge\""
+    if index != 0 { row.push(",\"frame\":\"$index\"") }
+    let names = columns()
+    for i in 0..values.len() {
+        let v = std.text.fmt_f64_fixed(values[i], 3)
+        if v.ends_with(".000") { v = v[0..v.len()-4].clone() }
+        row.push(",\"${names[i]}\":\"$v\"")
+    }
+    std.sys.Stdio.write_out("$row}\n") ?? { return false }
+    true
+}
+
+priv fn sample(s: tandem.core.Settings, key: str, session: tandem.core.Session) -> Option<Vec<f64>>
+    needs { tandem.core.Front, tandem.core.Desktop, tandem.mac.Bridge, std.sys.Clock } {
+    defer tandem.core.Desktop.live_stop()
+    if !tandem.core.Desktop.live_start(s) { return .None }
+    let frames = tandem.core.Frames { threshold: s.threshold }
+    let frame = tandem.core.reviewed_frame(mut frames,s,false,session) ?? { return .None }
+    let endpoint = tandem.core.provider(s.base_url) ?? { return .None }
+    let body = benchmark_body(s.model,tandem.core.get(frame,"jpeg"))
+    if !endpoint.loopback || !tandem.core.Desktop.live_valid() { return .None }
+    let start = std.sys.Clock.now()
+    defer tandem.mac.Bridge.close_http()
+    let code = tandem.mac.Bridge.http("${endpoint.base}/chat/completions",body,key,120000)
+    if code < 200 || code >= 300 || tandem.mac.Bridge.is_stream() != 0 { return .None }
+    let raw = tandem.mac.read(tandem.mac.Bridge.receive())
+    let elapsed = (std.sys.Clock.now()-start).to_f64()/1000000.0
+    if !tandem.core.Desktop.live_valid() { return .None }
+    metrics(frame,tandem.core.parse(raw),elapsed)
+}
+
+priv fn benchmark(opts: Options, key: str) -> bool
+    needs { tandem.core.Front, tandem.core.Desktop, tandem.mac.Bridge, std.sys.Clock, std.sys.Stdio } {
+    let s = opts.settings.clone()
+    if !s.valid_live() || s.model.trim().is_empty() || tandem.core.redact(s.model) != s.model { return false }
+    let inspect = tandem.core.Action { name: "get_ui_tree", args: tandem.core.parse("{}") }
+    let target = tandem.core.Desktop.target(inspect)
+    if target.is_empty() || !tandem.core.Desktop.approve("Inspect ${tandem.core.reveal(target)} locally? Each image requires separate approval.", false) { return false }
+    if target != tandem.core.Desktop.target(inspect) || tandem.core.Front.cancelled() { return false }
+    let session = tandem.core.Session { benchmark: true }
+    if tandem.core.Desktop.execute(mut session,inspect,target).failed || session.inspection.window != target { return false }
+    for edge in opts.edges {
+        s.edge = edge
+        let rows: Vec<Vec<f64>> = []
+        for i in 0..opts.frames {
+            if target != tandem.core.Desktop.target(inspect) { return false }
+            let .Some(row) = sample(s,key,session) else { return false }
+            if !report(row,edge,i+1) { return false }
+            rows.push(row)
+        }
+        if !report(medians(rows),edge,0) { return false }
+    }
+    true
+}

@@ -1,0 +1,22 @@
+namespace tandem.cli
+
+test "VisionBenchmarkTests fixed prompt and numerical metrics only" {
+    let body = benchmark_body("fixture","AQID")
+    assert body.contains("Name the frontmost app and one visible button.") && body.contains("data:image/jpeg;base64,AQID")
+    let frame = tandem.core.parse(r#"{"width":448,"height":252,"jpeg_bytes":3,"encode_ms":1.5,"fresh_capture_ms":7,"capture_to_selected_ms":2.5}"#)
+    let reply = tandem.core.parse(r#"{"choices":[{"message":{"content":"private"}}],"usage":{"prompt_tokens":51}}"#)
+    assert metrics(frame,reply,25.2) == .Some([448.0,252.0,3.0,2.5,7.0,1.5,25.2,51.0])
+    assert metrics(frame,.Null,10.0).is_none()
+    let plain = tandem.core.parse(r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+    assert (metrics(frame,plain,1.0) ?? []).len() == 7
+}
+test "VisionBenchmarkTests missing usage is excluded from medians" {
+    assert medians([[1.0,9.0],[40.0],[10.0,12.0]]) == [10.0,10.5]
+}
+test "VisionBenchmarkTests remote and malformed samples fail before review" {
+    let opts = options(["vision-bench","--max-edges","64,128","--frames","2"])?
+    assert opts.settings.valid_live() && opts.edges == [64,128] && opts.frames == 2
+    assert (try options(["vision-bench","--base-url","https://example.org"])).is_err()
+    assert (try options(["vision-bench","--max-edges","63"])).is_err()
+    assert (try options(["vision-bench","--frames","101"])).is_err()
+}

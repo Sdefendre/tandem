@@ -58,13 +58,13 @@ pub fn reviewed_frame(mut frames: Frames, s: Settings, refresh: bool, session: S
     let w = integer(frame, "width")
     let h = integer(frame, "height")
     if get(frame, "jpeg").is_empty() || bytes < 1 || w < 1 || h < 1 { fail changed }
-    if !refresh { Front.event("call", "screenshot", "", "") }
-    Front.event("confirmation", "screenshot", "", "")
+    if !refresh && !session.benchmark { Front.event("call", "screenshot", "", "") }
+    if !session.benchmark { Front.event("confirmation", "screenshot", "", "") }
     let target = reveal(session.inspection.window)
     if target.is_empty() || !Desktop.approve("Share this masked live window image with ${reveal(s.base_url)}?\n$target · $w × $h · $bytes JPEG bytes", false) {
         fail Invalid { message: "Image approval declined." }
     }
     if !Desktop.live_valid() || !interrupted(session).is_empty() { fail changed }
-    Front.event("result", "screenshot", "ok", "")
+    if !session.benchmark { Front.event("result", "screenshot", "ok", "") }
     frame
 }
