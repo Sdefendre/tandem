@@ -23,7 +23,7 @@ struct ChatStreamTests {
         #expect(stream.completed != nil)
     }
 
-    @Test func rejectsDuplicateBackwardsAndNonzeroIndices() {
+    @Test func rejectsEmptyPartsAndNegativeIndices() {
         for parts in [#"{"index":0},{"index":0}"#, #"{"index":0},{"index":1}"#, #"{"index":1}"#, #"{"index":-1}"#] {
             var stream = ChatStream()
             let frame = #"{"choices":[{"delta":{"tool_calls":[\#(parts)]}}]}"#
@@ -71,6 +71,76 @@ struct ChatStreamTests {
         for args in [#"{"text":"abc""#, #"{"text":"abc",}"#, #"{"text":42}"#] {
             let call = ChatStream.Call(id: "a", name: "type_text", arguments: args)
             #expect(throws: AgentError.invalidCall) { try call.decode() }
+        }
+    }
+
+    private func frame(_ parts: String, finish: Bool = false) -> String {
+        let reason = finish ? #","finish_reason":"tool_calls""# : ""
+        return #"{"choices":[{"delta":{"tool_calls":[\#(parts)]}\#(reason)}]}"#
+    }
+
+    private let first = #"{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{}"}}"#
+    private let second = #"{"index":1,"id":"b","function":{"name":"clear_annotations","arguments":"{}"}}"#
+
+    @Test func nextIndexSealsOnlyTheCompletePrefix() throws {
+        var stream = ChatStream()
+        _ = try stream.consume(frame(first))
+        #expect(try stream.takeReady() == nil)
+        _ = try stream.consume(frame(second))
+        #expect(try stream.takeReady()?.action == .listApps)
+        #expect(!stream.finished)
+        #expect(try stream.takeReady() == nil)
+        #expect(stream.remainingNames == ["clear_annotations"])
+        _ = try stream.consume(frame("", finish: true))
+        #expect(try stream.takeReady()?.action == .clearAnnotations)
+        #expect(try stream.takeReady() == nil)
+        #expect(stream.remainingNames.isEmpty)
+    }
+
+    @Test func interleavedAndOutOfOrderDeltasPreserveIndexOrder() throws {
+        for reversed in [false, true] {
+            var stream = ChatStream()
+            let partial = first.replacingOccurrences(of: "{}", with: "{")
+            let pair = reversed ? [second, partial] : [partial, second]
+            for part in pair {
+                _ = try stream.consume(frame(part))
+                #expect(try stream.takeReady() == nil)
+            }
+            _ = try stream.consume(frame(#"{"index":0,"function":{"arguments":"}"}}"#))
+            #expect(try stream.takeReady()?.action == .listApps)
+            _ = try stream.consume(frame("", finish: true))
+            #expect(try stream.takeReady()?.action == .clearAnnotations)
+        }
+    }
+
+    @Test func duplicateAndMissingIndicesCannotReplayOrReorderCalls() throws {
+        for parts in [first + "," + first, second, first + "," + second.replacingOccurrences(of: #""b""#, with: #""a""#)] {
+            var stream = ChatStream()
+            #expect(throws: AgentError.invalidResponse) { try stream.consume(frame(parts, finish: true)) }
+            #expect(stream.remainingNames.isEmpty)
+        }
+        var stream = ChatStream()
+        _ = try stream.consume(frame(first + "," + second))
+        #expect(try stream.takeReady()?.action == .listApps)
+        #expect(throws: AgentError.invalidResponse) { try stream.consume(frame(first)) }
+        #expect(try stream.takeReady() == nil)
+    }
+
+    @Test func finalMessageCanSupplyCallsOrRepeatAPrefixExactlyOnce() throws {
+        let message = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"list_apps","arguments":"{}"}},{"type":"function","id":"b","function":{"name":"clear_annotations","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+        for prefix in [false, true] {
+            var stream = ChatStream()
+            if prefix {
+                _ = try stream.consume(frame(first + "," + second))
+                #expect(try stream.takeReady()?.action == .listApps)
+                #expect(throws: AgentError.invalidResponse) {
+                    try stream.consume(message.replacingOccurrences(of: "list_apps", with: "get_ui_tree"))
+                }
+            }
+            _ = try stream.consume(message)
+            if !prefix { #expect(try stream.takeReady()?.action == .listApps) }
+            #expect(try stream.takeReady()?.action == .clearAnnotations)
+            #expect(try stream.takeReady() == nil)
         }
     }
 }

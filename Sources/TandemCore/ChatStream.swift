@@ -1,9 +1,8 @@
 import Foundation
 
-/// One response may contain at most one call. Only a successful finish
-/// makes it available for policy review.
+/// One Chat Completions choice. The wire index, never arrival order, determines execution order.
 struct ChatStream {
-    struct Call {
+    struct Call: Equatable {
         var id = ""
         var name = ""
         var arguments = ""
@@ -23,7 +22,7 @@ struct ChatStream {
 
         struct Choice: Decodable {
             let index: Int?
-            let delta: Delta?
+            let delta, message: Delta?
             let finish_reason: String?
         }
 
@@ -33,7 +32,7 @@ struct ChatStream {
         }
 
         struct Part: Decodable {
-            let index: Int
+            let index: Int?
             let id, type: String?
             let function: Function?
         }
@@ -43,29 +42,62 @@ struct ChatStream {
         }
     }
 
-    private var pending: Call?
+    private var calls = [Int: Call]()
+    private(set) var issued = 0
     private(set) var finished = false
     private(set) var text = ""
-    var completed: Call? { finished ? pending : nil }
+    var completed: Call? { finished && calls.count == 1 ? calls[0] : nil }
+    var count: Int { calls.count }
 
-    /// Returns only new assistant text. A terminal finish reason is sufficient
-    /// for dispatch, even if the server delays [DONE] or keeps the socket open.
+    /// Never put arbitrary provider strings or partial arguments into the trail.
+    var remainingNames: [String] {
+        calls.keys.sorted().filter { $0 >= issued }.map { index in
+            let name = calls[index]?.name
+            return Tool.all.first { $0.name == name }?.name ?? "tool"
+        }
+    }
+
+    // A JSON prefix alone is not a boundary. Chat Completions deltas have no
+    // per-call finish flag. A following index seals a complete object, never
+    // an incomplete one. The last call needs a successful terminal frame.
+    mutating func takeReady() throws -> (call: Call, action: Action)? {
+        guard let call = calls[issued] else { return nil }
+        if !finished {
+            guard calls[issued + 1] != nil, !call.id.isEmpty, !call.name.isEmpty,
+                  (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) is [String: Any]
+            else { return nil }
+        }
+        let action = try call.decode()
+        issued += 1
+        return (call, action)
+    }
+
     mutating func consume(_ payload: String) throws -> String? {
         if payload == "[DONE]", finished { return nil }
-        let data = Data(payload.utf8)
+        return try consume(Data(payload.utf8), buffered: false)
+    }
+
+    /// Some providers answer stream requests with a single ordinary JSON message.
+    mutating func consume(_ data: Data, buffered: Bool) throws -> String? {
         guard !finished, !data.hasTrailingJSONComma, let chunk = try? JSONDecoder().decode(Chunk.self, from: data)
-        else { throw AgentError.invalidStream }
-        if chunk.choices.isEmpty { return nil } // Provider metadata, e.g. Azure prompt filters.
-        guard chunk.choices.count == 1, let choice = chunk.choices.first,
-              choice.index ?? 0 == 0, choice.delta?.role ?? "assistant" == "assistant",
-              choice.delta != nil || choice.finish_reason != nil else { throw AgentError.invalidResponse }
+        else { throw buffered ? AgentError.invalidResponse : AgentError.invalidStream }
+        if chunk.choices.isEmpty && !buffered { return nil } // e.g. Azure prompt filters
+        guard chunk.choices.count == 1, let choice = chunk.choices.first, choice.index ?? 0 == 0,
+              choice.delta == nil || choice.message == nil else { throw AgentError.invalidResponse }
+        let snapshot = choice.message != nil
+        let body = choice.message ?? choice.delta
+        guard snapshot ? body?.role == "assistant" : !buffered && (body?.role ?? "assistant") == "assistant",
+              body != nil || choice.finish_reason != nil else { throw AgentError.invalidResponse }
 
         // Validate the entire frame against a copy before committing any fields.
-        var candidate = pending
-        if let parts = choice.delta?.tool_calls, !parts.isEmpty {
-            guard parts.count == 1, let part = parts.first, part.index == 0,
-                  part.type ?? "function" == "function" else { throw AgentError.invalidResponse }
-            var call = pending ?? Call()
+        var candidate = snapshot ? [:] : calls
+        var seen = Set<Int>()
+        for (offset, part) in (body?.tool_calls ?? []).enumerated() {
+            guard let index = part.index ?? (snapshot ? offset : nil),
+                  (0..<100).contains(index), seen.insert(index).inserted,
+                  part.type == "function" || (!snapshot && part.type == nil),
+                  part.id?.isEmpty == false || part.function != nil else { throw AgentError.invalidResponse }
+            var call = candidate[index] ?? Call()
             if let id = part.id, !id.isEmpty {
                 guard call.id.isEmpty || call.id == id else { throw AgentError.invalidResponse }
                 call.id = id
@@ -75,16 +107,41 @@ struct ChatStream {
                 call.name += name
             }
             call.arguments += part.function?.arguments ?? ""
-            guard call.arguments.utf8.count <= Tool.maxArgumentBytes else { throw AgentError.invalidCall }
-            candidate = call
+            guard call.arguments.utf8.count <= Tool.maxArgumentBytes, call.id.utf8.count <= 1024,
+                  call.name.utf8.count <= 128 else { throw AgentError.invalidCall }
+            guard index >= issued || call == calls[index] else { throw AgentError.invalidResponse }
+            candidate[index] = call
         }
+        if snapshot {
+            // A terminal snapshot can complete a partial delta or repeat a sealed
+            // call. It cannot revise or omit a call we already received.
+            for (index, old) in calls {
+                guard let call = candidate[index], old.id.isEmpty || call.id == old.id,
+                      call.name.hasPrefix(old.name), call.arguments.hasPrefix(old.arguments)
+                else { throw AgentError.invalidResponse }
+            }
+        }
+        let ids = candidate.values.map(\.id).filter { !$0.isEmpty }
+        guard Set(ids).count == ids.count,
+              candidate.count <= 1 || !candidate.values.contains(where: { $0.name == "done" })
+        else { throw AgentError.invalidResponse }
         if let reason = choice.finish_reason {
-            guard reason == "stop" || (reason == "tool_calls" && candidate != nil)
+            guard reason == "stop" || (reason == "tool_calls" && !candidate.isEmpty)
             else { throw AgentError.invalidResponse }
         }
-        pending = candidate
-        finished = choice.finish_reason != nil
-        let fragment = choice.delta?.content
+        let terminal = snapshot || choice.finish_reason != nil
+        if terminal {
+            guard candidate.isEmpty ? choice.finish_reason == "stop" :
+                Set(candidate.keys) == Set(0..<candidate.count) && ids.count == candidate.count
+            else { throw AgentError.invalidResponse }
+        }
+        calls = candidate
+        finished = terminal
+        let fragment = body?.content
+        if snapshot {
+            if let fragment { text = fragment }
+            return nil
+        }
         text += fragment ?? ""
         return fragment
     }
