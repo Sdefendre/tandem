@@ -6,6 +6,7 @@ pub extern service Panel {
     fn open(hidden: u8) -> u8 = "tandem_panel";
     fn shortcuts() -> u8 = "tandem_shortcuts";
     fn request() -> u64 = "tandem_next_request";
+    fn end_dictation(session: u64) = "tandem_end_dictation";
     fn correction() -> u64 = "tandem_correction";
     fn append(line: [u8]) = "tandem_event";
     fn finish(report: [u8], draft: [u8], failed: u8) = "tandem_end_run";
@@ -30,6 +31,24 @@ pub struct Model {
     router: tandem.core.Router = tandem.core.Router {}
     turns: Vec<tandem.core.Turn> = []
     scope: str = ""
+}
+
+pub struct Microphone {
+    session: u64 = 0
+    endpoint: tandem.core.Endpoint = tandem.core.Endpoint {}
+}
+
+pub fn Microphone.feed(mut mic: Microphone, packet: std.json.Value) -> bool {
+    let generation = tandem.core.integer(packet, "session")
+    if generation < 1 || generation.to_u64() < mic.session { return false }
+    if generation.to_u64() != mic.session {
+        mic.session = generation.to_u64()
+        mic.endpoint = tandem.core.Endpoint {}
+    }
+    mic.endpoint.transcript(tandem.core.get(packet, "text"))
+    let rms = tandem.core.field(packet, "rms").as_f64() ?? -1.0
+    let duration = tandem.core.field(packet, "duration").as_f64() ?? 0.0
+    mic.endpoint.sample(rms, duration)
 }
 
 pub fn settings(request: std.json.Value) -> tandem.core.Settings {
@@ -142,9 +161,14 @@ pub fn main() -> u8 {
         if smoke { return 0 }
         Panel.append(binding_notice(Panel.shortcuts()))
         let model = Model {}
+        let mic = Microphone {}
         while true {
             let request = tandem.core.parse(tandem.mac.read(Panel.request()))
             if !request.is_object() { break }
+            if tandem.core.get(request, "kind") == "audio" {
+                if mic.feed(request) { Panel.end_dictation(mic.session) }
+                continue
+            }
             if tandem.core.get(request, "kind") == "key" { edit(request); continue }
             let queue = tandem.core.Corrections {}
             let result = model.submit(request, mut queue)

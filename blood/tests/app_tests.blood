@@ -54,3 +54,17 @@ test "HotKeyTests unavailable binding is never advertised as active" {
     assert !binding_notice(2).contains("shows or hides")
     assert binding_notice(1).contains("shows or hides")
 }
+
+test "VoiceTests a cancelled microphone generation cannot close the next draft" {
+    let mic = Microphone {}
+    let old = tandem.core.parse(r#"{"session":4,"text":"old","rms":0.0,"duration":0.35}"#)
+    let new = tandem.core.parse(r#"{"session":6,"text":"new","rms":0.0,"duration":0.21}"#)
+    assert !mic.feed(old) && !mic.feed(new)
+    assert !mic.feed(old) && mic.session == 6
+    assert mic.feed(new) && !mic.feed(new)
+}
+test "VoiceTests no spoken words cannot finish a draft" {
+    let mic = Microphone {}
+    assert !mic.feed(tandem.core.parse(r#"{"session":1,"rms":0.0,"duration":0.9}"#))
+    assert !mic.feed(tandem.core.parse(r#"{"session":0,"text":"stale","rms":0.0,"duration":0.9}"#))
+}

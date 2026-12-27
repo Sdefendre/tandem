@@ -2,7 +2,8 @@
 #import <Carbon/Carbon.h>
 #import <unistd.h>
 
-void TDDictate(NSTextField *, NSTextField *, NSButton *);
+void TDDictate(NSTextField *, NSTextField *, NSButton *, BOOL);
+uint64_t TDAudioPacket(void);
 void TDStopSpeech(void);
 void TDQuiet(void);
 
@@ -153,7 +154,7 @@ bool TDIsApp(void) { return controller != nil; }
         attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:13], NSForegroundColorAttributeName:NSColor.labelColor}]];
     [self.trail scrollRangeToVisible:NSMakeRange(self.trail.string.length,0)];
 }
-- (void)dictate:(id)sender { TDDictate(self.draft, self.status, self.mic); }
+- (void)dictate:(id)sender { TDDictate(self.draft, self.status, self.mic, !self.running); }
 - (void)edit:(id)sender {
     if (!self.running) self.pending = @{@"kind":@"key", @"base":self.base.stringValue};
 }
@@ -258,7 +259,11 @@ uint8_t tandem_panel(uint8_t hidden) {
 }
 uint64_t tandem_next_request(void) {
     @autoreleasepool {
-        while (!controller.pending && !controller.closing && !TDStopped()) TDPump(.03);
+        while (!controller.pending && !controller.closing && !TDStopped()) {
+            uint64_t size = TDAudioPacket();
+            if (size) return size;
+            TDPump(.02);
+        }
         if (controller.closing || TDStopped()) return 0;
         NSDictionary *packet = controller.pending;
         controller.pending = nil;

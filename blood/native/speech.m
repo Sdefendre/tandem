@@ -9,11 +9,23 @@ static AVAudioEngine *engine;
 static AVSpeechSynthesizer *voice;
 static NSUInteger epoch;
 static BOOL tapped, active;
+// Only levels and durations cross into Blood. Audio stays in Apple's on-device recognizer.
+static NSMutableArray<NSDictionary *> *levels;
+static NSString *hypothesis;
+
+uint64_t TDAudioPacket(void) {
+    if (!levels.count) return 0;
+    NSDictionary *packet = levels.firstObject;
+    [levels removeObjectAtIndex:0];
+    return TDReply(packet);
+}
 
 void TDQuiet(void) { [voice stopSpeakingAtBoundary:AVSpeechBoundaryImmediate]; }
 void TDStopSpeech(void) {
     ++epoch;
     active = NO;
+    levels = nil;
+    hypothesis = nil;
     if (tapped) [engine.inputNode removeTapOnBus:0];
     tapped = NO;
     [engine stop];
@@ -23,6 +35,16 @@ void TDStopSpeech(void) {
     task = nil;
     request = nil;
     recognizer = nil;
+}
+void tandem_end_dictation(uint64_t generation) {
+    @autoreleasepool {
+        if (generation != epoch || !active || !tapped) return;
+        [engine.inputNode removeTapOnBus:0];
+        tapped = NO;
+        [engine stop];
+        levels = nil;
+        [request endAudio];
+    }
 }
 void tandem_speak(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
@@ -39,7 +61,7 @@ void tandem_speak(const uint8_t *bytes, size_t length) {
 }
 
 // Recognition edits a draft only. A final callback never submits a request.
-void TDDictate(NSTextField *draft, NSTextField *status, NSButton *button) {
+void TDDictate(NSTextField *draft, NSTextField *status, NSButton *button, BOOL measure) {
     TDQuiet();
     if (active) {
         TDStopSpeech();
@@ -83,17 +105,39 @@ void TDDictate(NSTextField *draft, NSTextField *status, NSButton *button) {
         return;
     }
     NSUInteger generation = ++epoch;
+    if (measure) levels = [NSMutableArray array];
     NSString *prefix = draft.stringValue.length ? [draft.stringValue stringByAppendingString:@" "] : @"";
     SFSpeechAudioBufferRecognitionRequest *sink = request;
     [mic installTapOnBus:0 bufferSize:1024 format:format block:^(AVAudioPCMBuffer *buf, AVAudioTime *when) {
         [sink appendAudioPCMBuffer:buf];
+        if (!measure || !buf.frameLength || !buf.floatChannelData || buf.format.sampleRate <= 0) return;
+        double maximum = 0;
+        for (AVAudioChannelCount ch = 0; ch < buf.format.channelCount; ch++) {
+            const float *samples = buf.floatChannelData[ch];
+            double sum = 0;
+            for (AVAudioFrameCount i = 0; i < buf.frameLength; ++i) {
+                double sample = samples[i * buf.stride];
+                sum += sample * sample;
+            }
+            maximum = fmax(maximum, sqrt(sum / buf.frameLength));
+        }
+        double duration = buf.frameLength / buf.format.sampleRate;
+        if (!isfinite(maximum) || !isfinite(duration)) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation != epoch || !levels) return;
+            if (levels.count >= 64) [levels removeObjectAtIndex:0];
+            [levels addObject:@{@"kind":@"audio", @"session":@(generation), @"text":hypothesis ?: @"",
+                                @"rms":@(maximum), @"duration":@(duration)}];
+        });
     }];
     tapped = YES;
     task = [recognizer recognitionTaskWithRequest:request resultHandler:^(SFSpeechRecognitionResult *result, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (generation != epoch) return;
-            if (result.bestTranscription.formattedString.length)
-                draft.stringValue = [prefix stringByAppendingString:result.bestTranscription.formattedString];
+            if (result) {
+                hypothesis = result.bestTranscription.formattedString;
+                if (hypothesis.length) draft.stringValue = [prefix stringByAppendingString:hypothesis];
+            }
             if (error || result.final) {
                 TDStopSpeech();
                 button.title = @"Dictate";
