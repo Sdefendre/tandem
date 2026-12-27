@@ -40,11 +40,22 @@ priv fn decimal(s: str) -> Option<f64> {
 
 pub fn answer(text: str) -> Option<str> {
     if text.len() > 100 { return .None }
-    let s = std.text.join(tandem.core.words(text), " ")
+    let s = tandem.core.single(text)
     for prefix in ["what is ", "what's ", "calculate ", "convert "] {
         if s.starts_with(prefix) { s = s[prefix.len()..s.len()].trim(); break }
     }
+    if s.is_empty() { return .None }
     let w = tandem.core.words(s)
+    if w.len() == 3 && tandem.core.one(w[1], ["to", "in"]) {
+        let cut: u64 = 0
+        while cut < w[0].len() {
+            let b = w[0].byte(cut)
+            if b != 45 && b != 46 && !std.text.is_ascii_digit(b) { break }
+            cut += 1
+        }
+        let first = w[0].clone()
+        w = [first[0..cut].clone(), first[cut..first.len()].clone(), w[1].clone(), w[2].clone()]
+    }
     if w.len() == 4 && tandem.core.one(w[2], ["to", "in"]) {
         let value = decimal(w[0])?
         let src = unit(w[1])

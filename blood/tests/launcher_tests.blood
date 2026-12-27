@@ -27,3 +27,10 @@ test "Launcher short numeric requests reject unparsed suffixes" {
     assert answer("7*8; open").is_none() && answer("2+3+4").is_none()
     assert answer("what is 2 apples plus 3").is_none()
 }
+test "LauncherTests spoken punctuation and attached units work offline" {
+    assert answer("What is 18 plus 4?") == .Some("22")
+    assert answer("Convert 5mi to km.") == .Some("8.04672 km")
+    assert answer("Convert -40C to F") == .Some("-40 f")
+    assert answer("convert 12usd to ft?").is_none()
+    assert answer("   ").is_none()
+}
