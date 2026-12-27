@@ -1,0 +1,107 @@
+#import "bridge.h"
+
+// NSURLSession owns TLS, byte transport and redirect rejection. Blood owns the
+// request schema, retry decision, event validation and dispatch boundary.
+@interface TDResponse : NSObject <NSURLSessionDataDelegate>
+@property(nonatomic) int status;
+@property(nonatomic) BOOL stream;
+@property(nonatomic) BOOL finished;
+@property(nonatomic) BOOL failed;
+@property(nonatomic) NSMutableData *buffer;
+@property(nonatomic) NSURLSession *session;
+@property(nonatomic) NSURLSessionDataTask *task;
+@property(nonatomic) double deadline;
+@end
+@implementation TDResponse
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)task
+        willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)req
+        completionHandler:(void (^)(NSURLRequest *))answer { answer(nil); }
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)task
+        didReceiveResponse:(NSURLResponse *)response
+        completionHandler:(void (^)(NSURLSessionResponseDisposition))answer {
+    self.status = [(NSHTTPURLResponse *)response statusCode];
+    self.stream = [response.MIMEType.lowercaseString isEqual:@"text/event-stream"] &&
+                  self.status >= 200 && self.status < 300;
+    answer(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
+    if (data.length + self.buffer.length > 8 * 1024 * 1024) {
+        self.failed = YES;
+        [task cancel];
+    } else [self.buffer appendData:data];
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
+    self.failed |= error != nil;
+    self.finished = YES;
+}
+@end
+
+static TDResponse *active;
+void tandem_close_http(void) {
+    [active.session invalidateAndCancel];
+    active.session = nil;
+    active.task = nil;
+    active = nil;
+}
+static bool usable(void) {
+    return active && !active.failed && !TDStopped() &&
+           NSProcessInfo.processInfo.systemUptime < active.deadline;
+}
+int32_t tandem_http(const uint8_t *url, size_t ulen, const uint8_t *body, size_t blen,
+                    const uint8_t *key, size_t klen, uint64_t timeout) {
+    @autoreleasepool {
+        tandem_close_http();
+        NSURL *endpoint = [NSURL URLWithString:TDString(url, ulen)];
+        NSString *secret = TDString(key, klen);
+        if (!endpoint.host.length || endpoint.user || endpoint.password || endpoint.query || endpoint.fragment ||
+            !secret || [secret rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return -1;
+        if (![endpoint.scheme isEqual:@"https"] &&
+            !([endpoint.scheme isEqual:@"http"] && [@[@"localhost", @"127.0.0.1", @"::1", @"[::1]"] containsObject:endpoint.host.lowercaseString])) return -1;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:endpoint];
+        req.HTTPMethod = @"POST";
+        req.HTTPBody = [NSData dataWithBytes:body length:blen];
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        if (klen) [req setValue:[@"Bearer " stringByAppendingString:secret] forHTTPHeaderField:@"Authorization"];
+        NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        config.timeoutIntervalForResource = timeout / 1000.0;
+        config.HTTPShouldSetCookies = NO;
+        config.URLCredentialStorage = nil;
+        config.URLCache = nil;
+        active = [TDResponse new];
+        active.buffer = [NSMutableData data];
+        active.deadline = NSProcessInfo.processInfo.systemUptime + config.timeoutIntervalForResource;
+        active.session = [NSURLSession sessionWithConfiguration:config delegate:active delegateQueue:NSOperationQueue.mainQueue];
+        active.task = [active.session dataTaskWithRequest:req];
+        [active.task resume];
+        while (usable() && !active.status && !active.finished) TDPump(0.005);
+        return usable() ? active.status : -1;
+    }
+}
+uint8_t tandem_is_stream(void) { return active.stream; }
+
+// Return one UTF-8 line (including its terminator), or a full non-SSE response.
+uint64_t tandem_receive(void) {
+    @autoreleasepool {
+        size_t scanned = 0;
+        while (usable()) {
+            size_t n = active.buffer.length;
+            if (!active.stream && active.finished) return TDReply([active.buffer copy]);
+            if (active.stream) {
+                const uint8_t *p = active.buffer.bytes;
+                while (scanned < n) {
+                    if (p[scanned] == '\r' && scanned+1 == n && !active.finished) break;
+                    uint8_t c = p[scanned++];
+                    if (c == '\r' || c == '\n') {
+                        if (c == '\r' && scanned < n && p[scanned] == '\n') scanned++;
+                        NSData *line = [active.buffer subdataWithRange:NSMakeRange(0, scanned)];
+                        [active.buffer replaceBytesInRange:NSMakeRange(0, scanned) withBytes:NULL length:0];
+                        return TDReply(line);
+                    }
+                }
+            }
+            if (active.finished) break;
+            TDPump(0.005);
+        }
+        return TDReply(nil);
+    }
+}

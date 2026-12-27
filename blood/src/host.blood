@@ -53,7 +53,7 @@ pub fn dispatch(mut session: Session, a: Action, s: Settings, mut queue: Correct
     let reason = interrupted(session)
     if !reason.is_empty() { return stopped(reason) }
     let target = Desktop.target(a)
-    if foreground(a) && target.is_empty() { return failure("No accessible foreground window.") }
+    if foreground(a) && target.is_empty() { return stopped("No accessible foreground window.") }
     if one(a.name, ["press", "set_value", "screenshot", "click_at", "highlight"]) || (a.name == "scroll" && has(a.args, "id")) || (a.name == "annotate" && foreground(a)) {
         if session.inspection.window.is_empty() || session.inspection.window != target { return failure("Inspect the front window again with get_ui_tree.") }
     }

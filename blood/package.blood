@@ -2,4 +2,12 @@ Package {
     name: "tandem"
     entry: "tandem.main"
     toolchain: "0.0.24"
+    ffi: Ffi {
+        symbols: ["tandem_*"]
+        macos: Link {
+            c_sources: ["native/bridge.m", "native/transport.m"]
+            c_flags: ["-std=c23", "-fobjc-arc"]
+            frameworks: ["AppKit", "Foundation", "ApplicationServices", "AVFoundation", "Speech", "Security", "EventKit"]
+        }
+    }
 }

@@ -81,13 +81,16 @@ pub fn log(kind: str, tool: str, status: str, change: str) needs { std.sys.Stdio
     std.sys.Stdio.write_out("$line}\n") ?? { return }
 }
 
-pub fn start(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, tandem.core.Desktop, tandem.core.Front, tandem.core.Planner } fails { std.sys.IoError } {
+pub fn start(args: Vec<str>) -> u8 needs { tandem.mac.Bridge, std.sys.Env, std.sys.Stdio, std.sys.Clock, tandem.core.Desktop, tandem.core.Front, tandem.core.Planner } fails { std.sys.IoError } {
     let opts = try { options(args)? } catch { e => { std.sys.Stdio.eprintln(e.message); return 2 } }
     if opts.mode == "mcp" { return tandem.mcp.serve(opts.settings)? }
     if opts.mode == "mcp-help" { std.sys.Stdio.eprintln(usage()); return 0 }
     if opts.mode == "--list-tools" { std.sys.Stdio.write_out("${signatures()}\n")?; return 0 }
     if opts.mode == "--help" { std.sys.Stdio.write_out("${usage()}\n")?; return 0 }
-    if opts.mode == "--permissions" { std.sys.Stdio.eprintln("Permission reporting is unsupported by this build."); return 2 }
+    if opts.mode == "--permissions" { let json = tandem.mac.read(tandem.mac.Bridge.permissions())
+        if json.is_empty() { return 1 }
+        std.sys.Stdio.write_out("$json\n")?
+        return 0 }
     let key = ""
     if !opts.key_env.is_empty() {
         key = std.sys.Env.var(opts.key_env) ?? ""
