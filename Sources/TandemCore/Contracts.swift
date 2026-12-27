@@ -188,7 +188,7 @@ public struct ActionResult: Sendable {
 }
 
 public enum ToolStatus: String, Sendable {
-    case ok, failed, interrupted
+    case ok, failed, interrupted, denied, cancelled, skipped
 }
 
 public enum AgentEvent: Sendable {

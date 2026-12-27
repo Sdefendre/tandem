@@ -600,6 +600,9 @@ final class AppModel {
             switch status {
             case .ok: append(.success, "\(name) succeeded", change?.summary ?? "")
             case .failed: append(.failure, "\(name) failed")
+            case .denied: append(.info, "\(name) denied", "Not executed.")
+            case .cancelled: append(.info, "\(name) cancelled", "Not executed.")
+            case .skipped: append(.info, "\(name) skipped", "Not executed.")
             case .interrupted: append(.info, "\(name) interrupted", "Check the target before retrying. The action may have taken effect.")
             }
         case .finished(let summary):

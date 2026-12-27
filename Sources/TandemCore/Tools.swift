@@ -22,7 +22,7 @@ enum AgentError: Error, Equatable, LocalizedError {
         case .invalidBenchmarkResponse: "The benchmark expected one nonempty model answer."
         case .providerSetup: "Check the provider settings before running this request."
         case .invalidEndpoint: "Use an HTTPS base URL or a loopback HTTP URL without credentials or query parameters."
-        case .invalidResponse: "Expected exactly one tool call. Check the model's tool support."
+        case .invalidResponse: "Invalid model response. Check the model's tool support."
         case .invalidStream: "Invalid or incomplete event stream from the model provider."
         case .http(401): "Provider authentication failed (HTTP 401). Check the API key for this endpoint."
         case .http(429): "Provider rate limit or quota reached (HTTP 429). Wait before retrying or check your quota."
