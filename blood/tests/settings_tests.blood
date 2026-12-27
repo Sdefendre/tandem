@@ -1,0 +1,16 @@
+namespace tandem.core
+
+test "SettingsFormTests default provider is local Qwen" {
+    let s = Settings {}
+    assert s.base_url == "http://127.0.0.1:18642/v1"
+    assert s.model == "Qwen3-1.7B-Q4_K_M"
+    assert s.streaming && !s.vision && !s.live && !s.speak
+}
+
+test "LiveSettingsTests read-only mode and explicit restrictions intersect" {
+    let s = Settings { live: true, vision: true, allowed: .Some(["screenshot", "press"]) }
+    assert s.permits("screenshot") && !s.permits("press") && !s.permits("wait")
+    assert s.permits("done")
+    let defaults = Settings {}
+    assert !defaults.permits("screenshot")
+}

@@ -1,0 +1,25 @@
+namespace tandem.core
+
+pub struct Settings {
+    base_url: str = "http://127.0.0.1:18642/v1"
+    model: str = "Qwen3-1.7B-Q4_K_M"
+    instructions: str = ""
+    max_steps: u64 = 16
+    timeout: u64 = 120
+    vision: bool = false
+    live: bool = false
+    streaming: bool = true
+    speak: bool = false
+    allowed: Option<Vec<str>> = .None
+}
+
+pub fn Settings.permits(s: Settings, name: str) -> bool {
+    if name == "done" { return true }
+    if name == "screenshot" && !s.vision { return false }
+    let read_only: Vec<str> = ["list_apps", "get_ui_tree", "wait", "screenshot", "highlight", "annotate", "clear_annotations"]
+    if s.live && !read_only.contains(name) {
+        return false
+    }
+    if s.allowed is .Some(names) { return names.contains(name) }
+    true
+}
