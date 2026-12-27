@@ -14,3 +14,12 @@ test "LiveSettingsTests read-only mode and explicit restrictions intersect" {
     let defaults = Settings {}
     assert !defaults.permits("screenshot")
 }
+
+test "LiveSettingsTests live options require loopback and respect bounds" {
+    let s = tandem.cli.options(["--live-vision","--live-fps","10","--live-threshold","255","--live-quality","0.5","--live-max-edge","64","goal"])?.settings
+    assert s.valid_live() && s.quality == 0.5 && s.edge == 64 && s.threshold == 255 && !s.permits("press")
+    for pair in [["--base-url","https://example.org"],["--live-quality","1.1"],["--live-fps","11"],["--live-threshold","0"],["--live-max-edge","4097"],["--tools","screenshot"]] {
+        assert (try tandem.cli.options(["--live-vision",pair[0].clone(),pair[1].clone(),"go"])).is_err()
+    }
+    assert (try tandem.cli.options(["--live-fps","2","go"])).is_err()
+}

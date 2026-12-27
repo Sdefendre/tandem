@@ -1,6 +1,9 @@
 namespace tandem.core
 
 pub struct Scenario {
+    begun: u64 = 0
+    ended: u64 = 0
+    live_ok: bool = true
     decision: str = ""
     sent: str = ""
     plans: Vec<Action> = []
@@ -37,6 +40,14 @@ pub layer Harness: Planner, Desktop, Front, Probe {
             answer
         }
         a ?? { fail Invalid { message: "No plan." } }
+    }
+    fn live_start(s: Settings) -> bool { store.with { mut v => v.begun += 1; v.live_ok } }
+    fn live_valid() -> bool { store.with { mut v => v.live_ok } }
+    fn live_stop() { store.with { mut v => v.ended += 1 } }
+    fn live_take(mut frames: Frames, refresh: bool) -> std.json.Value {
+        if !refresh && frames.seen > 0 { return parse("{}") }
+        frames.seen += 1
+        parse(r#"{"jpeg":"AQID","jpeg_bytes":3,"width":448,"height":252}"#)
     }
     fn local_tree() -> Tree { window([control("Save")]) }
     fn target(a: Action) -> str {
@@ -191,5 +202,40 @@ test "ToolCallTests unverified JPEG is refused" {
         let result = tool_call(mut session, Settings { vision: true }, "screenshot", "{}")?
         assert result.failed && result.jpeg.is_empty()
         assert Probe.state().reviewed == 1
+    }
+}
+
+test "LiveLoopTests start once, review changes and forced refresh, stop on completion" {
+    provide { Harness } {
+        let s = Settings { live: true, vision: true }
+        let result = play("describe", s, Scenario { plans: [decode("get_ui_tree","{}")?, decode("screenshot","{}")?, done()] })
+        let state = Probe.state()
+        assert !result.failed && state.begun == 1 && state.ended == 1
+        assert state.reviewed == 3 && state.called == ["get_ui_tree"]
+        assert state.history.contains("AQID") && state.history.contains("Fresh inspected")
+        assert !state.history.contains("key_combo")
+    }
+}
+test "LiveLoopTests reject screenshots before inspection and stop on capture failure" {
+    provide { Harness } {
+        let s = Settings { live: true, vision: true }
+        assert play("describe", s, Scenario { plans: [decode("screenshot","{}")?] }).failed
+        assert Probe.state().begun == 0 && Probe.state().reviewed == 0
+        assert play("describe", s, Scenario { plans: [decode("get_ui_tree","{}")?], live_ok: false }).failed
+        assert Probe.state().ended == 1 && Probe.state().index == 1
+    }
+}
+test "LiveCaptureTests no unreviewed or stale image on idle or denial" {
+    provide { Harness } {
+        let s = Settings { live: true, vision: true }
+        let session = Session { inspection: window([control("Save")]) }
+        let f = Frames {}
+        Probe.prepare(Scenario { approve: false })
+        assert (try reviewed_frame(mut f,s,false,session)).is_err()
+        assert reviewed_frame(mut f,s,false,session)?.len() == 0
+        assert Probe.state().reviewed == 1
+        Probe.prepare(Scenario { live_ok: false })
+        assert (try reviewed_frame(mut f,s,true,session)).is_err()
+        assert Probe.state().reviewed == 0
     }
 }

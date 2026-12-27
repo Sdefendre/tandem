@@ -9,6 +9,10 @@ pub struct Settings {
     timeout: u64 = 120
     vision: bool = false
     live: bool = false
+    fps: u64 = 2
+    edge: u64 = 768
+    threshold: u64 = 8
+    quality: f64 = 0.75
     streaming: bool = true
     speak: bool = false
     allowed: Option<Vec<str>> = .None

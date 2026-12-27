@@ -19,7 +19,7 @@ python3 tests/stdio.py "$out/tandem-blood"
 python3 tests/loopback.py "$out/tandem-blood"
 python3 tests/signals.py "$out/tandem-blood"
 clang -std=c23 -fobjc-arc -framework Carbon -framework Foundation -framework AppKit \
-    -framework ApplicationServices -framework ScreenCaptureKit -framework Speech \
+    -framework ApplicationServices -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework Speech \
     -framework AVFoundation -framework EventKit -framework Security \
     native/*.m tests/blackout.m -o "$out/blackout"
 "$out/blackout"

@@ -107,6 +107,29 @@ pub fn cache_mode(epoch: u64, age_ms: u64) -> u8 {
 }
 
 pub layer MacDesktop: tandem.core.Desktop needs { Bridge, std.sys.Clock } {
+    fn live_start(s: tandem.core.Settings) -> bool {
+        let source = tandem.core.parse(read(Bridge.live_prepare()))
+        let w = tandem.core.integer(source, "width")
+        let h = tandem.core.integer(source, "height")
+        if w <= 0 || h <= 0 { return false }
+        let size = tandem.core.dimensions(w.to_u64(), h.to_u64(), s.edge)
+        Bridge.live_start(size.0, size.1, s.fps, s.quality) != 0
+    }
+    fn live_valid() -> bool { Bridge.live_valid() != 0 }
+    fn live_stop() { Bridge.live_stop() }
+    fn live_take(mut frames: tandem.core.Frames, refresh: bool) -> std.json.Value {
+        let first = frames.seen == 0
+        let count = Bridge.live_sample(if first { 1 } else { 0 })
+        if refresh { frames.refresh(frames.seen) }
+        if count == 4096 {
+            let luma = Vec.filled<u8>(4096, 0)
+            if Bridge.copy(mut luma.items.slice_mut(0,4096)) != count { return .Null }
+            if !frames.select(luma, frames.seen+1) { return tandem.core.parse("{}") }
+        } else if first || Bridge.live_valid() == 0 { return .Null }
+        else if !refresh { return tandem.core.parse("{}") }
+        // A forced refresh on an idle stream still acquires a new masked image.
+        tandem.core.parse(read(Bridge.live_image()))
+    }
     fn local_tree() -> tandem.core.Tree {
         let target = read(Bridge.target(0))
         if target.is_empty() { return tandem.core.Tree {} }

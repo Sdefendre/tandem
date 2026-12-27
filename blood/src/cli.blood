@@ -9,7 +9,7 @@ pub struct Options {
 }
 
 pub fn usage() -> str {
-    "tandem --list-tools | --permissions | --help\ntandem mcp [--tools NAME,NAME] [--vision]\ntandem [--base-url URL] [--model NAME] [--key-env NAME] [--decision-key-env NAME] [--vision] [--no-stream] [--timings] [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] \"goal\""
+    "tandem --list-tools | --permissions | --help\ntandem mcp [--tools NAME,NAME] [--vision]\ntandem [--base-url URL] [--model NAME] [--key-env NAME] [--decision-key-env NAME] [--vision | --live-vision] [--live-fps 2] [--live-max-edge 768] [--live-threshold 8] [--live-quality 0.75] [--no-stream] [--timings] [--max-steps N] [--timeout SECONDS] [--instructions TEXT] [--tools NAME,NAME] \"goal\""
 }
 
 pub fn options(args: Vec<str>) -> Options fails { tandem.core.Invalid } {
@@ -19,6 +19,7 @@ pub fn options(args: Vec<str>) -> Options fails { tandem.core.Invalid } {
         return Options { mode: args[0].clone() }
     }
     let out = Options {}
+    let tuned = false
     let mcp = args[0] == "mcp"
     if mcp { out.mode = "mcp" }
     let i: u64 = if mcp { 1 } else { 0 }
@@ -29,13 +30,18 @@ pub fn options(args: Vec<str>) -> Options fails { tandem.core.Invalid } {
         if opt == "--vision" { out.settings.vision = true; continue }
         if mcp && opt == "--help" { return Options { mode: "mcp-help" } }
         if mcp && opt != "--tools" { fail bad }
-        if opt == "--live-vision" || opt.starts_with("--live-") { fail tandem.core.Invalid { message: "Live vision is unsupported by this build." } }
+        if opt == "--live-vision" { out.settings.live = true; out.settings.vision = true; continue }
+        if opt.starts_with("--live-") { tuned = true }
         if opt == "--no-stream" { out.settings.streaming = false; continue }
         if opt == "--timings" { out.timings = true; continue }
         if i >= args.len() { fail bad }
         let value = args[i].clone()
         i += 1
-        if opt == "--tools" {
+        if opt == "--live-fps" { out.settings.fps = std.num.parse_u64(value) ?? 0 }
+        else if opt == "--live-max-edge" { out.settings.edge = std.num.parse_u64(value) ?? 0 }
+        else if opt == "--live-threshold" { out.settings.threshold = std.num.parse_u64(value) ?? 0 }
+        else if opt == "--live-quality" { out.settings.quality = std.num.parse_f64(value) ?? -1.0 }
+        else if opt == "--tools" {
             if out.settings.allowed.is_some() { fail bad }
             let names: Vec<str> = []
             for n in value.split(",") {
@@ -53,6 +59,8 @@ pub fn options(args: Vec<str>) -> Options fails { tandem.core.Invalid } {
         else if opt == "--max-steps" { out.settings.max_steps = std.num.parse_u64(value) ?? 0 }
         else { fail bad }
     }
+    if tuned && !out.settings.live { fail bad }
+    if out.settings.live && !out.settings.valid_live() { fail tandem.core.Invalid { message: "Live vision requires valid options, loopback, get_ui_tree and screenshot." } }
     if mcp {
         if i != args.len() { fail bad }
         let missing = tandem.core.inspection_dependency(out.settings)
@@ -96,6 +104,10 @@ pub fn start(args: Vec<str>) -> u8 needs { tandem.mac.Bridge, std.sys.Env, std.s
     if !opts.key_env.is_empty() {
         key = std.sys.Env.var(opts.key_env) ?? ""
         if key.is_empty() { std.sys.Stdio.eprintln("Key variable is unset."); return 2 }
+    }
+    if opts.settings.live && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) {
+        std.sys.Stdio.eprintln("Live vision is read-only. Bring the window to inspect to the front within 3 seconds.")
+        if tandem.mac.Bridge.pause(3000) == 0 { return 1 }
     }
     let r = tandem.core.Router {}
     let queue = tandem.core.Corrections {}

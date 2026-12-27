@@ -7,7 +7,7 @@ Package {
         macos: Link {
             c_sources: ["native/bridge.m", "native/transport.m", "native/workspace.m", "native/accessibility.m", "native/script.m", "native/overlay.m", "native/app.m", "native/speech.m", "native/keychain.m", "native/capture.m"]
             c_flags: ["-std=c23", "-fobjc-arc"]
-            frameworks: ["AppKit", "Foundation", "ApplicationServices", "AVFoundation", "Speech", "Security", "EventKit", "ScreenCaptureKit", "Carbon"]
+            frameworks: ["AppKit", "Foundation", "ApplicationServices", "AVFoundation", "Speech", "Security", "EventKit", "ScreenCaptureKit", "CoreMedia", "CoreVideo", "Carbon"]
         }
     }
 }

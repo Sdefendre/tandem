@@ -20,6 +20,12 @@ pub extern service Bridge {
     fn overlay(marks: [u8], flash: u8) -> u8 = "tandem_overlay";
     fn clear() = "tandem_clear";
     fn scroll(index: i64, y: i32, x: i32) -> u8 = "tandem_scroll";
+    fn live_prepare() -> u64 = "tandem_live_prepare";
+    fn live_start(w: u64, h: u64, fps: u64, quality: f64) -> u8 = "tandem_live_start";
+    fn live_stop() = "tandem_live_stop";
+    fn live_sample(first: u8) -> u64 = "tandem_live_sample";
+    fn live_image() -> u64 = "tandem_live_image";
+    fn live_valid() -> u8 = "tandem_live_valid";
     fn capture() -> u64 = "tandem_capture";
     fn click(x: i64, y: i64) -> u8 = "tandem_click";
     fn selection() -> u64 = "tandem_selection";
@@ -68,6 +74,9 @@ pub fn plan(mut c: tandem.core.Chat, s: tandem.core.Settings, key: str, deadline
     for _ in 0..3 {
         let now = std.sys.Clock.now() / 1000000
         if now >= deadline || Bridge.cancelled() != 0 { fail tandem.core.Invalid { message: "Request interrupted." } }
+        if s.live && !c.image.is_empty() && Bridge.live_valid() == 0 {
+            fail tandem.core.Invalid { message: "Live window changed." }
+        }
         let status = Bridge.http("${endpoint.base}/chat/completions", c.body(s), key, deadline-now)
         defer Bridge.close_http()
         if status < 100 { fail tandem.core.Invalid { message: "Could not reach the model provider." } }

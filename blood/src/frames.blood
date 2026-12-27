@@ -36,3 +36,35 @@ pub fn Frames.select(mut f: Frames, luma: Vec<u8>, time: u64) -> bool {
     f.key = luma.clone()
     true
 }
+
+pub fn Settings.live_options(s: Settings) -> bool {
+    s.permits("screenshot") && s.permits("get_ui_tree") && s.fps >= 1 && s.fps <= 10 &&
+    s.edge >= 64 && s.edge <= 4096 && s.threshold >= 1 && s.threshold <= 255 &&
+    s.quality >= 0.0 && s.quality <= 1.0
+}
+pub fn Settings.valid_live(s: Settings) -> bool {
+    let endpoint = provider(s.base_url) ?? { return false }
+    s.live && endpoint.loopback && s.live_options()
+}
+
+pub fn reviewed_frame(mut frames: Frames, s: Settings, refresh: bool, session: Session) -> std.json.Value
+    needs { Desktop, Front } fails { Invalid } {
+    let changed = Invalid { message: "Live window changed or capture unavailable." }
+    if !s.valid_live() || !Desktop.live_valid() || !interrupted(session).is_empty() { fail changed }
+    let frame = Desktop.live_take(mut frames, refresh)
+    if !frame.is_object() || !Desktop.live_valid() { fail changed }
+    if !refresh && frame.len() == 0 { return frame }
+    let bytes = integer(frame, "jpeg_bytes")
+    let w = integer(frame, "width")
+    let h = integer(frame, "height")
+    if get(frame, "jpeg").is_empty() || bytes < 1 || w < 1 || h < 1 { fail changed }
+    if !refresh { Front.event("call", "screenshot", "", "") }
+    Front.event("confirmation", "screenshot", "", "")
+    let target = reveal(session.inspection.window)
+    if target.is_empty() || !Desktop.approve("Share this masked live window image with ${reveal(s.base_url)}?\n$target · $w × $h · $bytes JPEG bytes", false) {
+        fail Invalid { message: "Image approval declined." }
+    }
+    if !Desktop.live_valid() || !interrupted(session).is_empty() { fail changed }
+    Front.event("result", "screenshot", "ok", "")
+    frame
+}

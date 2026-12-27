@@ -22,6 +22,10 @@ pub struct Session {
 }
 
 pub service Desktop {
+    fn live_start(s: Settings) -> bool;
+    fn live_take(mut frames: Frames, refresh: bool) -> std.json.Value;
+    fn live_valid() -> bool;
+    fn live_stop();
     fn local_tree() -> Tree;
     fn target(a: Action) -> str;
     fn approve(prompt: str, external: bool) -> bool;
