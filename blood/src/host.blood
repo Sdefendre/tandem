@@ -13,6 +13,7 @@ pub fn failure(text: str) -> Output { Output { text: text.clone(), failed: true 
 pub fn stopped(text: str) -> Output { Output { text: text.clone(), failed: true, stop: true } }
 
 pub struct Session {
+    attempts: Attempts = Attempts {}
     inspection: Tree = Tree {}
     marks: Vec<std.json.Value> = []
     busy: bool = false
@@ -21,7 +22,7 @@ pub struct Session {
 }
 
 pub service Desktop {
-    fn unsupported(a: Action) -> str;
+    fn local_tree() -> Tree;
     fn target(a: Action) -> str;
     fn approve(prompt: str, external: bool) -> bool;
     fn execute(mut session: Session, a: Action, target: str) -> Output;
@@ -54,8 +55,6 @@ pub fn dispatch(mut session: Session, a: Action, s: Settings, mut queue: Correct
     defer { session.busy = false }
     let reason = interrupted(session)
     if !reason.is_empty() { return stopped(reason) }
-    let unavailable = Desktop.unsupported(a)
-    if !unavailable.is_empty() { return stopped(unavailable) }
     let target = Desktop.target(a)
     if foreground(a) && target.is_empty() { return stopped("No accessible foreground window.") }
     if one(a.name, ["press", "set_value", "screenshot", "click_at", "highlight"]) || (a.name == "scroll" && has(a.args, "id")) || (a.name == "annotate" && foreground(a)) {
@@ -65,7 +64,16 @@ pub fn dispatch(mut session: Session, a: Action, s: Settings, mut queue: Correct
     let share = reviewed && disclosure(a, s)
     if reviewed {
         if !session.external { Front.event("confirmation", a.name, "", "") }
-        let approved = Desktop.approve(review_text(a, target, share, session.external), session.external)
+        let context = target.clone()
+        let id = get(a.args, "id")
+        if valid_id(id) {
+            let number = std.num.parse_u64(id[1..id.len()]) ?? 0
+            if number > 0 && number <= session.inspection.nodes.len() {
+                let node = session.inspection.nodes[number-1]
+                context.push(" · ${node.role} ${q(redact(node.title))}")
+            }
+        }
+        let approved = Desktop.approve(review_text(a, context, share, session.external), session.external)
         let stop = interrupted(session)
         if !stop.is_empty() { return stopped(stop) }
         if !session.external && newer(mut queue, a) {
@@ -79,6 +87,7 @@ pub fn dispatch(mut session: Session, a: Action, s: Settings, mut queue: Correct
     if !session.external && newer(mut queue, a) {
         return Output { text: "Action not executed. Replan with the user's correction.", failed: true, superseded: true }
     }
+    if !changes(a.name) { session.attempts = Attempts {} }
     let result = Desktop.execute(mut session, a, target)
     if result.failed || a.name != "screenshot" { result.jpeg = "" }
     else if result.jpeg.is_empty() { return failure("Redacted screenshot unavailable.") }

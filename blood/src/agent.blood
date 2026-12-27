@@ -28,6 +28,18 @@ pub fn run(goal: str, s: Settings, key: str, mut router: Router, mut queue: Corr
     let session = Session { deadline: Front.now_ms() + std.num.clamp(s.timeout, 1u64, 1800u64) * 1000 }
     if s.live { return stopped("Live vision is unsupported by this build.") }
     let local = router.route(goal, s)
+    if local.is_none() && s.permits("press") && queue.rows.is_empty() {
+        let label = press_label(goal)
+        if !label.is_empty() {
+            let tree = Desktop.local_tree()
+            let id = tree.resolve(label)
+            if !id.is_empty() {
+                session.inspection = tree
+                local = .Some(Action { name: "press", args: parse("{\"id\":\"$id\"}") })
+                router.last = .None
+            }
+        }
+    }
     let c = Chat {}
     let prepared = false
     let evidence = Evidence {}

@@ -34,7 +34,7 @@ pub fn prune(raw: Vec<Node>, window: str, budget: u64, depth: u64, children: u64
         if d > skip { continue }
         skip = std.u64.MAX
         if seen >= budget { t.truncated = true; break }
-        if d > depth || d+1 >= counts.len() || (d > 0 && counts[d] >= children) {
+        if d > depth || d >= counts.len()-1 || (d > 0 && counts[d] >= children) {
             t.truncated = true
             skip = d
             continue

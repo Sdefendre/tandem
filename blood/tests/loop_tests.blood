@@ -33,7 +33,7 @@ pub layer Harness: Planner, Desktop, Front, Probe {
         }
         a ?? { fail Invalid { message: "No plan." } }
     }
-    fn unsupported(a: Action) -> str { "" }
+    fn local_tree() -> Tree { window([control("Save")]) }
     fn target(a: Action) -> str {
         store.with { mut v => if v.switch_target && v.reviewed > 0 { "B" } else { "A" } }
     }

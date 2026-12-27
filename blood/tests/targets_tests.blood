@@ -1,0 +1,78 @@
+namespace tandem.core
+
+test "ChangeCheckTests third unchanged attempt is refused after review" {
+    let t = window([control("A")])
+    let attempts = Attempts {}
+    for _ in 0..2 {
+        assert attempts.begin(typing(), t, "0:0")
+        attempts.finish(t, "0:0")
+    }
+    assert !attempts.begin(typing(), t, "0:0")
+    assert attempts.begin(typing(), t, "1:0")
+}
+test "ChangeCheckTests moving caret and unavailable selection never prove unchanged" {
+    let t = window([control("A")])
+    let attempts = Attempts {}
+    for i in 0..5 {
+        assert attempts.begin(typing(), t, "$i:0")
+        attempts.finish(t, "${i+1}:0")
+    }
+    for _ in 0..3 {
+        assert attempts.begin(typing(), t, "")
+        attempts.finish(t, "")
+    }
+}
+test "ChangeCheckTests partial comparison never counts as unchanged" {
+    let t = window([control("A")])
+    t.partial = true
+    let attempts = Attempts {}
+    for _ in 0..3 {
+        assert attempts.begin(typing(), t, "non-text")
+        attempts.finish(t, "non-text")
+    }
+}
+test "ChangeCheckTests external change or different arguments break a streak" {
+    let t = window([control("A")])
+    let attempts = Attempts {}
+    for _ in 0..2 {
+        assert attempts.begin(typing(), t, "0:0")
+        attempts.finish(t, "0:0")
+    }
+    let next = attempts.clone()
+    t.nodes[1].title = "B"
+    assert attempts.begin(typing(), t, "0:0")
+    let b = decode("type_text", r#"{"text":"new"}"#)?
+    assert next.begin(b, window([control("A")]), "0:0")
+}
+test "IdaUXTests literal titles precede role fallback and padding" {
+    let t = window([control("Save"), control("Save button"), control("The Save")])
+    assert t.resolve("save button") == "e3"
+    assert t.resolve("the save") == "e4"
+    assert t.resolve("on the save") == "e4"
+    assert window([control("Save")]).resolve("the save button") == "e2"
+}
+test "IdaUXTests duplicates require an explicit ordinal" {
+    let t = window([control("Save"), control("Save")])
+    assert t.resolve("save").is_empty()
+    assert t.resolve("second save") == "e3"
+    assert t.resolve("third save").is_empty()
+    assert window([control("Save one"), control("Save two")]).resolve("first save").is_empty()
+}
+test "LocalCommandRouterTests direct presses require review and use no model" {
+    provide { Harness } {
+        let out = play("please click on the Save button", Settings {}, Scenario {})
+        assert !out.failed && Probe.state().index == 0
+        assert Probe.state().reviewed == 1 && Probe.state().called == ["press"]
+    }
+}
+test "LocalCommandRouterTests declining a press leaves controls untouched" {
+    provide { Harness } {
+        let out = play("select Save", Settings {}, Scenario { approve: false })
+        assert out.failed && Probe.state().called.is_empty()
+    }
+}
+test "IdaUXTests unsupported row roles disabled items and secure nodes are excluded" {
+    let t = window([Node { role: "AXRow", title: "Open" }, Node { role: "AXButton", title: "Open", enabled: false },
+        Node { role: "AXButton", title: "Open", secure: true }])
+    assert t.resolve("open").is_empty()
+}

@@ -5,7 +5,8 @@
 static id windowRef, focusRef;
 static pid_t owner;
 static uint64_t generation;
-static NSArray *elements, *metadata;
+static NSArray *elements, *metadata, *retainedFrames;
+static CGRect bounds(id e);
 static bool keyboard;
 
 static id attribute(id element, CFStringRef key) {
@@ -44,7 +45,7 @@ uint64_t tandem_target(uint8_t keys) {
         if (!window || (keys && (!focused || secure(focused)))) return TDReply(nil);
         if (owner != front.processIdentifier || !same(window, windowRef) || (keys && !same(focused, focusRef))) {
             ++generation;
-            elements = metadata = nil;
+            elements = metadata = retainedFrames = nil;
         }
         windowRef = window;
         focusRef = focused;
@@ -79,7 +80,11 @@ static void visit(id e, int depth, NSMutableArray *refs, NSMutableArray *rows, b
     [refs addObject:e];
     [rows addObject:row];
     if ([row[@"secure"] boolValue]) return;
-    NSArray *children = attribute(e, kAXChildrenAttribute);
+    CFTypeRef data = NULL;
+    AXError status = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)e, kAXChildrenAttribute, &data);
+    if (status != kAXErrorSuccess && status != kAXErrorNoValue && status != kAXErrorAttributeUnsupported) *cut = true;
+    NSArray *children = CFBridgingRelease(data);
+    if (!children) return;
     if (![children isKindOfClass:NSArray.class]) { *cut = true; return; }
     if (children.count > 80 || (children.count && depth >= 10)) *cut = true;
     for (NSUInteger i = 0; i < MIN(children.count, 80) && depth < 10; ++i) {
@@ -89,13 +94,20 @@ static void visit(id e, int depth, NSMutableArray *refs, NSMutableArray *rows, b
 }
 uint64_t tandem_snapshot(uint8_t keep) {
     @autoreleasepool {
-        if (keep) elements = metadata = nil;
+        if (keep) elements = metadata = retainedFrames = nil;
         if (!current()) return TDReply(nil);
         NSMutableArray *refs = [NSMutableArray array], *rows = [NSMutableArray array];
         bool cut = false;
         visit(windowRef, 0, refs, rows, &cut);
         if (!current()) return TDReply(nil);
-        if (keep) { elements = refs; metadata = rows; }
+        if (keep) {
+            NSMutableArray *frames = [NSMutableArray array];
+            for (id e in refs) [frames addObject:[NSValue valueWithRect:bounds(e)]];
+            if (!current()) return TDReply(nil);
+            retainedFrames = frames;
+            elements = refs;
+            metadata = rows;
+        }
         return TDReply(@{@"nodes": rows, @"truncated": @(cut)});
     }
 }
@@ -226,3 +238,52 @@ bool TDWindow(pid_t *pid, CGRect *frame, id *element) {
     return !CGRectIsEmpty(*frame) && !CGRectIsInfinite(*frame);
 }
 CGRect TDFrame(id e) { return bounds(e); }
+
+// A position is only actionable if the exact inspected AX node still covers
+// it. Revalidate geometry after review and never warp the user's pointer.
+uint8_t tandem_click(int64_t x, int64_t y) {
+    @autoreleasepool {
+        CGPoint point = CGPointMake(x, y);
+        if (!current() || !CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()), point) ||
+            !CGRectContainsPoint(bounds(windowRef), point) || !hit(point, nil)) return 0;
+        AXUIElementRef sys = AXUIElementCreateSystemWide(), under = NULL;
+        AXError err = AXUIElementCopyElementAtPosition(sys, x, y, &under);
+        CFRelease(sys);
+        if (err || !under) return 0;
+        id node = CFBridgingRelease(under);
+        NSUInteger index = [elements indexOfObject:node];
+        if (index == NSNotFound || index >= retainedFrames.count || !verified(index)) return 0;
+        CGRect original = [retainedFrames[index] rectValue];
+        if (!CGRectContainsPoint(original, point) || !CGRectEqualToRect(original, bounds(node))) return 0;
+        CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
+        CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, point, kCGMouseButtonLeft);
+        bool ok = down && up && current() && hit(point, nil) && CGRectEqualToRect(original, bounds(node));
+        if (ok) {
+            CGEventSetIntegerValueField(down,kCGMouseEventClickState,1);
+            CGEventSetIntegerValueField(up,kCGMouseEventClickState,1);
+            CGEventPostToPid(owner,down);
+            CGEventPostToPid(owner,up);
+        }
+        if (down) CFRelease(down);
+        if (up) CFRelease(up);
+        return ok;
+    }
+}
+
+uint64_t tandem_selection(void) {
+    @autoreleasepool {
+        if (!current()) return 0;
+        id focus = attribute(application(owner), kAXFocusedUIElementAttribute);
+        if (!focus || secure(focus)) return 0;
+        NSString *role = attribute(focus, kAXRoleAttribute);
+        if (!role.length) return 0;
+        if (![@[@"AXTextField", @"AXTextArea", @"AXComboBox", @"AXWebArea"] containsObject:role])
+            return TDReply(@"non-text");
+        id range = attribute(focus, kAXSelectedTextRangeAttribute);
+        CFRange value;
+        if (!range || CFGetTypeID((__bridge CFTypeRef)range) != AXValueGetTypeID() ||
+            !AXValueGetValue((__bridge AXValueRef)range,kAXValueCFRangeType,&value) ||
+            value.location < 0 || value.length < 0) return 0;
+        return TDReply([NSString stringWithFormat:@"%ld:%ld",value.location,value.length]);
+    }
+}

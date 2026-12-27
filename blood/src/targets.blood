@@ -1,0 +1,54 @@
+namespace tandem.core
+
+pub fn press_label(goal: str) -> str {
+    let text = single(goal)
+    for p in ["press ", "tap ", "hit ", "select ", "click ", "choose "] {
+        if text.starts_with(p) { return text[p.len()..text.len()].trim() }
+    }
+    ""
+}
+
+// Return a single unambiguous target only. Prefixes never authorize a press.
+pub fn Tree.resolve(t: Tree, label: str) -> str {
+    if t.partial || label.is_empty() { return "" }
+    let names: Vec<str> = [label.clone()]
+    let name = label.clone()
+    for p in ["on ", "the "] {
+        if name.starts_with(p) {
+            name = name[p.len()..name.len()].trim()
+            names.push(name.clone())
+        }
+    }
+    let n = names.len()
+    for i in 0..n {
+        let part = names[i].clone()
+        if part.ends_with(" button") { names.push(part[0..part.len()-7].trim()) }
+    }
+    for candidate in names {
+        let hits = t.candidates(candidate)
+        if hits.len() == 1 { return hits[0].clone() }
+        if hits.len() > 1 {
+            for hit in hits {
+                let i = std.num.parse_u64(hit[1..hit.len()]) ?? 0
+                if i > 0 && i <= t.nodes.len() && std.text.lower(t.nodes[i-1].title.trim()) == candidate { return "" }
+            }
+        }
+    }
+    let ordinals: Vec<str> = ["first ", "second ", "third ", "fourth ", "fifth "]
+    for i in 0..ordinals.len() {
+        if !name.starts_with(ordinals[i]) { continue }
+        let target = name[ordinals[i].len()..name.len()].trim()
+        let hits = t.candidates(target)
+        if hits.is_empty() && target.ends_with(" button") {
+            target = target[0..target.len()-7].trim()
+            hits = t.candidates(target)
+        }
+        if i >= hits.len() { return "" }
+        let id = hits[i].clone()
+        let index = std.num.parse_u64(id[1..id.len()]) ?? 0
+        if index == 0 || index > t.nodes.len() { return "" }
+        let node = t.nodes[index-1]
+        if std.text.lower(node.title.trim()) == target { return id }
+    }
+    ""
+}

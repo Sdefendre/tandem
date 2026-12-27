@@ -76,30 +76,35 @@ pub fn chord(keys: str) -> Option<(u16, u64)> {
     .Some((code, flags))
 }
 
-priv fn input(session: tandem.core.Session, a: tandem.core.Action, target: str) -> tandem.core.Output needs { Bridge } {
+priv fn input(mut session: tandem.core.Session, a: tandem.core.Action, target: str) -> tandem.core.Output needs { Bridge } {
     let before = snapshot(target, 0)
     if before.window.is_empty() { return tandem.core.failure("Window unavailable before input.") }
+    let range = read(Bridge.selection())
+    if !session.attempts.begin(a, before, range) { return tandem.core.failure("This action twice produced no observed change. Inspect the target again.") }
     let sent: u8 = 0
     if a.name == "press" || a.name == "set_value" {
         let .Some(index) = handle(session.inspection, tandem.core.get(a.args, "id")) else { return tandem.core.failure("Unknown element ID.") }
         sent = Bridge.ax(index, if a.name == "set_value" { 1 } else { 0 }, tandem.core.get(a.args, "value"))
+    } else if a.name == "click_at" {
+        if before.partial || before.nodes != session.inspection.nodes { return tandem.core.failure("Window changed. Inspect again before clicking.") }
+        sent = Bridge.click(tandem.core.integer(a.args, "x"), tandem.core.integer(a.args, "y"))
     } else if a.name == "key_combo" {
         let .Some(keys) = chord(tandem.core.get(a.args, "keys")) else { return tandem.core.failure("Unknown shortcut.") }
         sent = Bridge.key(keys.0, keys.1)
     } else if a.name == "type_text" { sent = Bridge.type_text(tandem.core.get(a.args, "text")) }
-    if sent == 0 { return tandem.core.failure("Input failed or the reviewed target changed. Check before retrying.") }
+    if sent == 0 { session.attempts = tandem.core.Attempts {}; return tandem.core.failure("Input failed or the reviewed target changed. Check before retrying.") }
     if Bridge.pause(100) == 0 { return tandem.core.stopped("Cancelled.") }
     let after = snapshot(target, 0)
+    session.attempts.finish(after, read(Bridge.selection()))
     let change = tandem.core.diff(before, after)
     tandem.core.Output { text: change.summary.clone(), change: .Some(change) }
 }
 
 pub layer MacDesktop: tandem.core.Desktop needs { Bridge, std.sys.Clock } {
-    fn unsupported(a: tandem.core.Action) -> str {
-        if a.name == "click_at" {
-            return "${a.name} is unsupported by this build."
-        }
-        ""
+    fn local_tree() -> tandem.core.Tree {
+        let target = read(Bridge.target(0))
+        if target.is_empty() { return tandem.core.Tree {} }
+        snapshot(target, 1)
     }
     fn target(a: tandem.core.Action) -> str {
         if !tandem.core.foreground(a) { return "This Mac" }
@@ -131,7 +136,7 @@ pub layer MacDesktop: tandem.core.Desktop needs { Bridge, std.sys.Clock } {
             if session.inspection.nodes.is_empty() { return tandem.core.failure("Accessibility tree unavailable.") }
             return tandem.core.Output { text: session.inspection.render() }
         }
-        if tandem.core.changes(a.name) { return input(session, a, target) }
+        if tandem.core.changes(a.name) { return input(mut session, a, target) }
         workspace(a)
     }
 }
