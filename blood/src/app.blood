@@ -68,6 +68,7 @@ pub struct Model {
     scope: str = ""
 }
 
+@derive(Copy)
 pub struct Microphone {
     session: u64 = 0
     endpoint: tandem.core.Endpoint = tandem.core.Endpoint {}

@@ -103,14 +103,16 @@ pub fn signatures() -> str {
     std.text.join(lines, "\n")
 }
 
-pub fn log(kind: str, tool: str, status: str, change: str) needs { std.sys.Stdio, std.sys.Clock } {
-    let line = "{\"time\":${tandem.core.q(std.time.format_rfc3339(std.sys.Clock.wall()))},\"event\":${tandem.core.q(kind)}"
-    if !tool.is_empty() { line.push(",\"tool\":${tandem.core.q(tool)}") }
-    if !status.is_empty() {
-        let k = if kind == "stopped" { "reason" } else { "status" }
-        line.push(",\"$k\":${tandem.core.q(status)}")
+pub struct Event { kind: str, tool: str = "", status: str = "", change: str = "" }
+
+pub fn log(event: Event) needs { std.sys.Stdio, std.sys.Clock } {
+    let line = "{\"time\":${tandem.core.q(std.time.format_rfc3339(std.sys.Clock.wall()))},\"event\":${tandem.core.q(event.kind)}"
+    if !event.tool.is_empty() { line.push(",\"tool\":${tandem.core.q(event.tool)}") }
+    if !event.status.is_empty() {
+        let k = if event.kind == "stopped" { "reason" } else { "status" }
+        line.push(",\"$k\":${tandem.core.q(event.status)}")
     }
-    if !change.is_empty() { line.push(",\"change\":${tandem.core.q(change)}") }
+    if !event.change.is_empty() { line.push(",\"change\":${tandem.core.q(event.change)}") }
     std.sys.Stdio.write_out("$line}\n") ?? { return }
 }
 
@@ -135,7 +137,7 @@ pub fn start(args: Vec<str>) -> u8 needs { tandem.mac.Bridge, std.sys.Env, std.s
     }
     if opts.mode == "vision-bench" {
         if !benchmark(opts, key) {
-            log("stopped", "", "Benchmark failed or cancelled. Check window, permissions, approval and local model.", "")
+            log(Event { kind: "stopped", status: "Benchmark failed or cancelled. Check window, permissions, approval and local model." })
             return 1
         }
         return 0
@@ -145,8 +147,8 @@ pub fn start(args: Vec<str>) -> u8 needs { tandem.mac.Bridge, std.sys.Env, std.s
     let start = std.sys.Clock.now()
     let result = tandem.core.run(opts.goal, opts.settings, key, mut r, mut queue, [])
     if opts.timings { std.sys.Stdio.eprintln("Run time: ${(std.sys.Clock.now()-start)/1000000} ms") }
-    if result.failed { log("stopped", "", result.text, ""); return 1 }
-    log("finished", "", "", "")
+    if result.failed { log(Event { kind: "stopped", status: result.text.clone() }); return 1 }
+    log(Event { kind: "finished" })
     if std.sys.Stdio.is_tty(2) { std.sys.Stdio.eprintln(tandem.core.reveal(result.text)) }
     0
 }

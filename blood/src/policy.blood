@@ -41,7 +41,7 @@ pub fn reveal(s: str) -> str {
     out
 }
 
-pub fn review_text(a: Action, target: str, share: bool, external: bool) -> str {
+priv fn review_text(a: Action, target: str, share: bool, external: bool) -> str {
     let recipient = if external { "MCP client" } else { "provider" }
     let msg = "Action: ${a.name}\nTarget: ${reveal(target)}\nArguments: ${reveal(a.args.encode())}"
     if a.name == "type_text" { msg.push("\nInto the focused control.") }

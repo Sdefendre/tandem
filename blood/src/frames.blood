@@ -19,8 +19,7 @@ pub fn Frames.select(mut f: Frames, luma: Vec<u8>, time: u64) -> bool {
     if time <= f.seen || luma.len() != 4096 { return false }
     f.seen = time
     if f.key.len() == 4096 {
-        let changed = false
-        for tile in 0..64 {
+        let changed = for tile in 0..64 {
             let offset = (tile / 8) * 512 + (tile % 8) * 8
             let sum: u64 = 0
             for j in 0..64 {
@@ -29,8 +28,8 @@ pub fn Frames.select(mut f: Frames, luma: Vec<u8>, time: u64) -> bool {
                 let b = luma[i].to_u64()
                 sum += std.num.max(a, b) - std.num.min(a, b)
             }
-            if sum >= f.threshold * 64 { changed = true; break }
-        }
+            if sum >= f.threshold * 64 { break true }
+        } else { false }
         if !changed { return false }
     }
     f.key = luma.clone()

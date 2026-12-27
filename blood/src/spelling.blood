@@ -22,6 +22,7 @@ pub fn Tree.nearby(t: Tree) -> str {
     clip(text,4096)
 }
 
+@derive(Copy)
 priv struct Span { start: u64, end: u64 }
 priv fn spans(text: str) -> Vec<Span> {
     let result: Vec<Span> = []
@@ -36,14 +37,14 @@ priv fn spans(text: str) -> Vec<Span> {
             i += 1
         }
         let end = i
-        while end > start && one_byte(text.byte(end-1)) { end -= 1 }
+        while end > start && trailing_punctuation(text.byte(end-1)) { end -= 1 }
         if (start == 0 || text.byte(start-1) < 128) && (i == text.len() || text.byte(i) < 128) {
             result.push(Span { start, end })
         }
     }
     result
 }
-priv fn one_byte(b: u8) -> bool { b == 46 || b == 43 || b == 45 }
+priv fn trailing_punctuation(b: u8) -> bool { b == 46 || b == 43 || b == 45 }
 
 priv fn common(word: str) -> bool {
     let list = " a an and as at be by can click close copy delete do down edit file find for from go have he hello her here him home i id in is it link mail me my name new no not of on open or press read return right save search select send set she show stop text that the their then there this to type up use user was we what when where who will window with word would yes you your "

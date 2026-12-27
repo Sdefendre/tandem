@@ -42,10 +42,9 @@ pub fn diff(before: Tree, after: Tree) -> Change {
         let used = Vec.filled<bool>(new.len(), false)
         let gone: Vec<Node> = []
         for a in old {
-            let found = false
-            for i in 0..new.len() {
-                if !used[i] && identical(a, new[i]) { used[i] = true; found = true; break }
-            }
+            let found = for i in 0..new.len() {
+                if !used[i] && identical(a, new[i]) { used[i] = true; break true }
+            } else { false }
             if !found { gone.push(a.clone()) }
         }
         let fresh: Vec<Node> = []

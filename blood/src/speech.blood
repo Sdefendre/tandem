@@ -21,6 +21,7 @@ pub fn incomplete(input: str) -> bool {
     w.is_empty() || one(w[w.len()-1], ["and", "or", "but", "so", "um", "uh", "the", "to", "a", "an", "with", "for", "of", "in"])
 }
 
+@derive(Copy)
 pub struct Endpoint {
     window: f64 = 0.4
     quiet: f64 = 0.0
