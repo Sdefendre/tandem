@@ -1,0 +1,38 @@
+namespace tandem.core
+
+priv fn even(n: u64, edge: u64, scale: f64) -> u64 {
+    let rounded = (n.to_f64() * scale / 2.0 + 0.5).to_u64()
+    std.num.max(1u64, std.num.min(std.num.min(n, edge) / 2, rounded)) * 2
+}
+pub fn dimensions(w: u64, h: u64, edge: u64) -> (u64, u64) {
+    let scale = std.num.min(1.0, edge.to_f64() / std.num.max(1u64, std.num.max(w, h)).to_f64())
+    (even(w, edge, scale), even(h, edge, scale))
+}
+
+pub struct Frames { threshold: u64 = 8, seen: u64 = 0, key: Vec<u8> = [] }
+pub fn Frames.refresh(mut f: Frames, time: u64) {
+    f.seen = std.num.max(f.seen, time)
+    f.key.clear()
+}
+
+pub fn Frames.select(mut f: Frames, luma: Vec<u8>, time: u64) -> bool {
+    if time <= f.seen || luma.len() != 4096 { return false }
+    f.seen = time
+    if f.key.len() == 4096 {
+        let changed = false
+        for tile in 0..64 {
+            let offset = (tile / 8) * 512 + (tile % 8) * 8
+            let sum: u64 = 0
+            for j in 0..64 {
+                let i = offset + (j / 8) * 64 + j % 8
+                let a = f.key[i].to_u64()
+                let b = luma[i].to_u64()
+                sum += std.num.max(a, b) - std.num.min(a, b)
+            }
+            if sum >= f.threshold * 64 { changed = true; break }
+        }
+        if !changed { return false }
+    }
+    f.key = luma.clone()
+    true
+}

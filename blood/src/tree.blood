@@ -1,0 +1,111 @@
+namespace tandem.core
+
+// Flattened preorder. Handle is a local index into the retained AX snapshot,
+// never an address or an ID from another window.
+@derive(Eq)
+pub struct Node {
+    role: str
+    title: str = ""
+    value: str = ""
+    identifier: str = ""
+    depth: u64 = 0
+    handle: u64 = 0
+    secure: bool = false
+    focused: bool = false
+    enabled: bool = true
+    selected: bool = false
+    known: bool = true
+}
+
+pub struct Tree {
+    window: str = ""
+    nodes: Vec<Node> = []
+    partial: bool = false
+    truncated: bool = false
+}
+
+pub fn prune(raw: Vec<Node>, window: str, budget: u64, depth: u64, children: u64) -> Tree {
+    let t = Tree { window: window.clone() }
+    let seen: u64 = 0
+    let skip: u64 = std.u64.MAX
+    let counts = Vec.filled<u64>(std.num.min(depth, 64u64) + 2, 0)
+    for n in raw {
+        let d = n.depth
+        if d > skip { continue }
+        skip = std.u64.MAX
+        if seen >= budget { t.truncated = true; break }
+        if d > depth || d+1 >= counts.len() || (d > 0 && counts[d] >= children) {
+            t.truncated = true
+            skip = d
+            continue
+        }
+        seen += 1
+        counts[d] += 1
+        counts[d+1] = 0
+        if !n.known { t.partial = true }
+        if n.secure { skip = d; continue }
+        if one(n.role, ["AXUnknown", "AXGroup", "AXSplitGroup"]) && !n.focused && n.title.is_empty() && n.value.is_empty() { continue }
+        t.nodes.push(n.clone())
+    }
+    t.partial = t.partial || t.truncated
+    t
+}
+
+// Check joined fields before clipping. When a secret spans fields, withhold
+// the window text conservatively. IDs, roles and focus remain available.
+priv fn split_secret(nodes: Vec<Node>) -> bool {
+    let parts: Vec<str> = []
+    for n in nodes {
+        for s in [n.title.clone(), n.value.clone()] {
+            if !s.is_empty() { parts.push(s.clone()) }
+        }
+    }
+    for sep in ["", " "] {
+        let joined = std.text.join(parts, sep)
+        if redact(joined) != joined { return true }
+    }
+    for start in 0..parts.len() {
+        let joined = ""
+        for i in start..std.num.min(parts.len(), start+6) {
+            joined.push(parts[i])
+            if joined.len() > 4096 { break }
+            if i > start && redact(joined) != joined { return true }
+        }
+    }
+    false
+}
+
+pub fn Tree.render(t: Tree) -> str {
+    let lines: Vec<str> = []
+    if t.truncated { lines.push("[UI tree truncated]") }
+    let hide = split_secret(t.nodes)
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        let line = "${std.text.repeat(" ", n.depth)}[e${i+1}] ${redact(n.role)}"
+        if n.focused { line.push(" focused") }
+        for s in [n.title.clone(), n.value.clone()] {
+            if s.is_empty() { continue }
+            let masked = redact(s)
+            let shown = if hide && masked == s { "[REDACTED]" } else { clip(masked, 240) }
+            line.push(" ${q(shown)}")
+        }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn Tree.candidates(t: Tree, label: str) -> Vec<str> {
+    let target = std.text.lower(label.trim())
+    let exact: Vec<str> = []
+    let prefix: Vec<str> = []
+    if target.is_empty() { return [] }
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if !n.enabled || !n.known || n.secure || !one(n.role, ["AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXDisclosureTriangle", "AXTab"]) { continue }
+        let name = std.text.lower(if n.title.is_empty() { n.value.trim() } else { n.title.trim() })
+        if name == target { exact.push("e${i+1}") }
+        else if name.starts_with("$target ") { prefix.push("e${i+1}") }
+    }
+    if exact.is_empty() && prefix.len() > 1 { return prefix }
+    exact
+}

@@ -1,0 +1,109 @@
+namespace tandem.core
+
+priv fn window(body: Vec<Node>) -> Tree {
+    let nodes: Vec<Node> = [Node { role: "AXWindow" }]
+    for item in body { nodes.push(item.clone()) }
+    prune(nodes, "A", 160, 10, 80)
+}
+priv fn control(text: str) -> Node { Node { role: "AXButton", title: text.clone(), depth: 1 } }
+
+test "CoreTests pruning secure subtrees and anonymous groups keeps scroll IDs" {
+    let t = window([Node { role: "AXGroup", depth: 1 }, Node { role: "AXScrollArea", depth: 2 },
+        Node { role: "AXTextField", secure: true, depth: 1 }, Node { role: "AXButton", title: "hidden", depth: 2 }, control("Save")])
+    assert t.render() == "[e1] AXWindow\n  [e2] AXScrollArea\n [e3] AXButton \"Save\""
+    assert !t.partial
+}
+
+test "ChangeCheckTests depth count and child limits mark only omissions" {
+    let t = window([control("One"), control("Two")])
+    assert !prune(t.nodes, "A", 3, 1, 2).partial
+    assert prune(t.nodes, "A", 2, 1, 2).render().starts_with("[UI tree truncated]")
+    assert prune(t.nodes, "A", 3, 0, 2).truncated
+    assert prune(t.nodes, "A", 3, 1, 1).truncated
+}
+
+test "RedactionTests UI tree masks split fields before clipping" {
+    let t = window([control("sk-abcdefghij"), control("klmnopqrstuvwx")])
+    assert !t.render().contains("abcdefghij")
+    assert !t.render().contains("klmnopqrstuvwx")
+    let long = window([control("${std.text.repeat("z", 230)} sk-abcdefghijklmnopqrstuvwxyz")])
+    assert !long.render().contains("sk-")
+}
+
+test "IdaUXTests exact label beats longer labels and prefix needs a choice" {
+    let t = window([control("Send now"), control("Send later"), control("Send")])
+    assert t.candidates("send") == ["e4"]
+    assert window([control("Send now")]).candidates("send").is_empty()
+    assert window([control("Send now"), control("Send later")]).candidates("send") == ["e2", "e3"]
+}
+
+test "ChangeCheckTests duplicate insertion cancels unchanged nodes" {
+    let before = window([control("A"), control("A")])
+    let after = window([control("A"), control("A"), control("A")])
+    assert diff(before, after).counts == "1 change (1 added)"
+    assert diff(after, before).counts == "1 change (1 removed)"
+    assert !diff(after, after).changed
+}
+test "ChangeCheckTests partial reads never infer missing nodes" {
+    let full = window([control("Save"), control("More")])
+    let part = prune(full.nodes, "A", 2, 10, 80)
+    assert !diff(full, part).changed && !diff(part, full).changed
+}
+test "ChangeCheckTests changed windows are incomparable" {
+    let a = window([])
+    let b = window([control("Save")])
+    b.window = "B"
+    assert !diff(a, b).changed
+}
+test "ChangeCheckTests counts omit sensitive names and values" {
+    let a = window([Node { role: "AXTextField", title: "Address", value: "before" }])
+    let b = window([Node { role: "AXTextField", title: "Address", value: "after" }])
+    let change = diff(a, b)
+    assert change.counts == "1 change (1 value)"
+    assert change.summary.contains("Address") && !change.counts.contains("Address")
+    b.nodes[1].value = "111-22-3333"
+    assert !diff(a, b).summary.contains("111-22")
+}
+test "ChangeCheckTests focus movements count once and state transitions separately" {
+    let a = window([control("A"), control("B")])
+    a.nodes[1].focused = true
+    let b = window([control("A"), control("B")])
+    b.nodes[2].focused = true
+    b.nodes[1].enabled = false
+    b.nodes[2].selected = true
+    assert diff(a, b).counts == "3 changes (1 focus, 1 enabled, 1 selected)"
+}
+test "FrameSelectionTests staticAndTinyEditsStayBelowThreshold" {
+    let f = Frames {}
+    let grid = Vec.filled<u8>(4096, 0)
+    assert f.select(grid, 1) && !f.select(grid, 2)
+    grid[0] = 255
+    assert !f.select(grid, 3)
+    grid[1] = 255
+    assert !f.select(grid, 4)
+    grid[2] = 255
+    assert f.select(grid, 5) && !f.select(grid, 6)
+    assert f.select(Vec.filled<u8>(4096, 0), 7)
+}
+test "FrameSelectionTests thresholdAppliesWithinOneTile" {
+    let f = Frames { threshold: 12 }
+    let grid = Vec.filled<u8>(4096, 0)
+    assert f.select(grid, 1)
+    for row in 56..64 { for col in 56..64 { grid[row*64+col] = 12 } }
+    assert f.select(grid, 2)
+}
+test "FrameSelectionTests onlyANewerCaptureCanSatisfyPostActionRefresh" {
+    let f = Frames {}
+    let grid = Vec.filled<u8>(4096, 0)
+    let changed = Vec.filled<u8>(4096, 255)
+    assert f.select(grid, 10) && !f.select(changed, 9)
+    f.refresh(20)
+    assert !f.select(changed, 19) && !f.select(changed, 20)
+    assert f.select(grid, 21) && !f.select(grid, 22)
+}
+test "FrameSelectionTests longEdgePreservesAspectAndDoesNotUpscale" {
+    assert dimensions(1920, 1080, 448) == (448, 252)
+    assert dimensions(900, 1600, 768) == (432, 768)
+    assert dimensions(640, 400, 1280) == (640, 400)
+    assert dimensions(900, 900, 449) == (448, 448)
+}

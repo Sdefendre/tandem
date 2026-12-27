@@ -1,0 +1,92 @@
+namespace tandem.core
+
+pub struct Change { summary: str, counts: str, changed: bool = false }
+priv fn plain(text: str) -> Change { Change { summary: text.clone(), counts: text.clone() } }
+
+priv fn group(n: Node) -> str {
+    let key = if n.identifier.is_empty() { "t${q(n.title)}" } else { "i${q(n.identifier)}" }
+    "${q(n.role)}$key"
+}
+
+priv fn matches(t: Tree, key: str) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    for i in 1..t.nodes.len() { if group(t.nodes[i]) == key { nodes.push(t.nodes[i].clone()) } }
+    nodes
+}
+
+priv fn identical(a: Node, b: Node) -> bool {
+    a.title == b.title && a.value == b.value && a.focused == b.focused &&
+        a.enabled == b.enabled && a.selected == b.selected && a.known == b.known
+}
+
+pub fn diff(before: Tree, after: Tree) -> Change {
+    if before.window.is_empty() || before.window != after.window || before.nodes.is_empty() || after.nodes.is_empty() {
+        return plain("Front window changed or unreadable. Not compared.")
+    }
+    let partial = before.partial || after.partial
+    let keys: Vec<str> = []
+    for nodes in [before.nodes.clone(), after.nodes.clone()] {
+        for i in 1..nodes.len() {
+            let key = group(nodes[i])
+            if !keys.contains(key) { keys.push(key) }
+        }
+    }
+    let names: Vec<str> = ["title", "value", "focus", "enabled", "selected", "changed", "added", "removed"]
+    let counts = Vec.filled<u64>(names.len(), 0)
+    if before.nodes[0].title != after.nodes[0].title { counts[0] += 1 }
+    let details: Vec<str> = []
+    let hide = split_secret(before.nodes) || split_secret(after.nodes)
+    for key in keys {
+        let old = matches(before, key)
+        let new = matches(after, key)
+        let used = Vec.filled<bool>(new.len(), false)
+        let gone: Vec<Node> = []
+        for a in old {
+            let found = false
+            for i in 0..new.len() {
+                if !used[i] && identical(a, new[i]) { used[i] = true; found = true; break }
+            }
+            if !found { gone.push(a.clone()) }
+        }
+        let fresh: Vec<Node> = []
+        for i in 0..new.len() { if !used[i] { fresh.push(new[i].clone()) } }
+        let a = gone.len()
+        let b = fresh.len()
+        if a != 0 && b != 0 && partial && (old.len() != 1 || new.len() != 1 || (old[0].title.is_empty() && old[0].identifier.is_empty())) { continue }
+        if a == 1 && b == 1 {
+            let prev = gone[0]
+            let now = fresh[0]
+            if !prev.known || !now.known { continue }
+            if prev.title != now.title { counts[0] += 1 }
+            if prev.value != now.value {
+                counts[1] += 1
+                if !hide && details.len() < 5 {
+                    details.push("${q(clip(redact(now.title), 40))} changed to ${q(clip(redact(now.value), 40))}")
+                }
+            }
+            if prev.focused != now.focused { counts[2] = 1 }
+            if prev.enabled != now.enabled { counts[3] += 1 }
+            if prev.selected != now.selected { counts[4] += 1 }
+        } else {
+            let paired = std.num.min(a, b)
+            counts[5] += paired
+            if !before.partial { counts[6] += b - paired }
+            if !after.partial { counts[7] += a - paired }
+        }
+    }
+    let tally: Vec<str> = []
+    let total: u64 = 0
+    for i in 0..names.len() {
+        if counts[i] != 0 { tally.push("${counts[i]} ${names[i]}"); total += counts[i] }
+    }
+    if total == 0 {
+        if partial { return plain("Partial comparison. No change confirmed.") }
+        return plain("No change detected.")
+    }
+    let heading = if total == 1 { "1 change" } else { "$total changes" }
+    if partial { heading.push(" in a partial comparison") }
+    let safe = "$heading (${std.text.join(tally, ", ")})"
+    let summary = safe.clone()
+    if !details.is_empty() { summary.push(" — ${std.text.join(details, ", ")}") }
+    Change { summary: clip(summary, 400), counts: safe, changed: true }
+}
