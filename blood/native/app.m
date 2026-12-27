@@ -240,11 +240,18 @@ uint8_t tandem_shortcuts(void) {
 uint8_t tandem_panel(uint8_t hidden) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        if (![NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory]) return 0;
+        if (NSApp.activationPolicy != NSApplicationActivationPolicyAccessory &&
+            ![NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory]) {
+            fputs("Could not activate as a menu-bar application.\n", stderr);
+            return 0;
+        }
         [NSApp finishLaunching];
         controller = [TDController new];
         [controller build];
-        if (!controller.panel || !controller.draft || !controller.trail || !controller.hud || !controller.activity) return 0;
+        if (!controller.panel || !controller.draft || !controller.trail || !controller.hud || !controller.activity) {
+            fputs("Could not initialize the panel and HUD.\n", stderr);
+            return 0;
+        }
         if (!hidden) [controller.panel makeKeyAndOrderFront:nil];
         return 1;
     }
