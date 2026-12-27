@@ -13,22 +13,23 @@ struct ChatStreamTests {
             #"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"nworld\"}"}}]}}]}"#
         ] {
             _ = try stream.consume(payload)
-            #expect(stream.completed == nil)
+            #expect(try stream.takeReady() == nil)
         }
         _ = try stream.consume(#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#)
         #expect(stream.finished)
-        #expect(stream.completed?.id == "a")
-        #expect(try stream.completed?.decode() == .typeText("hello\nworld"))
+        let item = try #require(try stream.takeReady())
+        #expect(item.call.id == "a")
+        #expect(item.action == .typeText("hello\nworld"))
         _ = try stream.consume("[DONE]")
-        #expect(stream.completed != nil)
+        #expect(try stream.takeReady() == nil)
     }
 
-    @Test func rejectsEmptyPartsAndNegativeIndices() {
+    @Test func rejectsEmptyPartsAndNegativeIndices() throws {
         for parts in [#"{"index":0},{"index":0}"#, #"{"index":0},{"index":1}"#, #"{"index":1}"#, #"{"index":-1}"#] {
             var stream = ChatStream()
             let frame = #"{"choices":[{"delta":{"tool_calls":[\#(parts)]}}]}"#
             #expect(throws: AgentError.invalidResponse) { try stream.consume(frame) }
-            #expect(stream.completed == nil)
+            #expect(try stream.takeReady() == nil)
         }
     }
 
@@ -44,7 +45,7 @@ struct ChatStreamTests {
             #expect(!stream.finished && stream.text.isEmpty)
         }
         _ = try stream.consume(#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"}"}}]},"finish_reason":"stop"}]}"#)
-        #expect(try stream.completed?.decode() == .listApps)
+        #expect(try stream.takeReady()?.action == .listApps)
     }
 
     @Test func badFramesCannotFinishACall() throws {
@@ -58,7 +59,7 @@ struct ChatStreamTests {
             var stream = ChatStream()
             _ = try stream.consume(#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{}"}}]}}]}"#)
             #expect(throws: error) { try stream.consume(payload) }
-            #expect(stream.completed == nil)
+            #expect(try stream.takeReady() == nil)
         }
     }
 
@@ -127,7 +128,7 @@ struct ChatStreamTests {
     }
 
     @Test func finalMessageCanSupplyCallsOrRepeatAPrefixExactlyOnce() throws {
-        let message = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"list_apps","arguments":"{}"}},{"type":"function","id":"b","function":{"name":"clear_annotations","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
+        let message = #"{"choices":[{"delta":{},"message":{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"list_apps","arguments":"{}"}},{"type":"function","id":"b","function":{"name":"clear_annotations","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#
         for prefix in [false, true] {
             var stream = ChatStream()
             if prefix {

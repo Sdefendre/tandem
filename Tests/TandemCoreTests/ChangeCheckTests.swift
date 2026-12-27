@@ -28,7 +28,7 @@ private func check(_ before: WindowState?, _ after: WindowState?) -> ChangeRepor
 /// A fake desktop holding one app with a form window. Dispatched actions change it the way the app would:
 /// typing fills the focused field, and Tab clears Name and moves focus to the next control.
 @MainActor
-private final class FormDesktop: Desktop {
+final class FormDesktop: Desktop {
     struct Read: Equatable { var window: Int, pid: pid_t }
 
     var pid: pid_t = 42

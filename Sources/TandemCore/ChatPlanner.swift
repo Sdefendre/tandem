@@ -77,6 +77,7 @@ final class ChatPlanner: LivePlanner {
     static let recentToolResults = 4
     private static let compactedToolPrefix = 240
     private var activeTurn: Turn?
+    var hasPendingCalls: Bool { activeTurn != nil }
     private var callID = ""
     private var turn = 0
     private let session: URLSession
@@ -165,7 +166,7 @@ final class ChatPlanner: LivePlanner {
         var assistantIndex: Int?
         private let updates = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         private var reader: Task<Void, Never>?
-        private var failure: Error?
+        private(set) var failure: Error?
 
         func start(_ bytes: URLSession.AsyncBytes, apiKey: String, onEvent: @escaping Trail) {
             let task = bytes.task
@@ -208,12 +209,13 @@ final class ChatPlanner: LivePlanner {
             }
         }
 
-        func next() async throws -> (call: ChatStream.Call, action: Action)? {
+        func next(validating validate: (ChatStream.Call, Action) throws -> Void) async throws
+            -> (call: ChatStream.Call, action: Action)? {
             var iterator = updates.stream.makeAsyncIterator()
             while true {
                 try Task.checkCancellation()
                 if let failure { throw failure }
-                if let item = try stream.takeReady() { return item }
+                if let item = try stream.takeReady(validating: validate) { return item }
                 if stream.finished { return nil }
                 _ = await iterator.next()
             }
@@ -254,6 +256,7 @@ final class ChatPlanner: LivePlanner {
         Stop and report a blocker if unable to proceed. Do not repeat successful side effects.
         When the user explicitly asks you to carry out a desktop change, do not call done as success until you have dispatched an action and checked the result. Before acting, use done only for one clarifying question or a reason beginning with "Blocked:".
         """
+        if !settings.streaming { rules += "\nRequest one tool per turn." }
         if settings.liveVision {
             rules += """
 
@@ -354,7 +357,7 @@ final class ChatPlanner: LivePlanner {
         }
         var body: [String: Any] = [
             "model": settings.model, "messages": outgoing, "tool_choice": callID.isEmpty ? "required" : "auto",
-            "parallel_tool_calls": settings.streaming && !settings.liveVision, "tools": tools
+            "parallel_tool_calls": streaming && !settings.liveVision, "tools": tools
         ]
         switch thinkingControl {
         case .deepSeek: body["thinking"] = ["type": "disabled"]
@@ -390,7 +393,6 @@ final class ChatPlanner: LivePlanner {
         let first = callID.isEmpty
         let start = ContinuousClock.now
         let action = try await send(request)
-        try Task.checkCancellation()
         if first { onEvent(.firstToolDispatch(start.duration(to: .now), streaming: streaming)) }
         return action
     }
@@ -431,7 +433,7 @@ final class ChatPlanner: LivePlanner {
     }
 
     private func resume(_ reply: Turn) async throws -> Action {
-        let item = try await reply.next()
+        let item = try await reply.next(validating: validate)
         return try accept(item, from: reply)
     }
 
@@ -498,7 +500,16 @@ final class ChatPlanner: LivePlanner {
         guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil else { throw AgentError.invalidResponse }
         let reply = Turn()
         _ = try reply.stream.consume(data, buffered: true)
-        return try accept(reply.stream.takeReady(), from: reply, showedWindow: showedWindow)
+        return try accept(reply.stream.takeReady(validating: validate), from: reply, showedWindow: showedWindow)
+    }
+
+    private func validate(_ call: ChatStream.Call, _ action: Action) throws {
+        guard settings.permits(action.name) else { throw AgentError.invalidCall }
+        guard apiKey.isEmpty || ![call.id, call.name, call.arguments, action.reviewText].contains(where: { $0.contains(apiKey) })
+        else { throw AgentError.invalidResponse }
+        // Never prompt for a hidden payload. Check the decoded arguments too,
+        // since JSON escapes can hide a token from the raw frame check.
+        guard SecretRedactor.matches(in: action.reviewText).isEmpty else { throw AgentError.invalidCall }
     }
 
     /// Keep exactly one assistant message followed by one observation per issued
@@ -509,12 +520,6 @@ final class ChatPlanner: LivePlanner {
             activeTurn = nil
             return try report(reply.stream.text)
         }
-        guard settings.permits(action.name) else { throw AgentError.invalidCall }
-        guard apiKey.isEmpty || ![call.id, call.name, call.arguments, action.reviewText].contains(where: { $0.contains(apiKey) })
-        else { throw AgentError.invalidResponse }
-        // Never prompt for a hidden payload. Check the decoded arguments too,
-        // since JSON escapes can hide a token from the raw frame check.
-        guard SecretRedactor.matches(in: action.reviewText).isEmpty else { throw AgentError.invalidCall }
         if let index = reply.assistantIndex {
             guard var calls = messages[index]["tool_calls"] as? [[String: Any]] else { throw AgentError.invalidResponse }
             calls.append(Self.redactMessage(call.message))
@@ -533,6 +538,10 @@ final class ChatPlanner: LivePlanner {
         callID = call.id
         activeTurn = reply.stream.issued < reply.stream.count ? reply : nil
         return action
+    }
+
+    func checkStream() throws {
+        if let failure = activeTurn?.failure { throw failure }
     }
 
     func discardRemaining(onEvent: Trail) {

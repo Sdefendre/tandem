@@ -36,6 +36,7 @@ enum AgentLoop {
                     guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
                 }
                 var refresh = false
+                var inspectionChanged = false
                 var lastActionSucceeded: Bool?
                 var evidence = CompletionEvidence()
                 var createdNoteTexts = Set<String>()
@@ -112,12 +113,26 @@ enum AgentLoop {
                         try await live.validate()
                     } else {
                         try await fold()
+                        if chat?.hasPendingCalls != true { inspectionChanged = false }
                         action = try await planner.next()
                         pendingAction = action
                         corrections?.applied(onEvent: onEvent)
                     }
                     try check()
                     if superseded(action) { continue }
+                    // Even a new tree can reassign e1 to a different control. A
+                    // proposal in this reply cannot have seen that observation.
+                    if inspectionChanged && requiresPriorInspection(action) {
+                        onEvent(.result(action.name, status: .skipped))
+                        discardTurn()
+                        let result = ActionResult("Action not executed. Replan with the latest inspection.", failed: true)
+                        planner.observe(result)
+                        if isDesktopAction(action) {
+                            lastActionSucceeded = false
+                            evidence.record(result)
+                        }
+                        continue
+                    }
                     let proposed = action
                     if !(planner is LocalFastPathPlanner), let mac = executor as? MacExecutor,
                        settings.permits(action.name) {
@@ -197,6 +212,7 @@ enum AgentLoop {
                     if let live, live.active { try await live.validate() }
                     try check()
                     if superseded(action) { continue }
+                    try chat?.checkStream()
                     pendingAction = nil
                     var result: ActionResult
                     do {
@@ -240,8 +256,12 @@ enum AgentLoop {
                     // A failure may be recoverable, but only a new model turn
                     // can take that observation (or a new image) into account.
                     if result.failed || result.image != nil || settings.liveVision { discardTurn() }
+                    if chat?.hasPendingCalls == true, action == .getUITree || isDesktopAction(action) {
+                        inspectionChanged = true
+                    }
                     planner.observe(result)
                 }
+                pendingAction = nil
                 throw AgentError.stepLimit
             } catch {
                 if let pendingAction {
@@ -305,6 +325,14 @@ enum AgentLoop {
             }
             guard finalActionUnverified else { return message }
             return "\(message)\nFinished — no observed change: no desktop action produced a verified UI change."
+        }
+    }
+
+    private static func requiresPriorInspection(_ action: Action) -> Bool {
+        switch action {
+        case .press, .setValue, .highlight, .clickAt, .screenshot, .scroll(_, _, .some): true
+        case .annotate: action.requiresForeground
+        default: false
         }
     }
 

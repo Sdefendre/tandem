@@ -46,7 +46,6 @@ struct ChatStream {
     private(set) var issued = 0
     private(set) var finished = false
     private(set) var text = ""
-    var completed: Call? { finished && calls.count == 1 ? calls[0] : nil }
     var count: Int { calls.count }
 
     /// Never put arbitrary provider strings or partial arguments into the trail.
@@ -60,14 +59,18 @@ struct ChatStream {
     // A JSON prefix alone is not a boundary. Chat Completions deltas have no
     // per-call finish flag. A following index seals a complete object, never
     // an incomplete one. The last call needs a successful terminal frame.
-    mutating func takeReady() throws -> (call: Call, action: Action)? {
+    mutating func takeReady(validating validate: (Call, Action) throws -> Void = { _, _ in }) throws
+        -> (call: Call, action: Action)? {
         guard let call = calls[issued] else { return nil }
         if !finished {
-            guard calls[issued + 1] != nil, !call.id.isEmpty, !call.name.isEmpty,
+            guard let next = calls[issued + 1], !next.id.isEmpty || !next.name.isEmpty,
+                  !call.id.isEmpty, !call.name.isEmpty,
+                  call.arguments.utf8.last(where: { $0 > 0x20 }) == UInt8(ascii: "}"),
                   (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) is [String: Any]
             else { return nil }
         }
         let action = try call.decode()
+        try validate(call, action)
         issued += 1
         return (call, action)
     }
@@ -83,7 +86,8 @@ struct ChatStream {
         else { throw buffered ? AgentError.invalidResponse : AgentError.invalidStream }
         if chunk.choices.isEmpty && !buffered { return nil } // e.g. Azure prompt filters
         guard chunk.choices.count == 1, let choice = chunk.choices.first, choice.index ?? 0 == 0,
-              choice.delta == nil || choice.message == nil else { throw AgentError.invalidResponse }
+              choice.message == nil || (choice.delta?.tool_calls == nil && choice.delta?.content == nil &&
+                  (choice.delta?.role ?? "assistant") == "assistant") else { throw AgentError.invalidResponse }
         let snapshot = choice.message != nil
         let body = choice.message ?? choice.delta
         guard snapshot ? body?.role == "assistant" : !buffered && (body?.role ?? "assistant") == "assistant",
@@ -96,7 +100,7 @@ struct ChatStream {
             guard let index = part.index ?? (snapshot ? offset : nil),
                   (0..<100).contains(index), seen.insert(index).inserted,
                   part.type == "function" || (!snapshot && part.type == nil),
-                  part.id?.isEmpty == false || part.function != nil else { throw AgentError.invalidResponse }
+                  part.id?.isEmpty == false || part.function?.name?.isEmpty == false || part.function?.arguments != nil else { throw AgentError.invalidResponse }
             var call = candidate[index] ?? Call()
             if let id = part.id, !id.isEmpty {
                 guard call.id.isEmpty || call.id == id else { throw AgentError.invalidResponse }
