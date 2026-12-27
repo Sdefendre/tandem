@@ -38,38 +38,42 @@ pub fn read(size: u64) -> str needs { Bridge } {
 
 pub layer Transport: tandem.core.Planner needs { Bridge, std.sys.Clock } {
     fn next(mut c: tandem.core.Chat, s: tandem.core.Settings, key: str, deadline: u64) -> tandem.core.Action fails { tandem.core.Invalid } {
-        let endpoint = tandem.core.provider(s.base_url)?
-        for _ in 0..2 {
-            let now = std.sys.Clock.now() / 1000000
-            if now >= deadline || Bridge.cancelled() != 0 { fail tandem.core.Invalid { message: "Request interrupted." } }
-            let status = Bridge.http("${endpoint.base}/chat/completions", c.body(s), key, deadline-now)
-            defer Bridge.close_http()
-            if status < 100 { fail tandem.core.Invalid { message: "Could not reach the model provider." } }
-            if status < 200 || status > 299 {
-                if c.streaming && tandem.core.retry_stream(status.to_u64(), read(Bridge.receive()), c.last.is_empty()) {
-                    c.streaming = false
-                    continue
-                }
-                fail tandem.core.Invalid { message: "Provider returned HTTP $status." }
-            }
-            if Bridge.is_stream() == 0 {
-                c.streaming = false
-                return tandem.core.completion(read(Bridge.receive()), !c.last.is_empty(), key)?
-            }
-            let events = tandem.core.Events {}
-            let total: u64 = 0
-            while !events.stream.finished {
-                let raw = read(Bridge.receive())
-                total += raw.len()
-                if raw.is_empty() || total > 8388608 || (!key.is_empty() && raw.contains(key)) {
-                    fail tandem.core.Invalid { message: "Invalid or incomplete event stream." }
-                }
-                let end = raw.len()
-                while end > 0 && (raw.byte(end-1) == 10 || raw.byte(end-1) == 13) { end -= 1 }
-                events.line(raw[0..end])?
-            }
-            return events.stream.action(!c.last.is_empty(), key)?
-        }
-        fail tandem.core.Invalid { message: "Provider rejected streaming." }
+        plan(mut c, s, key, deadline)?
     }
+}
+
+pub fn plan(mut c: tandem.core.Chat, s: tandem.core.Settings, key: str, deadline: u64) -> tandem.core.Action needs { Bridge, std.sys.Clock } fails { tandem.core.Invalid } {
+    let endpoint = tandem.core.provider(s.base_url)?
+    for _ in 0..2 {
+        let now = std.sys.Clock.now() / 1000000
+        if now >= deadline || Bridge.cancelled() != 0 { fail tandem.core.Invalid { message: "Request interrupted." } }
+        let status = Bridge.http("${endpoint.base}/chat/completions", c.body(s), key, deadline-now)
+        defer Bridge.close_http()
+        if status < 100 { fail tandem.core.Invalid { message: "Could not reach the model provider." } }
+        if status < 200 || status > 299 {
+            if c.streaming && tandem.core.retry_stream(status.to_u64(), read(Bridge.receive()), c.last.is_empty()) {
+                c.streaming = false
+                continue
+            }
+            fail tandem.core.Invalid { message: "Provider returned HTTP $status." }
+        }
+        if Bridge.is_stream() == 0 {
+            c.streaming = false
+            return tandem.core.completion(read(Bridge.receive()), !c.last.is_empty(), key)?
+        }
+        let events = tandem.core.Events {}
+        let total: u64 = 0
+        while !events.stream.finished {
+            let raw = read(Bridge.receive())
+            total += raw.len()
+            if raw.is_empty() || total > 8388608 || (!key.is_empty() && raw.contains(key)) {
+                fail tandem.core.Invalid { message: "Invalid or incomplete event stream." }
+            }
+            let end = raw.len()
+            while end > 0 && (raw.byte(end-1) == 10 || raw.byte(end-1) == 13) { end -= 1 }
+            events.line(raw[0..end])?
+        }
+        return events.stream.action(!c.last.is_empty(), key)?
+    }
+    fail tandem.core.Invalid { message: "Provider rejected streaming." }
 }

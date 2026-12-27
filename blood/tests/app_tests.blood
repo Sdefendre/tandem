@@ -31,3 +31,15 @@ test "VoiceTests default is silent" {
     assert !settings(tandem.core.parse("{}")).speak
     assert settings(tandem.core.parse(r#"{"speak":true}"#)).speak
 }
+
+test "Guide offers still images only with explicit vision consent" {
+    let m = Model {}
+    let guide = settings(tandem.core.parse(r#"{"guide":true}"#))
+    m.configure(guide)
+    assert !guide.permits("screenshot")
+    m.turns.push(tandem.core.Turn { request: "test", report: "ok" })
+    let vision = settings(tandem.core.parse(r#"{"guide":true,"vision":true}"#))
+    assert vision.permits("screenshot") && !vision.permits("type_text")
+    m.configure(vision)
+    assert m.turns.is_empty()
+}

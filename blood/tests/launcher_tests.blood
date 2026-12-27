@@ -1,0 +1,29 @@
+namespace tandem.app
+
+test "LauncherTests localMathAndFolders" {
+    assert answer("what is 12 times 4") == .Some("48")
+    assert answer("22.5 / 3") == .Some("7.5")
+    assert answer("1/0") == .Some("Cannot divide by zero.")
+    assert answer("32 f to c") == .Some("0 c")
+    assert answer("convert 5 miles to km") == .Some("8.04672 km")
+    assert answer("45 kg to km").is_none()
+    assert answer("2+3 and open Mail").is_none()
+    assert launch_query("Open my downloads.") == "downloads"
+}
+test "LauncherTests precise names and invalid launch clauses" {
+    assert launch_query("Can you launch my Chrome app?") == "chrome"
+    for goal in ["open /tmp/Example.app", "open Code and Mail", "don't open Chrome", "open Code --flag"] {
+        assert launch_query(goal).is_empty()
+    }
+}
+test "LauncherTests fuzzy candidates and exact precedence" {
+    let apps: Vec<str> = ["Calculator", "Calendar", "Visual Studio Code", "Code", "Chrome"]
+    assert ranked(apps, "vsc") == ["Visual Studio Code"]
+    assert ranked(apps, "code") == ["Code"]
+    assert ranked(apps, "cal") == ["Calculator", "Calendar"]
+}
+test "Launcher short numeric requests reject unparsed suffixes" {
+    assert answer("-2--3") == .Some("1")
+    assert answer("7*8; open").is_none() && answer("2+3+4").is_none()
+    assert answer("what is 2 apples plus 3").is_none()
+}

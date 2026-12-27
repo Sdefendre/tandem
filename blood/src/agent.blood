@@ -25,9 +25,17 @@ pub fn Evidence.finish(e: Evidence, message: str) -> str {
 }
 
 pub fn run(goal: str, s: Settings, key: str, mut router: Router, mut queue: Corrections, history: Vec<Turn>) -> Output needs { Planner, Desktop, Front } {
+    run_selected(goal, s, key, mut router, mut queue, history, .None)
+}
+
+pub fn run_selected(goal: str, s: Settings, key: str, mut router: Router, mut queue: Corrections, history: Vec<Turn>, choice: Option<Action>) -> Output needs { Planner, Desktop, Front } {
     let session = Session { deadline: Front.now_ms() + std.num.clamp(s.timeout, 1u64, 1800u64) * 1000 }
     if s.live { return stopped("Live vision is unsupported by this build.") }
-    let local = router.route(goal, s)
+    let local = choice.clone()
+    if local is .Some(picked) {
+        if !s.permits(picked.name) || !one(picked.name, ["open_app", "open_folder"]) { return stopped("Launcher action disabled.") }
+        router.last = .Some(picked.clone())
+    } else { local = router.route(goal, s) }
     if local.is_none() && s.permits("press") && queue.rows.is_empty() {
         let label = press_label(goal)
         if !label.is_empty() {

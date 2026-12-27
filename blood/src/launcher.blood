@@ -1,0 +1,112 @@
+namespace tandem.app
+
+priv fn formatted(n: f64) -> str {
+    if !std.f64.is_finite(n) { return "Result out of range." }
+    if n == 0.0 { return "0" }
+    let result = std.text.fmt_f64_fixed(n, 10)
+    while result.contains(".") && result.ends_with("0") { result = result[0..result.len()-1].clone() }
+    if result.ends_with(".") { result = result[0..result.len()-1].clone() }
+    result
+}
+
+priv fn unit(name: str) -> (u8, f64, f64) {
+    if tandem.core.one(name, ["kg", "kilogram", "kilograms"]) { return (1,1.0,0.0) }
+    if tandem.core.one(name, ["lb", "lbs", "pound", "pounds"]) { return (1,0.45359237,0.0) }
+    if tandem.core.one(name, ["g", "gram", "grams"]) { return (1,0.001,0.0) }
+    if tandem.core.one(name, ["m", "meter", "meters"]) { return (2,1.0,0.0) }
+    if tandem.core.one(name, ["cm", "centimeter", "centimeters"]) { return (2,0.01,0.0) }
+    if tandem.core.one(name, ["km", "kilometer", "kilometers"]) { return (2,1000.0,0.0) }
+    if tandem.core.one(name, ["mi", "mile", "miles"]) { return (2,1609.344,0.0) }
+    if tandem.core.one(name, ["ft", "feet", "foot"]) { return (2,0.3048,0.0) }
+    if tandem.core.one(name, ["inch", "inches", "in"]) { return (2,0.0254,0.0) }
+    if tandem.core.one(name, ["c", "celsius"]) { return (3,1.0,0.0) }
+    if tandem.core.one(name, ["f", "fahrenheit"]) { return (3,5.0/9.0,-32.0*5.0/9.0) }
+    (0,0.0,0.0)
+}
+
+priv fn decimal(s: str) -> Option<f64> {
+    let digits = false
+    let dot = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if i == 0 && b == 45 { continue }
+        if b == 46 && !dot && digits { dot = true; continue }
+        if !std.text.is_ascii_digit(b) { return .None }
+        digits = true
+    }
+    if !digits || s.ends_with(".") { return .None }
+    (try std.num.parse_f64(s)).ok()
+}
+
+pub fn answer(text: str) -> Option<str> {
+    if text.len() > 100 { return .None }
+    let s = std.text.join(tandem.core.words(text), " ")
+    for prefix in ["what is ", "what's ", "calculate ", "convert "] {
+        if s.starts_with(prefix) { s = s[prefix.len()..s.len()].trim(); break }
+    }
+    let w = tandem.core.words(s)
+    if w.len() == 4 && tandem.core.one(w[2], ["to", "in"]) {
+        let value = decimal(w[0])?
+        let src = unit(w[1])
+        let dst = unit(w[3])
+        if src.0 == 0 || src.0 != dst.0 { return .None }
+        return .Some("${formatted((value*src.1+src.2-dst.2)/dst.1)} ${w[3]}")
+    }
+    s = s.replace("plus", "+").replace("minus", "-").replace("times", "*").replace("multiplied by", "*").replace("divided by", "/").replace("×", "*").replace("÷", "/").replace("−", "-")
+    for i in 1..s.len() {
+        if !s.is_char_boundary(i) || s.byte(i) > 127 || !tandem.core.one(s[i..i+1].clone(), ["+", "-", "*", "/"]) { continue }
+        let a = decimal(s[0..i].trim())?
+        let b = decimal(s[i+1..s.len()].trim())?
+        if s.byte(i) == 43 { return .Some(formatted(a+b)) }
+        if s.byte(i) == 45 { return .Some(formatted(a-b)) }
+        if s.byte(i) == 42 { return .Some(formatted(a*b)) }
+        if b == 0.0 { return .Some("Cannot divide by zero.") }
+        return .Some(formatted(a/b))
+    }
+    .None
+}
+
+pub fn score(name: str, query: str) -> u64 {
+    let title = std.text.lower(name)
+    if query.is_empty() { return 1 }
+    if title == query { return 5 }
+    if title.starts_with(query) { return 4 }
+    if title.contains(query) { return 3 }
+    let offset: u64 = 0
+    for c in query.chars() {
+        if c == 32 { continue }
+        let letter = ""
+        letter.push_char(c)
+        offset = title.find_from(letter, offset) ?? { return 0 }
+        offset += letter.len()
+    }
+    2
+}
+
+pub fn ranked(names: Vec<str>, query: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for level in [5u64, 4u64, 3u64, 2u64] {
+        for n in names {
+            if score(n, query) == level && !result.contains(n) { result.push(n.clone()) }
+            if result.len() == 8 { return result }
+        }
+        if level == 5 && !result.is_empty() { break }
+    }
+    result
+}
+
+pub fn launch_query(goal: str) -> str {
+    let s = tandem.core.single(goal)
+    for p in ["open up ", "open ", "launch ", "start ", "bring up ", "pull up ", "switch to "] {
+        if !s.starts_with(p) { continue }
+        let name = s[p.len()..s.len()].trim()
+        if name.starts_with("my ") { name = name[3..name.len()].trim() }
+        if name.starts_with("the ") { name = name[4..name.len()].trim() }
+        if name.ends_with(" app") { name = name[0..name.len()-4].trim() }
+        for c in ["/", "\\", ":", ";", ",", "--", " with ", " in ", " from "] {
+            if name.contains(c) { return "" }
+        }
+        if name.len() >= 2 && name.len() <= 80 { return name }
+    }
+    ""
+}

@@ -13,7 +13,7 @@ void TDQuiet(void);
 @interface TDController : NSObject <NSWindowDelegate>
 @property(nonatomic) TDPanel *panel;
 @property(nonatomic) NSTextField *draft, *status, *base, *model;
-@property(nonatomic) NSButton *run, *stop, *revise, *mic, *guide, *speak, *key;
+@property(nonatomic) NSButton *run, *stop, *revise, *mic, *vision, *guide, *speak, *key;
 @property(nonatomic) NSTextView *trail;
 @property(nonatomic) NSDictionary *pending;
 @property(nonatomic) NSMutableArray<NSString *> *corrections;
@@ -50,10 +50,14 @@ bool TDIsApp(void) { return controller != nil; }
     [self.panel center];
     self.corrections = [NSMutableArray array];
     self.status = [NSTextField labelWithString:@"Ready"];
-    self.status.frame = NSMakeRect(20,389,340,23);
+    self.status.frame = NSMakeRect(20,389,232,23);
     self.status.font = [NSFont boldSystemFontOfSize:15];
     self.status.textColor = NSColor.systemTealColor;
     [self.panel.contentView addSubview:self.status];
+    self.vision = [NSButton checkboxWithTitle:@"Vision" target:nil action:nil];
+    self.vision.frame = NSMakeRect(265,391,90,22);
+    self.vision.toolTip = @"Offer one reviewed window screenshot at a time to the model.";
+    [self.panel.contentView addSubview:self.vision];
     self.guide = [NSButton checkboxWithTitle:@"Guide" target:nil action:nil];
     self.guide.frame = NSMakeRect(360,391,80,22);
     [self.panel.contentView addSubview:self.guide];
@@ -105,7 +109,7 @@ bool TDIsApp(void) { return controller != nil; }
         self.original = self.draft.stringValue;
         self.pending = @{@"kind":@"run", @"goal":self.original, @"base":self.base.stringValue,
                          @"model":self.model.stringValue, @"guide":@(self.guide.state == NSControlStateValueOn),
-                         @"speak":@(self.speak.state == NSControlStateValueOn)};
+                         @"vision":@(self.vision.state == NSControlStateValueOn), @"speak":@(self.speak.state == NSControlStateValueOn)};
         self.draft.stringValue = @"";
         self.trail.string = @"";
         self.reviseAfterStop = NO;
@@ -117,7 +121,7 @@ bool TDIsApp(void) { return controller != nil; }
 - (void)setBusy:(BOOL)busy {
     self.running = busy;
     self.stop.enabled = self.revise.enabled = busy;
-    self.base.enabled = self.model.enabled = self.guide.enabled = self.key.enabled = !busy;
+    self.base.enabled = self.model.enabled = self.vision.enabled = self.guide.enabled = self.key.enabled = !busy;
     self.run.title = busy ? @"Correct" : @"Run";
     self.draft.placeholderString = busy ? @"Type or dictate a correction" : @"Ask Tandem to do something on this Mac";
     self.status.stringValue = busy ? @"Working…" : @"Ready";

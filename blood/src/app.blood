@@ -1,6 +1,8 @@
 namespace tandem.app
 
 pub extern service Panel {
+    fn catalog() -> u64 = "tandem_catalog";
+    fn choose(names: [u8]) -> i64 = "tandem_choose";
     fn open(hidden: u8) -> u8 = "tandem_panel";
     fn request() -> u64 = "tandem_next_request";
     fn correction() -> u64 = "tandem_correction";
@@ -33,16 +35,17 @@ pub fn settings(request: std.json.Value) -> tandem.core.Settings {
     let s = tandem.core.Settings {
         model: tandem.core.get(request, "model"),
         base_url: tandem.core.get(request, "base"),
+        vision: tandem.core.field(request, "vision").as_bool() ?? false,
         speak: tandem.core.field(request, "speak").as_bool() ?? false
     }
     if tandem.core.field(request, "guide").as_bool() ?? false {
-        s.allowed = .Some(["list_apps", "get_ui_tree", "wait", "highlight", "annotate", "clear_annotations"])
+        s.allowed = .Some(["list_apps", "get_ui_tree", "screenshot", "wait", "highlight", "annotate", "clear_annotations"])
     }
     s
 }
 
 pub fn Model.configure(mut m: Model, s: tandem.core.Settings) {
-    let fields: Vec<str> = [s.base_url.clone(), s.model.clone(), std.json.encode(s.allowed)]
+    let fields: Vec<str> = [s.base_url.clone(), s.model.clone(), std.json.encode(s.allowed), std.json.encode(s.vision)]
     let scope = std.json.encode(fields)
     if scope != m.scope {
         m.turns.clear()
@@ -51,20 +54,46 @@ pub fn Model.configure(mut m: Model, s: tandem.core.Settings) {
     }
 }
 
+// Delay Keychain access until a request actually needs the provider.
+priv layer Keyed: tandem.core.Planner needs { Panel, tandem.mac.Bridge, std.sys.Clock } {
+    fn next(mut c: tandem.core.Chat, s: tandem.core.Settings, key: str, deadline: u64) -> tandem.core.Action fails { tandem.core.Invalid } {
+        let endpoint = tandem.core.provider(s.base_url)?
+        let stored = tandem.mac.read(Panel.read_key(endpoint.base))
+        let secret = ""
+        if stored.starts_with("key:") { secret = stored[4..stored.len()].clone() }
+        else if stored != "absent" || !endpoint.loopback { fail tandem.core.Invalid { message: "Check the provider’s Keychain entry." } }
+        tandem.mac.plan(mut c, s, secret, deadline)?
+    }
+}
+
+priv fn pick(goal: str, s: tandem.core.Settings) -> Option<tandem.core.Action> needs { Panel, tandem.mac.Bridge } fails { tandem.core.Invalid } {
+    let name = launch_query(goal)
+    if name.is_empty() { return .None }
+    if s.permits("open_folder") && tandem.core.one(name, ["home", "downloads", "desktop", "documents"]) {
+        return .Some(tandem.core.decode("open_folder", "{\"folder\":${tandem.core.q(name)}}")?)
+    }
+    let router = tandem.core.Router {}
+    if !s.permits("open_app") || router.route(goal, s).is_some() { return .None }
+    let items = tandem.core.parse(tandem.mac.read(Panel.catalog()))
+    let names: Vec<str> = []
+    if !items.is_array() { fail tandem.core.Invalid { message: "Could not read installed applications." } }
+    for i in 0..items.len() { names.push((items.at(i) ?? .Null).as_str() ?? "") }
+    let matches = ranked(names, name)
+    if matches.is_empty() { return .None }
+    let index: i64 = 0
+    if matches.len() != 1 || std.text.lower(matches[0]) != name { index = Panel.choose(std.json.encode(matches)) }
+    if index < 0 || index.to_u64() >= matches.len() { fail tandem.core.Invalid { message: "Launch cancelled." } }
+    .Some(tandem.core.decode("open_app", "{\"name\":${tandem.core.q(matches[index.to_u64()])}}")?)
+}
+
 priv fn Model.submit(mut m: Model, request: std.json.Value, mut revisions: tandem.core.Corrections) -> tandem.core.Output
     needs { Panel, tandem.mac.Bridge, tandem.core.Planner, tandem.core.Desktop, tandem.core.Front } {
     let s = settings(request)
     let goal = tandem.core.get(request, "goal")
     m.configure(s)
-    let probe = m.router.clone()
-    let key = ""
-    if probe.route(goal, s).is_none() {
-        let endpoint = tandem.core.provider(s.base_url) ?? { return tandem.core.stopped("Check the provider URL.") }
-        let stored = tandem.mac.read(Panel.read_key(endpoint.base))
-        if stored.starts_with("key:") { key = stored[4..stored.len()].clone() }
-        else if stored != "absent" || !endpoint.loopback { return tandem.core.stopped("Check the provider’s Keychain entry.") }
-    }
-    let output = tandem.core.run(goal, s, key, mut m.router, mut revisions, m.turns)
+    if answer(goal) is .Some(text) { return tandem.core.Output { text } }
+    let choice = try { pick(goal, s)? } catch { err => { return tandem.core.stopped(err.message) } }
+    let output = tandem.core.run_selected(goal, s, "", mut m.router, mut revisions, m.turns, choice)
     if !output.failed {
         m.turns.push(tandem.core.Turn { request: tandem.core.clip(tandem.core.redact(goal), 4000), report: tandem.core.clip(output.text, 4000) })
         m.turns = tandem.core.bounded(m.turns)
@@ -80,7 +109,7 @@ priv fn edit(request: std.json.Value) needs { Panel } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, tandem.mac.Bridge, Panel, PanelFront, tandem.mac.Transport, tandem.mac.MacDesktop } {
+    provide { std.sys.Host, tandem.mac.Bridge, Panel, PanelFront, Keyed, tandem.mac.MacDesktop } {
         let smoke = std.os.args() == ["--smoke"]
         tandem.mac.Bridge.setup(0)
         if Panel.open(if smoke { 1 } else { 0 }) != 1 { return 1 }

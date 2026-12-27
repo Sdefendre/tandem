@@ -158,3 +158,36 @@ uint8_t tandem_open(const uint8_t *bytes, size_t length, uint8_t kind) {
         return opened && front(opened);
     }
 }
+
+uint64_t tandem_catalog(void) {
+    @autoreleasepool {
+        NSMutableSet *names = [NSMutableSet set];
+        for (NSString *folder in @[@"/Applications", @"/System/Applications", @"/System/Applications/Utilities",
+                                   @"/Applications/Utilities", [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]]) {
+            for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
+                if ([file.pathExtension isEqual:@"app"]) [names addObject:file.stringByDeletingPathExtension];
+            }
+        }
+        for (NSRunningApplication *app in NSWorkspace.sharedWorkspace.runningApplications) {
+            if (app.activationPolicy == NSApplicationActivationPolicyRegular && app.localizedName.length &&
+                app.processIdentifier != getpid()) [names addObject:app.localizedName];
+        }
+        return TDReply([names.allObjects sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)]);
+    }
+}
+
+int64_t tandem_choose(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSArray *list = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:length] options:0 error:nil];
+        if (!list.count || TDStopped()) return -1;
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"Which app do you want to open?";
+        NSPopUpButton *menu = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,330,28)];
+        [menu addItemsWithTitles:list];
+        alert.accessoryView = menu;
+        [alert addButtonWithTitle:@"Cancel"];
+        [alert addButtonWithTitle:@"Open"];
+        if ([alert runModal] != NSAlertSecondButtonReturn || TDStopped()) return -1;
+        return menu.indexOfSelectedItem;
+    }
+}
