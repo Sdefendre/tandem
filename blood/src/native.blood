@@ -1,6 +1,8 @@
 namespace tandem.mac
 
 pub extern service Bridge {
+    fn request() -> u64 = "tandem_request";
+    fn request_status() -> u8 = "tandem_request_status";
     fn apps() -> u64 = "tandem_apps";
     fn target(keys: u8) -> u64 = "tandem_target";
     fn review(prompt: [u8], mode: u8) -> u8 = "tandem_review";

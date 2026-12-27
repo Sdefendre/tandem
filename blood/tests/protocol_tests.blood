@@ -54,3 +54,12 @@ test "ToolCallTests wait bounds give a tool error, malformed type gives invalid 
         assert Probe.state().called.is_empty()
     }
 }
+
+test "Cancellation keeps typed tool IDs and never echoes reasons or answers notifications" {
+    for id in ["2", "\"2\""] {
+        let response = tandem.mcp.cancelled_reply("{\"id\":$id,\"method\":\"tools/call\",\"params\":{\"reason\":\"private\"}}")
+        assert field(parse(response), "id").encode() == id
+        assert integer(field(parse(response), "error"), "code") == -32800 && !response.contains("private")
+    }
+    assert tandem.mcp.cancelled_reply(r#"{"method":"notifications/cancelled"}"#).is_empty()
+}

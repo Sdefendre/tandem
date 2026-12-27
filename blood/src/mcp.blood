@@ -60,26 +60,24 @@ pub fn Server.receive(mut server: Server, s: tandem.core.Settings, frame: str) -
     reply(id, "{\"content\":[{\"type\":\"text\",\"text\":${tandem.core.q(out.text)}}$image],\"isError\":${out.failed}}")
 }
 
-pub fn serve(s: tandem.core.Settings) -> u8 needs { tandem.core.Desktop, tandem.core.Front, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn cancelled_reply(frame: str) -> str {
+    let req = tandem.core.parse(frame)
+    let rid = tandem.core.field(req, "id")
+    if tandem.core.get(req, "method") != "tools/call" || (!rid.is_str() && rid.as_i64().is_none()) { return "" }
+    error(rid.encode(), -32800, "Request cancelled.")
+}
+
+pub fn serve(s: tandem.core.Settings) -> u8 needs { tandem.mac.Bridge, tandem.core.Desktop, tandem.core.Front, std.sys.Stdio } fails { std.sys.IoError } {
     let server = Server {}
-    let bytes = std.bytes.Bytes.new()
-    let line = std.bytes.Bytes.new()
-    let oversized = false
     while true {
-        bytes.clear()
-        if std.sys.Stdio.read_in(mut bytes)? == 0 { break }
-        for b in bytes.view_of() {
-            if b != 10 {
-                if line.len() < 1048576 { line.push_byte(b) } else { oversized = true }
-                continue
-            }
-            let raw = if oversized { "" } else { line.to_str() ?? "" }
-            let response = server.receive(s, raw)
-            if tandem.core.Front.cancelled() { return 0 }
-            if !response.is_empty() { std.sys.Stdio.write_out("$response\n")? }
-            line.clear()
-            oversized = false
-        }
+        let frame = tandem.mac.read(tandem.mac.Bridge.request())
+        if tandem.mac.Bridge.request_status() == 2 { return 0 }
+        let response = ""
+        if tandem.mac.Bridge.request_status() == 0 { response = server.receive(s, frame) }
+        let status = tandem.mac.Bridge.request_status()
+        if status == 2 { return 0 }
+        if status == 1 { response = cancelled_reply(frame) }
+        if !response.is_empty() { std.sys.Stdio.write_out("$response\n")? }
     }
     0
 }

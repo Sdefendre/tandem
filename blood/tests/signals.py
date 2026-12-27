@@ -32,3 +32,35 @@ for sig in [signal.SIGINT, signal.SIGTERM, None]:
         finally:
             if p.poll() is None:
                 p.kill()
+
+with subprocess.Popen([sys.argv[1], "mcp", "--tools", "wait"], text=True,
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+    import select
+    try:
+        send("initialize", dict(protocolVersion="2025-11-25", capabilities={},
+                                clientInfo=dict(name="test", version="1")), 1)
+        assert json.loads(p.stdout.readline())["id"] == 1
+        send("notifications/initialized", {})
+        wait = dict(name="wait", arguments=dict(milliseconds=5000))
+        send("tools/call", wait, 2)
+        time.sleep(.1)
+        send("notifications/cancelled", dict(requestId="2"))
+        assert not select.select([p.stdout], [], [], .15)[0]
+        send("tools/call", wait, "queued")
+        send("notifications/cancelled", dict(requestId="queued"))
+        send("notifications/cancelled", dict(requestId=2, reason="private-nonce"))
+        send("ping", {}, 3)
+        assert select.select([p.stdout], [], [], 2)[0]
+        for ident in (2, "queued"):
+            message = json.loads(p.stdout.readline())
+            assert message["id"] == ident and message["error"]["code"] == -32800
+            assert "private-nonce" not in str(message)
+        assert json.loads(p.stdout.readline())["id"] == 3
+        send("tools/call", dict(name="wait", arguments=dict(milliseconds=1)), 2)
+        assert not json.loads(p.stdout.readline())["result"]["isError"]
+        p.stdin.close()
+        assert p.wait(timeout=3) == 0
+        print("PASS active and queued MCP cancellation, typed IDs, ping and reuse")
+    finally:
+        if p.poll() is None:
+            p.kill()
