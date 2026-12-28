@@ -329,17 +329,26 @@ struct CorrectionFlowTests {
         }
     }
 
-    @Test func reusesNearbySpellingWhenSpeechAddsPunctuation() async throws {
-        defer { app.stop(); provider.stop() }
+    private func beginSpellingDictation() async throws -> (source: SpokenCorrection, switchWindow: @MainActor () -> Void) {
         let node = AXUIElementCreateApplication(60_001)
         let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
                           children: { _ in [] })
         let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree)
-        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(node)) }, read: { _ in snapshot })
-        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
+        // Keep the fixture fresh even if the main actor is busy beyond the cache TTL.
+        let instant = ContinuousClock.now
+        var window = WindowID(node)
+        let cache = AXLiveCache(cachesUnobserved: true, now: { instant },
+                                focused: { (42, window) }, read: { _ in snapshot })
+        let session = DictationPreload(cache: cache, now: { instant }, pointer: { .zero }, hitTest: { _, _, _ in nil })
         let source = SpokenCorrection()
         app.beginListening(with: source, session: session)
         try await until { cache.cached(42) != nil && source.text != nil }
+        return (source, { window = WindowID(tag: 2) })
+    }
+
+    @Test func reusesNearbySpellingWhenSpeechAddsPunctuation() async throws {
+        defer { app.stop(); provider.stop() }
+        let (source, _) = try await beginSpellingDictation()
         source.text?("ask kaitlin")
         try await until { !provider.requests.isEmpty }
         #expect(provider.requests[0].contains("ask Katelyn"))
@@ -530,17 +539,9 @@ struct CorrectionFlowTests {
 
     @Test(arguments: [true, false])
     func typedPrefixSurvivesDictation(automatic: Bool) async throws {
-        let node = AXUIElementCreateApplication(60_001)
-        let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
-                          children: { _ in [] })
-        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree)
-        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, WindowID(node)) }, read: { _ in snapshot })
-        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
-        let source = SpokenCorrection()
         app.runAfterSpeaking = automatic
         app.goal = "ask kaitlin"
-        app.beginListening(with: source, session: session)
-        try await until { cache.cached(42) != nil && source.text != nil }
+        let (source, _) = try await beginSpellingDictation()
         if automatic { source.onFinish?("about the release") }
         else {
             source.text?("about the release")
@@ -554,22 +555,11 @@ struct CorrectionFlowTests {
 
     @Test func draftSpellingExpiresOnWindowSwitch() async throws {
         defer { provider.stop() }
-        let node = AXUIElementCreateApplication(60_001)
-        let tree = UITree(root: node, attributes: { _ in UIAttributes(role: "AXTextField", value: "Katelyn", focused: true) },
-                          children: { _ in [] })
-        let snapshot = AXLiveCache.Snapshot(pid: 42, window: node, tree: tree)
-        @MainActor final class Focus { var window = WindowID(tag: 2) }
-        let focus = Focus()
-        focus.window = WindowID(node)
-        let cache = AXLiveCache(cachesUnobserved: true, focused: { (42, focus.window) }, read: { _ in snapshot })
-        let session = DictationPreload(cache: cache, now: { .now }, pointer: { .zero }, hitTest: { _, _, _ in nil })
-        let source = SpokenCorrection()
         app.runAfterSpeaking = false
-        app.beginListening(with: source, session: session)
-        try await until { cache.cached(42) != nil }
+        let (source, switchWindow) = try await beginSpellingDictation()
         source.onFinish?("ask kaitlin")
         #expect(app.currentSpelling == "ask Katelyn")
-        focus.window = WindowID(tag: 2)
+        switchWindow()
         #expect(app.currentSpelling == nil)
         #expect(app.goal == "ask kaitlin")
     }

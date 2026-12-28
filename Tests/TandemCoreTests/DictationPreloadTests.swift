@@ -57,6 +57,7 @@ private final class PointerFixture {
     lazy var window = WindowID(tree.window)
     var cursor = CGPoint(x: 12, y: 28)
     var samples = 0
+    var onSample: ((CGPoint) -> Void)?
     var hits = [CGPoint]()
     var overlay: WindowID?
     var label = "Save"
@@ -70,6 +71,7 @@ private final class PointerFixture {
     func start() -> DictationPreload {
         let session = DictationPreload(cache: cache, now: { self.time }, pointer: {
             self.samples += 1
+            self.onSample?(self.cursor)
             return self.cursor
         }, hitTest: { point, expectedWindow, scope in
             self.hits.append(point)
@@ -91,7 +93,7 @@ private final class PointerFixture {
 
 @MainActor
 struct DictationPreloadTests {
-    @Test func firstPartialPinsHitDespiteLaterMovement() async throws {
+    @Test(.timeLimit(.minutes(1))) func firstPartialPinsHitDespiteLaterMovement() async throws {
         let fixture = PointerFixture()
         let session = fixture.start()
         let first = fixture.cursor
@@ -99,11 +101,10 @@ struct DictationPreloadTests {
         session.heard("click this")
         fixture.cursor = .zero
         fixture.time += .milliseconds(80)
-        let deadline = ContinuousClock.now + .seconds(3)
-        while fixture.samples < 2 {
-            guard ContinuousClock.now < deadline else { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        let moved = AsyncStream<CGPoint>.makeStream()
+        fixture.onSample = { moved.continuation.yield($0) }
+        var positions = moved.stream.makeAsyncIterator()
+        try #require(await positions.next() == .zero)
         session.heard("click this one")
         session.heard("Click this one, please.")
         let context = try #require(session.finish(.submitted))
