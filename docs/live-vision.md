@@ -6,6 +6,8 @@ In the menu-bar app, open Settings and turn on **Live local window vision**. It 
 
 The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. The stream queues only the time of the selected frame and the selection latency. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
 
+Tandem smooths the masked image by half a pixel to help the local model [read sharp text at native resolution](research/live-digits-2026-12-27.md). It then fills the masks with black again before encoding. The image keeps its original capture dimensions.
+
 ## Start a local model
 
 For the Qwen3-VL pair below, place both files in `~/Models/tandem-vlm` or set `TANDEM_VLM_DIR` to their directory. Run `scripts/local-vision.sh` in a terminal and leave it open. Set the Tandem base URL to `http://127.0.0.1:18652/v1`, the model to `local-vlm`, and leave the key blank. Check the server with `curl -fsS http://127.0.0.1:18652/health`. The script starts a local service without downloading weights or changing app settings.
@@ -45,7 +47,7 @@ Standard output contains one JSON line per frame and one median per requested lo
 | --- | --- |
 | `capture_to_selected_ms` | Window server display timestamp through luma selection, including delivery delay |
 | `fresh_capture_ms` | Both Accessibility reads and the fresh window capture between them |
-| `encode_ms` | Masking and JPEG encoding of the fresh capture |
+| `encode_ms` | Masking, edge smoothing and JPEG encoding of the fresh capture |
 | `jpeg_bytes`, `width`, `height` | Compressed byte count before base64 and actual image dimensions in pixels |
 | `vlm_ms` | Request serialization through the HTTP response, including model processing |
 | `prompt_tokens` | Server-reported prompt tokens, when available. The median uses only reported values. |

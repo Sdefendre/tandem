@@ -1,14 +1,11 @@
 import AppKit
-import CoreImage
 import Testing
 @testable import TandemCore
 
 /// Synthetic inputs only. No screen capture, desktop events, or user settings.
 @MainActor
 struct VisualProbeTests {
-    private let renderer = CIContext(options: [.useSoftwareRenderer: true])
-
-    private func fixture(edge: Int, digits: String?, green: Int?, row: Int) throws -> Data {
+    private func fixture(edge: Int, digits: String?, green: Int?, row: Int) throws -> CGImage {
         let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: edge, pixelsHigh: edge,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
             bytesPerRow: 0, bitsPerPixel: 0))
@@ -36,16 +33,7 @@ struct VisualProbeTests {
             }
         }
         context.flushGraphics()
-        var output = image
-        if digits != nil {
-            // Smooth the sharp synthetic glyph edges at both sizes. Keep the full
-            // pixel grid so the probe still measures recognition at the requested edge.
-            let source = CIImage(cgImage: try #require(image.cgImage))
-            let smoothed = source.clampedToExtent().applyingGaussianBlur(sigma: 0.5)
-            let raster = try #require(renderer.createCGImage(smoothed, from: source.extent))
-            output = NSBitmapImageRep(cgImage: raster)
-        }
-        return try #require(output.representation(using: .jpeg, properties: [.compressionFactor: 0.75]))
+        return try #require(image.cgImage)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_VISUAL_PROBE"] == "1"))
@@ -66,9 +54,12 @@ struct VisualProbeTests {
                 var times = [Double]()
                 var correct = 0
                 for (row, answer) in expected.enumerated() {
-                    let jpeg = try fixture(edge: edge, digits: numbers ? answer : nil,
-                                           green: labels.firstIndex(of: answer), row: row)
-                    let content: [[String: Any]] = [["type": "text", "text": prompt], ChatTransport.image(jpeg)]
+                    let image = try fixture(edge: edge, digits: numbers ? answer : nil,
+                                            green: labels.firstIndex(of: answer), row: row)
+                    let window = CGRect(x: 0, y: 0, width: edge, height: edge)
+                    let frame = try await LiveObservation.freshFrame(window: window, quality: 0.75,
+                        selectionMS: 0, masks: { [] }, capture: { image })
+                    let content: [[String: Any]] = [["type": "text", "text": prompt], ChatTransport.image(frame.jpeg)]
                     let start = DispatchTime.now().uptimeNanoseconds
                     let data = try await client.send(["model": settings.model, "temperature": 0, "max_tokens": 12,
                                                        "messages": [["role": "user", "content": content]]])
