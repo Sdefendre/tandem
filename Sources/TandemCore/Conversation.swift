@@ -9,7 +9,8 @@ public struct ConversationTurn: Codable, Sendable, Equatable {
 
     public init(request: String, report: String) {
         self.request = String(request.prefix(4_000))
-        self.report = String(report.prefix(4_000))
+        // Redact before any cut, so no later limit can leave part of a secret unrecognized.
+        self.report = String(SecretRedactor.redact(report).prefix(4_000))
     }
 }
 
@@ -46,10 +47,8 @@ public enum ConversationContext {
         var remaining = maximumCharacters
         for var turn in turns.reversed() {
             if kept.isEmpty, turn.request.count < remaining, turn.request.count + turn.report.count > remaining {
-                // Redact first, so the cut cannot leave part of a secret unrecognized.
-                let report = SecretRedactor.redact(turn.report), room = remaining - turn.request.count
                 turn = ConversationTurn(request: turn.request,
-                                        report: report.count > room ? report.prefix(room - 1) + "…" : report)
+                                        report: turn.report.prefix(remaining - turn.request.count - 1) + "…")
             }
             let size = turn.request.count + turn.report.count
             guard kept.count < maximumTurns, size <= remaining else { break }

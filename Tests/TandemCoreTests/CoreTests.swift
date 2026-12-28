@@ -76,6 +76,11 @@ struct CoreTests {
         let split = ConversationTurn(request: "ab", report: String(repeating: "x ", count: 1_239) + secret + String(repeating: " y", count: 200))
         let safe = try #require(ConversationContext.bounded([split]).first)
         #expect(!safe.report.contains("ghp_"))
+        // Nor may the stored turn's own limit. Masking an earlier secret can pull that fragment into view.
+        let pem = "-----BEGIN PRIVATE KEY-----\n" + String(repeating: "k", count: 2_000) + "\n-----END PRIVATE KEY-----\n"
+        let clipped = pem + String(repeating: "x ", count: (3_990 - pem.count) / 2) + secret
+        let masked = try #require(ConversationContext.bounded([ConversationTurn(request: "ab", report: clipped)]).first)
+        #expect(!masked.report.contains("ghp_") && masked.report.contains("x x"))
     }
 
     @Test @MainActor func guideKeepsActionHistorySeparate() throws {
