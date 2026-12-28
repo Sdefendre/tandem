@@ -80,6 +80,9 @@ struct LauncherTests {
         #expect(QuickMath.evaluate("32 f to c") == "0 c")
         #expect(QuickMath.evaluate("convert 5 miles to km") == "8.04672 km")
         #expect(QuickMath.evaluate("45 kg to km") == nil)
+        for apostrophe in ["'", "\u{2019}"] { // macOS can type or paste either one.
+            #expect(QuickMath.evaluate("what\(apostrophe)s 18 times 4") == "72")
+        }
         // Never round a large whole result without saying so, or show a negative zero.
         #expect(QuickMath.evaluate("999999 * 9999999") == "9999989000001")
         #expect(QuickMath.evaluate("9999999999999 + 1") == "10000000000000")
@@ -91,6 +94,8 @@ struct LauncherTests {
         let launcher = Launcher(defaults: defaults)
         guard case .folder("downloads") = await launcher.match("Open my downloads.", settings: AgentSettings())
         else { Issue.record("Missing folder command"); return }
+        guard case .answer("22") = await launcher.match("What\u{2019}s 18 plus 4?", settings: AgentSettings())
+        else { Issue.record("Curly apostrophe missed the local answer"); return }
     }
 
     @Test func routineValidationAndRejection() async throws {
