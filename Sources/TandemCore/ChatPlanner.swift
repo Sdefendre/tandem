@@ -77,9 +77,9 @@ final class ChatPlanner: LivePlanner {
     static let recentToolResults = 4
     private static let compactedToolPrefix = 240
     private var activeTurn: Turn?
-    var hasPendingCalls: Bool { activeTurn?.stream.hasMoreActions == true }
     private var callID = ""
-    private var turn = 0
+    /// Counts model replies. Actions with the same number were proposed together.
+    private(set) var turn = 0
     private let session: URLSession
     private let onEvent: Trail
     private var streaming: Bool

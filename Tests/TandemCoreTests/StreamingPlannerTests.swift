@@ -697,6 +697,35 @@ struct StreamingPlannerTests {
         #expect(requests == 3 && fixture.actions == [.getUITree, .press("e1")])
     }
 
+    @Test func unnamedEarlyReportDoesNotInvalidateTheNextInspectedAction() async throws {
+        var connection: Stub?
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            do {
+                switch requests {
+                case 1:
+                    connection = stub
+                    stub.start()
+                    stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"get_ui_tree","arguments":"{}"}},{"index":1,"id":"b"}]}}]}"# + "\n\n")
+                case 2: try send([call(0, "press", #"{"id":"e1"}"#)], streaming: true, to: stub)
+                default: try send([call(0, "done", #"{"message":"Pressed"}"#)], streaming: true, to: stub)
+                }
+            } catch { Issue.record(error) }
+        }
+        let fixture = Fixture([])
+        let finished = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), onEvent: { event in
+            guard case .result("get_ui_tree", .ok, _) = event else { return }
+            // Name the second call only after the inspection result is in.
+            Task {
+                try? await Task.sleep(for: .milliseconds(50))
+                connection?.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"done","arguments":"{\"message\":\"Early\"}"}}]}}]}"# + "\n\n" + finish)
+            }
+        }, confirm: { _, _, _ in true })
+        #expect(finished && requests == 3)
+        #expect(fixture.actions == [.getUITree, .press("e1")])
+    }
+
     @Test(arguments: [true, false])
     func reportBeforeAnotherCallIsRejected(streaming: Bool) async throws {
         var settings = Settings()

@@ -48,9 +48,6 @@ struct ChatStream {
     private(set) var text = ""
     var count: Int { calls.count }
 
-    /// A report in the same reply as an action was written before its result, so it never counts.
-    var hasMoreActions: Bool { calls.contains { $0.key >= issued && $0.value.name != "done" } }
-
     /// Never put arbitrary provider strings or partial arguments into the trail.
     var remainingNames: [String] {
         calls.keys.sorted().filter { $0 >= issued }.map { index in
