@@ -39,11 +39,18 @@ public enum ConversationContext {
     public static let maximumCharacters = 2_500
 
     /// Keeps newest complete turns and a bounded amount of text, so a long-running
-    /// session cannot silently grow a provider request without limit.
+    /// session cannot silently grow a provider request without limit. A long newest
+    /// report is shortened, since dropping it would leave a follow-up with no context.
     public static func bounded(_ turns: [ConversationTurn]) -> [ConversationTurn] {
         var kept: [ConversationTurn] = []
         var remaining = maximumCharacters
-        for turn in turns.reversed() {
+        for var turn in turns.reversed() {
+            if kept.isEmpty, turn.request.count < remaining, turn.request.count + turn.report.count > remaining {
+                // Redact first, so the cut cannot leave part of a secret unrecognized.
+                let report = SecretRedactor.redact(turn.report), room = remaining - turn.request.count
+                turn = ConversationTurn(request: turn.request,
+                                        report: report.count > room ? report.prefix(room - 1) + "…" : report)
+            }
             let size = turn.request.count + turn.report.count
             guard kept.count < maximumTurns, size <= remaining else { break }
             kept.append(turn)

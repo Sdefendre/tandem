@@ -230,6 +230,7 @@ struct StdioTests {
         let help = try StdioProcess(["--help"]).finish()
         #expect(help.contains("tandem mcp [--tools NAME,NAME] [--vision]"))
         for flags in [["--tools"], ["--tools", "screenshot"], ["--tools", "done"], ["--tools", "wait,"],
+                      ["--tools", "wait,lst_apps"],
                       ["--tools", "wait", "--tools", "open_app"], ["--unknown"]] {
             let message = try StdioProcess(flags).finish(status: 2)
             #expect(!message.isEmpty)

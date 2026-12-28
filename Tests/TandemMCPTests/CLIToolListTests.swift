@@ -26,4 +26,21 @@ struct CLIToolListTests {
         #expect(lines.sorted() == expected.sorted())
         #expect(Set(lines).count == lines.count)
     }
+
+    /// `--max-steps 0` stops valid flags before a run, so no case contacts a provider.
+    @Test(arguments: [("wait,lst_apps", true), ("wait,", true), ("", true), ("wait, list_apps", false), ("done", false)])
+    func agentRejectsUnknownToolNames(_ tools: String, rejected: Bool) throws {
+        let cli = Process()
+        cli.executableURL = try buildProduct("tandem")
+        cli.arguments = ["--tools", tools, "--max-steps", "0", "Say hello"]
+        cli.environment = [:]
+        cli.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        cli.standardError = errors
+        try cli.run()
+        let data = try errors.fileHandleForReading.readToEnd() ?? Data()
+        cli.waitUntilExit()
+        #expect(cli.terminationStatus == 2)
+        #expect(String(decoding: data, as: UTF8.self).contains("Unknown or empty name in --tools") == rejected)
+    }
 }

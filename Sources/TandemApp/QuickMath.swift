@@ -29,7 +29,9 @@ enum QuickMath {
     }
 
     private static func format(_ value: Double) -> String {
-        String(format: "%.12g", value)
+        // Twelve digits hide binary rounding noise, but would silently round larger
+        // results. Fifteen always fit in a Double. Adding zero clears a negative zero.
+        String(format: abs(value) < 1e11 ? "%.12g" : "%.15g", value + 0)
     }
 
     private struct Unit {
