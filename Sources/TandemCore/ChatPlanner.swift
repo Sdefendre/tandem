@@ -224,7 +224,7 @@ final class ChatPlanner: LivePlanner {
         func cancel() { reader?.cancel() }
     }
 
-    static let firstActionInstruction = "\nCall tools now. Wait for the results before calling done on its own."
+    static let firstActionInstruction = "\nCall tools now. Never include done in the same turn as another tool. Wait for results before reporting completion."
 
     init(goal: String, settings: Settings, apiKey: String, context: [ConversationTurn] = [],
          session: URLSession? = nil, onEvent: @escaping Trail = { _ in }) throws {

@@ -145,8 +145,8 @@ struct PanelTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_LOCAL_E2E"] == "1"))
     func createDisposableNote() async {
         // Revealing the note in Finder can end SwiftPM's AppKit test host with status zero.
-        // Isolate that handoff and accept only an explicit exit after verification and cleanup.
-        await #expect(processExitsWith: .exitCode(42)) {
+        // Keep exit on the main actor so AppKit can't race it during teardown.
+        await #expect(processExitsWith: .exitCode(42)) { @MainActor in
             try await PanelTests.verifyDisposableNote()
             exit(42)
         }
