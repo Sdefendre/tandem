@@ -77,7 +77,7 @@ final class ChatPlanner: LivePlanner {
     static let recentToolResults = 4
     private static let compactedToolPrefix = 240
     private var activeTurn: Turn?
-    var hasPendingCalls: Bool { activeTurn != nil }
+    var hasPendingCalls: Bool { activeTurn?.stream.hasMoreActions == true }
     private var callID = ""
     private var turn = 0
     private let session: URLSession
@@ -434,6 +434,11 @@ final class ChatPlanner: LivePlanner {
 
     private func resume(_ reply: Turn) async throws -> Action {
         let item = try await reply.next(validating: validate)
+        if item == nil, reply.assistantIndex != nil {
+            // Only an early report was left. Ask again now that the results are known.
+            activeTurn = nil
+            return try await dispatch()
+        }
         return try accept(item, from: reply)
     }
 
