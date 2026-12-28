@@ -485,6 +485,10 @@ final class AppModel {
         if panel.isKeyWindow {
             panel.orderOut(nil)
             panel.orderFrontRegardless()
+        } else if !NSApp.isActive, let target, !target.isTerminated,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier {
+            // The target is already frontmost and the panel has no keyboard focus to release.
+            return
         }
         if let app = target, !app.isTerminated {
             NSApp.yieldActivation(to: app)
