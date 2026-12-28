@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 @preconcurrency import ScreenCaptureKit
 
 struct WindowTarget {
@@ -181,6 +182,16 @@ final class LiveObservation: LiveSource {
         return reviewed
     }
 
+    private static let renderer = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+
+    private static func smoothEdges(_ image: CGImage) -> CGImage? {
+        // Sharp glyph edges can confuse local vision models at native resolution.
+        // Keep the requested pixel grid and avoid sampling outside the window.
+        let source = CIImage(cgImage: image)
+        let smoothed = source.clampedToExtent().applyingGaussianBlur(sigma: 0.5)
+        return renderer.createCGImage(smoothed, from: source.extent)
+    }
+
     static func freshFrame(window: CGRect, quality: Double, selectionMS: Double,
                            masks: () async throws -> [CGRect], capture: () async throws -> CGImage) async throws -> LiveFrame {
         let captureStart = ContinuousClock.now
@@ -193,7 +204,11 @@ final class LiveObservation: LiveSource {
         let start = ContinuousClock.now
         guard let rects = SecretRedactor.pixels(before + after, display: window,
                                                  width: image.width, height: image.height),
-              let result = SecretRedactor.blackout(image, rects),
+              // Mask before filtering so hidden pixels cannot bleed into visible
+              // neighbors. Restore solid black inside every mask before encoding.
+              let masked = SecretRedactor.blackout(image, rects),
+              let smoothed = smoothEdges(masked),
+              let result = SecretRedactor.blackout(smoothed, rects),
               let data = NSBitmapImageRep(cgImage: result)
                 .representation(using: .jpeg, properties: [.compressionFactor: quality])
         else { throw AgentError.captureFailed }

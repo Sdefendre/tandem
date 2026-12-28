@@ -48,6 +48,33 @@ struct LiveRequestTests {
         #expect(middle.redComponent > 0.95)
     }
 
+    @Test func liveJPEGSmoothsVisibleEdgesWithoutBlendingMaskedPixels() async throws {
+        let window = CGRect(x: 0, y: 0, width: 96, height: 64)
+        let context = try #require(CGContext(data: nil, width: 96, height: 64, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        func jpeg() async throws -> Data {
+            // The two-point safety margin puts the mask boundary at x = 32.
+            try await LiveObservation.freshFrame(window: window, quality: 1, selectionMS: 0,
+                masks: { [CGRect(x: 0, y: 0, width: 30, height: 64)] },
+                capture: { try #require(context.makeImage()) }).jpeg
+        }
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(window)
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(CGRect(x: 64, y: 0, width: 32, height: 64))
+        let first = try await jpeg()
+        context.fill(CGRect(x: 0, y: 0, width: 32, height: 64))
+        let second = try await jpeg()
+        #expect(first == second)
+
+        let image = try #require(NSBitmapImageRep(data: first))
+        #expect(image.pixelsWide == 96 && image.pixelsHigh == 64)
+        let masked = try #require(image.colorAt(x: 31, y: 32)?.usingColorSpace(.deviceRGB))
+        let visible = try #require(image.colorAt(x: 64, y: 32)?.usingColorSpace(.deviceRGB))
+        #expect(masked.redComponent < 0.05)
+        #expect(visible.redComponent > 0.05 && visible.redComponent < 0.95)
+    }
+
     @Test func unreadableWindowStopsFreshCapture() async throws {
         await #expect(throws: AgentError.captureFailed) {
             try await LiveObservation.freshFrame(window: .zero, quality: 1, selectionMS: 0,
