@@ -1,10 +1,13 @@
 import AppKit
+import CoreImage
 import Testing
 @testable import TandemCore
 
 /// Synthetic inputs only. No screen capture, desktop events, or user settings.
 @MainActor
 struct VisualProbeTests {
+    private let renderer = CIContext(options: [.useSoftwareRenderer: true])
+
     private func fixture(edge: Int, digits: String?, green: Int?, row: Int) throws -> Data {
         let image = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: edge, pixelsHigh: edge,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -33,7 +36,16 @@ struct VisualProbeTests {
             }
         }
         context.flushGraphics()
-        return try #require(image.representation(using: .jpeg, properties: [.compressionFactor: 0.75]))
+        var output = image
+        if digits != nil {
+            // Smooth the sharp synthetic glyph edges at both sizes. Keep the full
+            // pixel grid so the probe still measures recognition at the requested edge.
+            let source = CIImage(cgImage: try #require(image.cgImage))
+            let smoothed = source.clampedToExtent().applyingGaussianBlur(sigma: 0.5)
+            let raster = try #require(renderer.createCGImage(smoothed, from: source.extent))
+            output = NSBitmapImageRep(cgImage: raster)
+        }
+        return try #require(output.representation(using: .jpeg, properties: [.compressionFactor: 0.75]))
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANDEM_VISUAL_PROBE"] == "1"))
@@ -72,7 +84,11 @@ struct VisualProbeTests {
                 }
                 let median = try #require(VisionBenchmark.medians(times.map { ["ms": $0] })["ms"])
                 print("summary edge=\(edge) digits=\(numbers) correct=\(correct)/\(expected.count) median_ms=\(Int(median.rounded()))")
-                #expect(correct > 0, "No correct responses in this group")
+                if numbers {
+                    #expect(correct == expected.count, "Incorrect digit readings at \(edge) px")
+                } else {
+                    #expect(correct > 0, "No correct responses in this group")
+                }
             }
         }
     }
