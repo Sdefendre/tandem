@@ -402,7 +402,7 @@ final class AppModel {
                     context: activeScope.flatMap { conversations[$0] } ?? [],
                     corrections: corrections, pointer: local == nil ? pointer : nil, speculativePlan: local == nil ? plan : nil,
                     highlight: { point, title in Callout.shared.show(at: point, summary: title) },
-                    overlay: annotations, keyboardPanel: panel,
+                    overlay: annotations, keyboardPanel: self,
                     localGoal: local == nil ? spelled : nil, choose: chooseTarget,
                     onEvent: { event in self.record(event) },
                     confirm: { action, reason, disclosure in await self.requestApproval(action, reason, disclosure) })
@@ -480,9 +480,9 @@ final class AppModel {
 
     /// Gives keyboard focus back to the app the user was in before the agent starts typing.
     private func handFocusToTarget() async {
-        panel.allowsKey = false
-        defer { panel.allowsKey = true }
-        if panel.isKeyWindow {
+        panelStorage?.allowsKey = false
+        defer { panelStorage?.allowsKey = true }
+        if let panel = panelStorage, panel.isKeyWindow {
             panel.orderOut(nil)
             panel.orderFrontRegardless()
         } else if !NSApp.isActive, let target, !target.isTerminated,
@@ -1072,4 +1072,18 @@ final class AppModel {
             if save, let data = try? JSONEncoder().encode(spec) { defaults.set(data, forKey: Keys.hotKey) }
         }
     }
+}
+
+// A review can open the first panel after a run starts. Resolve it when the
+// executor needs the keyboard so a reply alone never constructs a window.
+extension AppModel: KeyboardPanel {
+    private var dispatchPanel: any KeyboardPanel { activeKeyboardPanel ?? panel }
+
+    var allowsKey: Bool {
+        get { dispatchPanel.allowsKey }
+        set { dispatchPanel.allowsKey = newValue }
+    }
+
+    var isKeyWindow: Bool { dispatchPanel.isKeyWindow }
+    func releaseKeyboard(to pid: pid_t) { dispatchPanel.releaseKeyboard(to: pid) }
 }
