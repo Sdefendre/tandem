@@ -901,6 +901,17 @@ struct CorrectionFlowTests {
         #expect(!app.isRunning, "A follow-up draft never starts a run by itself")
     }
 
+    @Test func aLongCorrectionNeverSendsPartOfAKey() async throws {
+        defer { app.stop(); provider.stop() }
+        try await startRun()
+        app.steeringDraft = String(repeating: "x ", count: 495) + "ghp_" + String(repeating: "A", count: 36)
+        app.submitSteering()
+        provider.reply(LoopbackProvider.call("wait", #"{"milliseconds":1}"#, id: "w1"))
+        try await until { provider.requests.count == 2 || !app.isRunning }
+        try #require(provider.requests.count == 2)
+        #expect(provider.requests[1].contains("x x") && !provider.requests[1].contains("ghp_"))
+    }
+
     @Test func idleDictationIsNotACorrection() throws {
         let source = SpokenCorrection()
         app.runAfterSpeaking = false

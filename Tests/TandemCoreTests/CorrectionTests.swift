@@ -284,6 +284,28 @@ struct CorrectionTests {
         _ = try roles(planner)
     }
 
+    @Test func aKeyStraddlingTheCorrectionLimitLeavesNoFragment() throws {
+        let secret = "ghp_" + String(repeating: "A", count: 36)
+        let long = String(repeating: "x ", count: 495) + secret + " and keep the tab"
+        let corrections = Corrections()
+        corrections.add(long, pointer: nil, local: long)
+        let queued = try #require(corrections.pending.first)
+        #expect(queued.count <= 1_000 && !queued.contains("ghp_"))
+        for loopback in [false, true] {
+            let planner = try ChatPlanner(goal: "Open the report", settings: Settings(), apiKey: "")
+            let queue = Corrections()
+            queue.add(long, pointer: nil, local: long)
+            queue.fold(into: planner, loopback: loopback)
+            let body = try JSONSerialization.data(withJSONObject: planner.requestBody(liveImage: nil))
+            let sent = String(decoding: body, as: UTF8.self)
+            #expect(sent.contains("x x") && !sent.contains("ghp_"))
+        }
+        // A correction within the limit is queued exactly as entered.
+        let short = Corrections()
+        short.add("use " + secret)
+        #expect(short.pending == ["use " + secret])
+    }
+
     @Test func foldedCorrectionsAreVisibleWhileTheirRequestIsInFlight() {
         let run = CorrectableRun([])
         let corrections = Corrections()
