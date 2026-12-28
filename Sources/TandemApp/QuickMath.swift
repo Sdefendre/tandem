@@ -4,7 +4,7 @@ import Foundation
 enum QuickMath {
     static func evaluate(_ text: String) -> String? {
         guard text.count <= 100 else { return nil }
-        var input = text
+        var input = text.replacingOccurrences(of: "\u{2019}", with: "'")
         for prefix in ["what is ", "what's ", "calculate ", "convert "] where input.hasPrefix(prefix) {
             input.removeFirst(prefix.count)
             break
