@@ -35,7 +35,7 @@ private let sensitive = #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"
 private let finish = #"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"# + "\n\n"
 private let json = #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"list_apps","arguments":"{}"}}]}}]}"#
 
-@Suite(.serialized) @MainActor
+@Suite(.serialized, .timeLimit(.minutes(1))) @MainActor
 struct StreamingPlannerTests {
     @Test func defaultTransportTimeoutMatchesTheConfiguredRunDeadline() {
         var settings = Settings()
@@ -49,8 +49,8 @@ struct StreamingPlannerTests {
     private func planner(_ settings: Settings = Settings(), apiKey: String = "", goal: String = "test",
                          onEvent: @escaping Trail = { _ in }, respond: @escaping (Stub) -> Void) throws -> ChatPlanner {
         let config = URLSessionConfiguration.ephemeral
+        // Bound the test as a whole. A short request timeout races the stub's main-actor callback.
         config.protocolClasses = [Stub.self]
-        config.timeoutIntervalForRequest = 3
         Stub.respond = respond
         return try ChatPlanner(goal: goal, settings: settings, apiKey: apiKey, session: URLSession(configuration: config),
                                onEvent: onEvent)
@@ -329,7 +329,7 @@ struct StreamingPlannerTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func stopCancelsTheOpenRequest() async throws {
+    @Test func stopCancelsTheOpenRequest() async throws {
         let (ready, signal) = AsyncStream<Void>.makeStream()
         var connection: Stub?
         let planner = try planner(onEvent: { event in
@@ -352,7 +352,7 @@ struct StreamingPlannerTests {
         #expect(fixture.actions.isEmpty)
     }
 
-    @Test(.timeLimit(.minutes(1))) func stopDuringApprovalCannotExecuteEvenIfConfirmReturnsTrue() async throws {
+    @Test func stopDuringApprovalCannotExecuteEvenIfConfirmReturnsTrue() async throws {
         let (approving, entered) = AsyncStream<Void>.makeStream()
         var connection: Stub?
         let planner = try planner { stub in

@@ -231,31 +231,32 @@ extension ToolCallTests {
         #expect(executor.executed.isEmpty)
     }
 
-    @Test func shutdownBoundsAnUnresponsiveReview() async throws {
+    @Test(.timeLimit(.minutes(1))) func shutdownBoundsAnUnresponsiveReview() async throws {
         let executor = Recorder()
         let entered = AsyncStream<Void>.makeStream()
-        let release = DispatchSemaphore(value: 0)
-        defer { release.signal() }
+        // Keep the review pending across client cancellation, even if the test is slow to disconnect.
+        let release = AsyncStream<Void>.makeStream()
+        let review = Task { for await _ in release.stream {} }
+        defer { release.continuation.finish() }
         let host = ToolHost(settings: Settings(), executor: executor) { _, _, _ in
-            await withCheckedContinuation { reply in
-                // Deliberately ignore cancellation, with a backstop if the drain regresses.
-                DispatchQueue.global().async {
-                    _ = release.wait(timeout: .now() + 4)
-                    reply.resume(returning: false)
-                }
-                entered.continuation.yield()
-            }
+            entered.continuation.yield()
+            await review.value
+            return false
         }
         do {
-            try await withClient(host) { client in
-                let call = Task {
-                    defer { entered.continuation.finish() }
-                    return try await client.callTool(name: "get_ui_tree")
+            try await withTaskCancellationHandler {
+                try await withClient(host) { client in
+                    let call = Task {
+                        defer { entered.continuation.finish() }
+                        return try await client.callTool(name: "get_ui_tree")
+                    }
+                    var events = entered.stream.makeAsyncIterator()
+                    try #require(await events.next() != nil)
+                    await client.disconnect()
+                    _ = await call.result
                 }
-                var events = entered.stream.makeAsyncIterator()
-                try #require(await events.next() != nil)
-                await client.disconnect()
-                _ = await call.result
+            } onCancel: {
+                release.continuation.finish()
             }
             Issue.record("Expected the cleanup deadline to expire")
         } catch MCPError.internalError(let message) {
