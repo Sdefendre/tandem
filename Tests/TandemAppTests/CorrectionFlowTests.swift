@@ -305,7 +305,8 @@ struct CorrectionFlowTests {
         panel.keepsFocus = keepsFocus
         let desk = FixtureDesktop()
         let executor = MacExecutor(desktop: desk)
-        executor.keyboardPanel = panel
+        executor.keyboardPanel = app
+        app.keyboardPanelOverride = panel
         desk.onDispatch = { #expect(!panel.isKeyWindow && !panel.allowsKey) }
         let actions = [Action.typeText("Draft"), .keyCombo("cmd+a")]
         for action in actions {
@@ -356,6 +357,8 @@ struct CorrectionFlowTests {
         source.onFinish?("  ask kaitlin.  ")
         try await until { provider.requests.count > 1 || !app.isRunning }
         #expect(provider.requests.count == 1 && app.trail.last?.kind == .finished)
+        // A spoken answer without a review should not create an offscreen task window.
+        #expect(app.annotations.taskPanel == nil)
     }
 
     @Test func speculativeBodyMatchesSubmissionEvenWithAHostedModelName() async throws {
@@ -429,6 +432,7 @@ struct CorrectionFlowTests {
             input.onFinish?("Type the first draft")
             try await until { app.pending != nil || provider.requests.count > 1 || !app.isRunning }
             #expect(provider.requests.count == 1 && app.pending?.action == .typeText("draft"))
+            #expect(app.annotations.taskPanel != nil)
             app.resolveApproval(false)
             try await until { !app.isRunning }
             #expect(app.trail.last?.detail == "Approval declined.")
