@@ -21,15 +21,22 @@ enum AgentLoop {
                 try Task.checkCancellation()
                 if ContinuousClock.now >= deadline { throw CancellationError() }
             }
+            var chat: ChatPlanner?
+            var pendingAction: Action?
+            @MainActor func discardTurn() {
+                chat?.discardRemaining(onEvent: onEvent)
+            }
             do {
                 try check()
                 var (planner, executor) = try await prepare()
+                chat = planner as? ChatPlanner
                 (executor as? MacExecutor)?.resetLoopGuard()
                 if settings.liveVision {
                     _ = try settings.provider()
                     guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
                 }
                 var refresh = false
+                var inspectionChanged = false
                 var lastActionSucceeded: Bool?
                 var evidence = CompletionEvidence()
                 var createdNoteTexts = Set<String>()
@@ -39,6 +46,7 @@ enum AgentLoop {
                     while true {
                         let requests = planner.executionRequests
                         if let corrections, !corrections.pending.isEmpty {
+                            discardTurn()
                             pendingPointer = corrections.fold(into: planner,
                                 loopback: ProviderEndpoint(settings.baseURL)?.isLoopback == true)
                         }
@@ -66,18 +74,22 @@ enum AgentLoop {
                     switch action {
                     case .wait, .done: return false
                     default:
+                        onEvent(.result(action.name, status: .skipped))
+                        discardTurn()
                         planner.observe(ActionResult("Action not executed. Replan with the user's correction.", failed: true))
                         return true
                     }
                 }
                 for _ in 0..<max(1, min(100, settings.maxSteps)) {
+                    pendingAction = nil
                     try check()
                     // A shortcut cannot fold a correction. Re-enter preparation
                     // with the pending queue, under the same deadline and step cap.
                     if planner is LocalFastPathPlanner, corrections?.pending.isEmpty == false {
                         (planner, executor) = try await prepare()
                         try check()
-                        guard planner is ChatPlanner else { throw CancellationError() }
+                        guard let prepared = planner as? ChatPlanner else { throw CancellationError() }
+                        chat = prepared
                     }
                     var action: Action
                     if let live, live.active, let planner = planner as? LivePlanner {
@@ -96,15 +108,31 @@ enum AgentLoop {
                         try await live.validate()
                         try await fold()
                         action = try await planner.next(liveImage: frame?.jpeg)
+                        pendingAction = action
                         corrections?.applied(onEvent: onEvent)
                         try await live.validate()
                     } else {
                         try await fold()
+                        if chat?.hasPendingCalls != true { inspectionChanged = false }
                         action = try await planner.next()
+                        pendingAction = action
                         corrections?.applied(onEvent: onEvent)
                     }
                     try check()
                     if superseded(action) { continue }
+                    // Even a new tree can reassign e1 to a different control. A
+                    // proposal in this reply cannot have seen that observation.
+                    if inspectionChanged && requiresPriorInspection(action) {
+                        onEvent(.result(action.name, status: .skipped))
+                        discardTurn()
+                        let result = ActionResult("Action not executed. Replan with the latest inspection.", failed: true)
+                        planner.observe(result)
+                        if isDesktopAction(action) {
+                            lastActionSucceeded = false
+                            evidence.record(result)
+                        }
+                        continue
+                    }
                     let proposed = action
                     if !(planner is LocalFastPathPlanner), let mac = executor as? MacExecutor,
                        settings.permits(action.name) {
@@ -135,19 +163,21 @@ enum AgentLoop {
                         throw AgentError.invalidCall
                     }
                     if settings.liveVision, action == .screenshot {
+                        discardTurn()
                         guard live?.active == true else { throw AgentError.windowChanged }
                         refresh = true
                         continue
                     }
                     if case .createNote(let text) = action, createdNoteTexts.contains(text) {
                         let result = ActionResult("A matching temporary note was already created and verified. Do not repeat.")
-                        onEvent(.result(action.name, status: .ok))
+                        onEvent(.result(action.name, status: .skipped))
                         planner.observe(result)
                         continue
                     }
                     let target = executor.context(for: action)
                     if let problem = (executor as? MacExecutor)?.inspectionFailure(for: action) {
                         onEvent(.result(action.name, status: .failed))
+                        discardTurn()
                         planner.observe(problem)
                         lastActionSucceeded = false
                         evidence.record(problem)
@@ -163,15 +193,16 @@ enum AgentLoop {
                             await confirm(action, reason, disclosure)
                         }
                         try check()
-                        if superseded(action) {
-                            onEvent(.result(action.name, status: .failed))
-                            continue
-                        }
+                        if superseded(action) { continue }
                         guard approved else {
+                            onEvent(.result(action.name, status: .denied))
+                            discardTurn()
                             onEvent(.stopped("Approval declined."))
                             return false
                         }
                         guard !action.requiresForeground || executor.context(for: action) == target else {
+                            onEvent(.result(action.name, status: .skipped))
+                            discardTurn()
                             onEvent(.stopped("Target changed during approval."))
                             return false
                         }
@@ -180,10 +211,9 @@ enum AgentLoop {
                     try check()
                     if let live, live.active { try await live.validate() }
                     try check()
-                    if superseded(action) {
-                        onEvent(.result(action.name, status: .failed))
-                        continue
-                    }
+                    if superseded(action) { continue }
+                    try chat?.checkStream()
+                    pendingAction = nil
                     var result: ActionResult
                     do {
                         result = try await executor.execute(action)
@@ -223,10 +253,22 @@ enum AgentLoop {
                         else { onEvent(.finished(evidence.completion(local.completion))) }
                         return !result.failed
                     }
+                    // A failure may be recoverable, but only a new model turn
+                    // can take that observation (or a new image) into account.
+                    if result.failed || result.image != nil || settings.liveVision { discardTurn() }
+                    if chat?.hasPendingCalls == true, action == .getUITree || isDesktopAction(action) {
+                        inspectionChanged = true
+                    }
                     planner.observe(result)
                 }
+                pendingAction = nil
                 throw AgentError.stepLimit
             } catch {
+                if let pendingAction {
+                    let cancelled = Task.isCancelled || error is CancellationError
+                    onEvent(.result(pendingAction.name, status: cancelled ? .cancelled : .skipped))
+                }
+                discardTurn()
                 let message: String
                 if let captureError { message = captureError.localizedDescription }
                 else if ContinuousClock.now >= deadline { message = "Timed out." }
@@ -283,6 +325,14 @@ enum AgentLoop {
             }
             guard finalActionUnverified else { return message }
             return "\(message)\nFinished — no observed change: no desktop action produced a verified UI change."
+        }
+    }
+
+    private static func requiresPriorInspection(_ action: Action) -> Bool {
+        switch action {
+        case .press, .setValue, .highlight, .clickAt, .screenshot, .scroll(_, _, .some): true
+        case .annotate: action.requiresForeground
+        default: false
         }
     }
 

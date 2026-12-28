@@ -83,11 +83,358 @@ struct StreamingPlannerTests {
         }
     }
 
+    // Only a completed result releases the next arguments. A planner that waits
+    // for the end of the turn cannot advance this fixture.
+    @Test func oneRequestRunsTwoActionsBeforeTheTerminalFrame() async throws {
+        let fixture = Fixture([])
+        var connection: Stub?
+        var trace = [String]()
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            stub.start()
+            if requests == 1 {
+                connection = stub
+                trace.append("receive 0 + header 1")
+                stub.send(list + #"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"clear_annotations"}}]}}]}"# + "\n\n")
+            } else {
+                let messages = stub.body["messages"] as? [[String: Any]] ?? []
+                let assistant = messages.dropLast(3).last
+                let calls = assistant?["tool_calls"] as? [[String: Any]]
+                #expect(calls?.compactMap { $0["id"] as? String } == ["a", "b", "c"])
+                #expect(messages.suffix(3).compactMap { $0["tool_call_id"] as? String } == ["a", "b", "c"])
+                stub.send(#"data: {"choices":[{"delta":{"content":"Complete."},"finish_reason":"stop"}]}"# + "\n\n")
+                stub.end()
+            }
+        }
+        let success = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), onEvent: { event in
+            guard case .result(let name, .ok, _) = event else { return }
+            trace.append("executed " + name)
+            switch name {
+            case "list_apps":
+                trace.append("receive 1 + header 2")
+                connection?.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{}"}},{"index":2,"id":"c","function":{"name":"wait"}}]}}]}"# + "\n\n")
+            case "clear_annotations":
+                trace.append("receive 2 + finish")
+                connection?.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":2,"function":{"arguments":"{\"milliseconds\":1}"}}]}}]}"# + "\n\n" + finish)
+            default: break
+            }
+        }, confirm: { _, _, _ in false })
+        print("Stream trace:", trace.joined(separator: " → "))
+        #expect(success && requests == 2)
+        #expect(trace == ["receive 0 + header 1", "executed list_apps", "receive 1 + header 2",
+                          "executed clear_annotations", "receive 2 + finish", "executed wait"])
+        #expect(fixture.actions == [.listApps, .clearAnnotations, .wait(milliseconds: 1)])
+    }
+
+    private let pair = #"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"type_text","arguments":"{\"text\":\"Draft\"}"}},{"index":1,"id":"b","function":{"name":"list_apps","arguments":"{}"}}]}}]}"# + "\n\n"
+    private let report = #"data: {"choices":[{"delta":{"content":"Complete."},"finish_reason":"stop"}]}"# + "\n\n"
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func approvalHoldsTheEntireSuffix(approve: Bool) async throws {
+        let fixture = Fixture([])
+        let review = AsyncStream<Void>.makeStream()
+        let answer = AsyncStream<Void>.makeStream()
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            stub.start()
+            stub.send(requests == 1 ? pair + finish : report)
+            stub.end()
+        }
+        let task = Task {
+            await fixture.run(planner: chat) { action, _, _ in
+                #expect(action == .typeText("Draft"))
+                review.continuation.finish()
+                for await _ in answer.stream {}
+                return approve
+            }
+        }
+        for await _ in review.stream {}
+        #expect(fixture.actions.isEmpty && fixture.calls == [.typeText("Draft")])
+        answer.continuation.finish()
+        #expect(await task.value == approve)
+        #expect(requests == (approve ? 2 : 1))
+        #expect(fixture.actions == (approve ? [.typeText("Draft"), .listApps] : []))
+        #expect(fixture.statuses == (approve ? [.ok, .ok] : [.denied, .skipped]))
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopDuringStreamedReviewDiscardsEvenALateYes() async throws {
+        let fixture = Fixture([])
+        let review = AsyncStream<Void>.makeStream()
+        let answer = AsyncStream<Void>.makeStream()
+        var connection: Stub?
+        let chat = try planner { stub in
+            connection = stub
+            stub.start()
+            stub.send(pair)
+        }
+        let task = Task {
+            await fixture.run(planner: chat) { _, _, _ in
+                review.continuation.finish()
+                for await _ in answer.stream {}
+                return true
+            }
+        }
+        for await _ in review.stream {}
+        task.cancel()
+        answer.continuation.finish()
+        #expect(await task.value == false)
+        let stopped = try #require(connection?.stopped.stream)
+        for await _ in stopped {}
+        #expect(fixture.actions.isEmpty)
+        #expect(fixture.statuses == [.cancelled, .skipped])
+        #expect(fixture.reason == "Cancelled.")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopAfterFirstResultCancelsRemainderAndClosesStream() async throws {
+        let fixture = Fixture([])
+        let first = AsyncStream<Void>.makeStream()
+        var connection: Stub?
+        let chat = try planner { stub in
+            connection = stub
+            stub.start()
+            stub.send(pair)
+        }
+        var events = [String]()
+        let task = Task {
+            await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), onEvent: { event in
+                if case .result(let tool, let status, _) = event {
+                    events.append("\(tool) \(status.rawValue)")
+                    if status == .ok { first.continuation.finish() }
+                }
+                if case .stopped = event { events.append("stop") }
+            }, confirm: { _, _, _ in true })
+        }
+        for await _ in first.stream {}
+        task.cancel()
+        #expect(await task.value == false)
+        let stopped = try #require(connection?.stopped.stream)
+        for await _ in stopped {}
+        #expect(events == ["type_text ok", "list_apps skipped", "stop"])
+        #expect(fixture.actions == [.typeText("Draft")])
+    }
+
+    @Test func failureDiscardsTheSuffixButAllowsAFreshRequest() async throws {
+        let fixture = Fixture([])
+        fixture.failExecution = true
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            stub.start()
+            if requests == 1 {
+                stub.send(pair + finish)
+            } else {
+                let messages = stub.body["messages"] as? [[String: Any]] ?? []
+                #expect(messages.last?["tool_call_id"] as? String == "a")
+                #expect((messages.last?["content"] as? String)?.hasPrefix("Failed:") == true)
+                #expect((messages.dropLast().last?["tool_calls"] as? [Any])?.count == 1)
+                stub.send(report)
+            }
+            stub.end()
+        }
+        #expect(await fixture.run(planner: chat) { _, _, _ in true })
+        #expect(fixture.actions == [.typeText("Draft")])
+        #expect(fixture.statuses == [.failed, .skipped])
+        #expect(requests == 2)
+    }
+
+    @Test func correctionDuringStreamedReviewDropsAllOldCalls() async throws {
+        let fixture = Fixture([])
+        let corrections = Corrections()
+        var requests = 0
+        var events = [String]()
+        let chat = try planner { stub in
+            requests += 1
+            stub.start()
+            if requests == 1 {
+                stub.send(pair)
+            } else {
+                let messages = stub.body["messages"] as? [[String: Any]] ?? []
+                #expect(messages.suffix(3).compactMap { $0["role"] as? String } == ["assistant", "tool", "user"])
+                #expect((messages.last?["content"] as? String)?.contains("Never mind") == true)
+                #expect((messages.dropLast().last?["content"] as? String)?.contains("not executed") == true)
+                stub.send(report)
+                stub.end()
+            }
+        }
+        let ok = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), corrections: corrections,
+            onEvent: { event in
+                if case .result(let name, let status, _) = event { events.append("\(name) \(status.rawValue)") }
+                if case .corrected(let text) = event { events.append(text) }
+            }, confirm: { _, _, _ in
+                corrections.add("Never mind")
+                return false
+            })
+        #expect(ok && fixture.actions.isEmpty && requests == 2)
+        #expect(events == ["type_text skipped", "list_apps skipped", "Never mind"])
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopInsideAnActionInterruptsItAndSkipsAlreadyParsedCalls() async throws {
+        let fixture = Fixture([])
+        let entered = AsyncStream<Void>.makeStream()
+        let chat = try planner { stub in
+            stub.start()
+            stub.send(pair.replacingOccurrences(of: "type_text", with: "wait")
+                .replacingOccurrences(of: #"\"text\":\"Draft\""#, with: #"\"milliseconds\":5000"#) + finish)
+            stub.end()
+        }
+        let task = Task {
+            await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), onEvent: { event in
+                if case .call(.wait) = event { entered.continuation.finish() }
+                if case .result(_, let status, _) = event { fixture.statuses.append(status) }
+            }, confirm: { _, _, _ in false })
+        }
+        for await _ in entered.stream {}
+        #expect(fixture.actions == [.wait(milliseconds: 5000)])
+        task.cancel()
+        #expect(await task.value == false)
+        #expect(fixture.statuses == [.interrupted, .skipped])
+        #expect(fixture.actions.count == 1)
+    }
+
+    @Test func incompleteAndMalformedLastCallsNeverReachReview() async throws {
+        for arguments in ["{", "{,}", "{}{}", #"{"text":42}"#] {
+            let fixture = Fixture([])
+            var connection: Stub?
+            let chat = try planner { stub in
+                connection = stub
+                stub.start()
+                stub.send(list + #"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"type_text"}}]}}]}"# + "\n\n")
+            }
+            let result = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), onEvent: { event in
+                guard case .result(let name, let status, _) = event else { return }
+                fixture.statuses.append(status)
+                if name == "list_apps" {
+                    let escaped = arguments.replacingOccurrences(of: #"""#, with: #"\""#)
+                    connection?.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\#(escaped)"}}]}}]}"# + "\n\n" + finish)
+                    connection?.end()
+                }
+            }, confirm: { _, _, _ in Issue.record("Partial call reached review"); return false })
+            #expect(!result)
+            #expect(fixture.actions == [.listApps])
+            #expect(fixture.statuses == [.ok, .skipped])
+        }
+    }
+
+    @Test func finalMessageOnlyWorksForSSEAndJSON() async throws {
+        let snapshot = #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":"a","function":{"name":"list_apps","arguments":"{}"}},{"type":"function","id":"b","function":{"name":"clear_annotations","arguments":"{}"}}]}}]}"#
+        for sse in [false, true] {
+            let fixture = Fixture([])
+            var requests = 0
+            let chat = try planner { stub in
+                requests += 1
+                stub.start(type: sse ? "text/event-stream" : "application/json")
+                if requests == 1 {
+                    stub.send(sse ? "data: " + snapshot + "\n\n" : snapshot)
+                } else {
+                    stub.send(sse ? report : #"{"choices":[{"message":{"role":"assistant","content":"Complete."},"finish_reason":"stop"}]}"#)
+                }
+                stub.end()
+            }
+            #expect(await fixture.run(planner: chat))
+            #expect(fixture.actions == [.listApps, .clearAnnotations])
+            #expect(fixture.statuses == [.ok, .ok])
+            #expect(requests == 2)
+        }
+    }
+
+    @Test func secretsSplitAcrossArgumentsNeverReachTheTrailOrApproval() async throws {
+        for key in ["", "PROVIDER_MARKER"] {
+            let secret = key.isEmpty ? Fake.openAI : key
+            let fixture = Fixture([])
+            let split = secret.index(secret.startIndex, offsetBy: secret.count / 2)
+            let chat = try planner(apiKey: key) { stub in
+                stub.start()
+                stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"type_text","arguments":"{\"text\":\"\#(secret[..<split])"}}]}}]}"# + "\n\n")
+                stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\#(secret[split...])\"}"}},{"index":1,"id":"b","function":{"name":"list_apps","arguments":"{}"}}]}}]}"# + "\n\n" + finish)
+                stub.end()
+            }
+            var trace = ""
+            var skipped = [String]()
+            let ok = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), onEvent: {
+                trace += String(describing: $0)
+                if case .result(let name, .skipped, _) = $0 { skipped.append(name) }
+            }, confirm: { _, _, _ in Issue.record("Secret reached approval"); return false })
+            #expect(!ok && fixture.actions.isEmpty)
+            #expect(!trace.contains(secret))
+            #expect(skipped == ["type_text", "list_apps"])
+            #expect(try !String(decoding: chat.body(), as: UTF8.self).contains(secret))
+        }
+    }
+
+    @Test(arguments: ["get_ui_tree", "key_combo"])
+    func staleTargetsWaitForAReplyThatSawTheNewState(first: String) async throws {
+        let desktop = FormDesktop()
+        let executor = MacExecutor(desktop: desktop)
+        _ = try await executor.execute(.getUITree)
+        let arguments = first == "get_ui_tree" ? "{}" : #"{\"keys\":\"tab\"}"#
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            stub.start()
+            if requests == 1 {
+                stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"\#(first)","arguments":"\#(arguments)"}},{"index":1,"id":"b","function":{"name":"press","arguments":"{\"id\":\"e3\"}"}},{"index":2,"id":"c","function":{"name":"clear_annotations","arguments":"{}"}}]}}]}"# + "\n\n" + finish)
+            } else {
+                let messages = stub.body["messages"] as? [[String: Any]] ?? []
+                #expect(messages.last?["tool_call_id"] as? String == "b")
+                #expect((messages.last?["content"] as? String)?.contains("not executed") == true)
+                stub.send(report)
+            }
+            stub.end()
+        }
+        var results = [String]()
+        var approvals = [Action]()
+        let ok = await AgentLoop.run(planner: chat, executor: executor, settings: .init(), onEvent: {
+            if case .result(let name, let status, _) = $0 { results.append("\(name) \(status.rawValue)") }
+        }, confirm: { action, _, _ in approvals.append(action); return true })
+        #expect(ok && requests == 2)
+        #expect(results == ["\(first) ok", "press skipped", "clear_annotations skipped"])
+        #expect(approvals == (first == "get_ui_tree" ? [.getUITree] : []))
+        #expect(desktop.dispatched == (first == "key_combo" ? [.keyCombo("tab")] : []))
+    }
+
+    @Test func stepLimitCountsEachCallAndReportsTheRemainderOnce() async throws {
+        let fixture = Fixture([])
+        fixture.settings.maxSteps = 1
+        let chat = try planner(fixture.settings) { stub in
+            stub.start()
+            stub.send(pair + finish)
+            stub.end()
+        }
+        #expect(await fixture.run(planner: chat) { _, _, _ in true } == false)
+        #expect(fixture.reason == "Step limit reached.")
+        #expect(fixture.actions == [.typeText("Draft")])
+        #expect(fixture.statuses == [.ok, .skipped])
+    }
+
+    @Test func interleavingCannotMoveAHigherIndexAheadOfApproval() async throws {
+        let fixture = Fixture([])
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            stub.start()
+            if requests == 1 {
+                stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"type_text","arguments":"{\"text\":\"Dra"}}]}}]}"# + "\n\n")
+                stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"list_apps","arguments":"{}"}}]}}]}"# + "\n\n")
+                stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ft\"}"}}]}}]}"# + "\n\n" + finish)
+            } else { stub.send(report) }
+            stub.end()
+        }
+        let ok = await fixture.run(planner: chat) { action, _, _ in
+            #expect(fixture.actions.isEmpty && action == .typeText("Draft"))
+            return true
+        }
+        #expect(ok)
+        #expect(fixture.actions == [.typeText("Draft"), .listApps])
+        #expect(fixture.statuses == [.ok, .ok])
+    }
+
     @Test func dispatchesBeforeDoneOrEndOfConnection() async throws {
         let planner = try planner { stub in
             let body = stub.body
             #expect(body["stream"] as? Bool == true)
-            #expect(body["parallel_tool_calls"] as? Bool == false)
+            #expect(body["parallel_tool_calls"] as? Bool == true)
             stub.start()
             stub.send(": keep-alive\r\n\r\n" + list + finish)
             // Deliberately leave the connection open.

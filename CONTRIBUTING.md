@@ -10,7 +10,7 @@ Start with the [local build and Qwen setup](README.md#run-locally). It includes 
 | --- | --- | --- |
 | UI | `Sources/TandemApp/Panel.swift`, `Callout.swift`, `HotKey.swift` | Improve keyboard access, readability and behavior across displays. |
 | Voice input | `Sources/TandemCore/Speech.swift`, `SpeechEndpoint.swift`, `Corrections.swift`, `Sources/TandemApp/AppModel.swift` | Test silence, final transcripts, corrections during a run and cancellation. |
-| Model integrations | `Sources/TandemCore/ChatPlanner.swift` | Add a sanitized response fixture and verify the planner safely rejects malformed or parallel actions. |
+| Model integrations | `Sources/TandemCore/ChatPlanner.swift` | Add a sanitized response fixture and verify that malformed calls cannot run and that multiple calls stay in order. |
 | Tool drivers | `Sources/TandemCore/Tools.swift`, `Contracts.swift`, `MacExecutor.swift` | Keep decoding, execution, approval and the visible trail in sync. |
 | Tests | `Tests/TandemCoreTests/`, `Tests/TandemAppTests/` | Cover cancellation, stale UI targets, permission failures or tree pruning without accessing personal data. |
 
