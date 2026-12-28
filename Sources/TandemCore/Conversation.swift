@@ -9,7 +9,8 @@ public struct ConversationTurn: Codable, Sendable, Equatable {
 
     public init(request: String, report: String) {
         self.request = String(request.prefix(4_000))
-        self.report = String(report.prefix(4_000))
+        // Redact before any cut, so no later limit can leave part of a secret unrecognized.
+        self.report = String(SecretRedactor.redact(report).prefix(4_000))
     }
 }
 
@@ -39,11 +40,16 @@ public enum ConversationContext {
     public static let maximumCharacters = 2_500
 
     /// Keeps newest complete turns and a bounded amount of text, so a long-running
-    /// session cannot silently grow a provider request without limit.
+    /// session cannot silently grow a provider request without limit. A long newest
+    /// report is shortened, since dropping it would leave a follow-up with no context.
     public static func bounded(_ turns: [ConversationTurn]) -> [ConversationTurn] {
         var kept: [ConversationTurn] = []
         var remaining = maximumCharacters
-        for turn in turns.reversed() {
+        for var turn in turns.reversed() {
+            if kept.isEmpty, turn.request.count < remaining, turn.request.count + turn.report.count > remaining {
+                turn = ConversationTurn(request: turn.request,
+                                        report: turn.report.prefix(remaining - turn.request.count - 1) + "…")
+            }
             let size = turn.request.count + turn.report.count
             guard kept.count < maximumTurns, size <= remaining else { break }
             kept.append(turn)

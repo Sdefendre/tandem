@@ -126,8 +126,10 @@ struct ChatStream {
             }
         }
         let ids = candidate.values.map(\.id).filter { !$0.isEmpty }
+        // Only the last call may be a report. Nothing can follow the end of a run.
+        let last = candidate.keys.max()
         guard Set(ids).count == ids.count,
-              candidate.count <= 1 || !candidate.values.contains(where: { $0.name == "done" })
+              !candidate.contains(where: { $0.key != last && $0.value.name == "done" })
         else { throw AgentError.invalidResponse }
         if let reason = choice.finish_reason {
             guard reason == "stop" || (reason == "tool_calls" && !candidate.isEmpty)
@@ -138,6 +140,8 @@ struct ChatStream {
             guard candidate.isEmpty ? choice.finish_reason == "stop" :
                 Set(candidate.keys) == Set(0..<candidate.count) && ids.count == candidate.count
             else { throw AgentError.invalidResponse }
+            // Run the actions, then ask for a report based on their results.
+            if let last, last > 0, candidate[last]?.name == "done" { candidate[last] = nil }
         }
         calls = candidate
         finished = terminal

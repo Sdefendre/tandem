@@ -630,23 +630,116 @@ struct StreamingPlannerTests {
         #expect(fixture.actions.isEmpty)
     }
 
-    @Test func listAndDoneInOneResponseFailInBothModes() async throws {
-        let done = #"{"type":"function","id":"b","function":{"name":"done","arguments":"{\"message\":\"ok\"}"}}"#
-        let next = #"data: {"choices":[{"delta":{"tool_calls":[{"index":1,\#(done.dropFirst())]}}]}"# + "\n\n"
-        let buffered = json.replacingOccurrences(of: "}]}}", with: "}," + done + "]}}")
-        for streaming in [true, false] {
-            var settings = Settings()
-            settings.streaming = streaming
-            let planner = try planner(settings) { stub in
-                stub.start(type: streaming ? "text/event-stream" : "application/json")
-                stub.send(streaming ? list + next + finish : buffered)
-                stub.end()
+    private func call(_ index: Int, _ name: String, _ arguments: String) -> [String: Any] {
+        ["index": index, "id": "c\(index)", "type": "function", "function": ["name": name, "arguments": arguments]]
+    }
+
+    private func send(_ calls: [[String: Any]], streaming: Bool, to stub: Stub) throws {
+        func text(_ object: Any) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        }
+        stub.start(type: streaming ? "text/event-stream" : "application/json")
+        if streaming {
+            for call in calls { stub.send("data: " + (try text(["choices": [["delta": ["tool_calls": [call]]]]])) + "\n\n") }
+            stub.send(finish)
+        } else {
+            stub.send(try text(["choices": [["finish_reason": "tool_calls",
+                                             "message": ["role": "assistant", "tool_calls": calls]]]]))
+        }
+        stub.end()
+    }
+
+    // Small local models often send an action and its success report together.
+    // The action still runs, but only a report made after its result can finish.
+    @Test(arguments: [true, false], [true, false])
+    func earlyReportAfterAnActionIsReplacedByAnObservedOne(streaming: Bool, fails: Bool) async throws {
+        var settings = Settings()
+        settings.streaming = streaming
+        var requests = 0
+        let chat = try planner(settings, goal: "Create a note") { stub in
+            requests += 1
+            do {
+                if requests == 1 {
+                    try send([call(0, "create_note", #"{"text":"Hi"}"#), call(1, "done", #"{"message":"Too early"}"#)],
+                             streaming: streaming, to: stub)
+                } else {
+                    let messages = stub.body["messages"] as? [[String: Any]] ?? []
+                    let calls = messages.dropLast().last?["tool_calls"] as? [[String: Any]]
+                    #expect(calls?.compactMap { $0["id"] as? String } == ["c0"])
+                    #expect(messages.last?["tool_call_id"] as? String == "c0")
+                    #expect(!"\(messages)".contains("Too early"))
+                    try send([call(0, "done", #"{"message":"Observed"}"#)], streaming: streaming, to: stub)
+                }
+            } catch { Issue.record(error) }
+        }
+        let fixture = Fixture([])
+        fixture.failExecution = fails
+        let finished = await fixture.run(planner: chat)
+        #expect(finished == !fails && requests == 2)
+        #expect(fixture.actions == [.createNote("Hi")])
+        #expect(fixture.completion?.hasPrefix("Observed") == (fails ? nil : true))
+    }
+
+    @Test func earlyReportDoesNotInvalidateTheNextInspectedAction() async throws {
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            do {
+                switch requests {
+                case 1: try send([call(0, "get_ui_tree", "{}"), call(1, "done", #"{"message":"Early"}"#)], streaming: true, to: stub)
+                case 2: try send([call(0, "press", #"{"id":"e1"}"#)], streaming: true, to: stub)
+                default: try send([call(0, "done", #"{"message":"Pressed"}"#)], streaming: true, to: stub)
+                }
+            } catch { Issue.record(error) }
+        }
+        let fixture = Fixture([])
+        #expect(await fixture.run(planner: chat) { _, _, _ in true })
+        #expect(requests == 3 && fixture.actions == [.getUITree, .press("e1")])
+    }
+
+    @Test func unnamedEarlyReportDoesNotInvalidateTheNextInspectedAction() async throws {
+        var connection: Stub?
+        var requests = 0
+        let chat = try planner { stub in
+            requests += 1
+            do {
+                switch requests {
+                case 1:
+                    connection = stub
+                    stub.start()
+                    stub.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"get_ui_tree","arguments":"{}"}},{"index":1,"id":"b"}]}}]}"# + "\n\n")
+                case 2: try send([call(0, "press", #"{"id":"e1"}"#)], streaming: true, to: stub)
+                default: try send([call(0, "done", #"{"message":"Pressed"}"#)], streaming: true, to: stub)
+                }
+            } catch { Issue.record(error) }
+        }
+        let fixture = Fixture([])
+        let finished = await AgentLoop.run(planner: chat, executor: fixture, settings: .init(), onEvent: { event in
+            guard case .result("get_ui_tree", .ok, _) = event else { return }
+            // Name the second call only after the inspection result is in.
+            Task {
+                try? await Task.sleep(for: .milliseconds(50))
+                connection?.send(#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"done","arguments":"{\"message\":\"Early\"}"}}]}}]}"# + "\n\n" + finish)
+            }
+        }, confirm: { _, _, _ in true })
+        #expect(finished && requests == 3)
+        #expect(fixture.actions == [.getUITree, .press("e1")])
+    }
+
+    @Test(arguments: [true, false])
+    func reportBeforeAnotherCallIsRejected(streaming: Bool) async throws {
+        var settings = Settings()
+        settings.streaming = streaming
+        let done = #"{"message":"ok"}"#
+        for calls in [[call(0, "done", done), call(1, "list_apps", "{}")],
+                      [call(0, "done", done), call(1, "done", done)]] {
+            let chat = try planner(settings) { stub in
+                do { try send(calls, streaming: streaming, to: stub) } catch { Issue.record(error) }
             }
             let fixture = Fixture([])
-            #expect(await fixture.run(planner: planner) == false)
+            #expect(await fixture.run(planner: chat) == false)
             #expect(fixture.reason == AgentError.invalidResponse.localizedDescription)
-            #expect(fixture.calls.isEmpty)
-            #expect(fixture.actions.isEmpty)
+            #expect(fixture.calls.isEmpty && fixture.actions.isEmpty)
         }
     }
 

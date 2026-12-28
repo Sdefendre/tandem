@@ -36,7 +36,7 @@ enum AgentLoop {
                     guard live != nil, planner is LivePlanner else { throw AgentError.invalidVision }
                 }
                 var refresh = false
-                var inspectionChanged = false
+                var inspectedTurn: Int?
                 var lastActionSucceeded: Bool?
                 var evidence = CompletionEvidence()
                 var createdNoteTexts = Set<String>()
@@ -113,7 +113,6 @@ enum AgentLoop {
                         try await live.validate()
                     } else {
                         try await fold()
-                        if chat?.hasPendingCalls != true { inspectionChanged = false }
                         action = try await planner.next()
                         pendingAction = action
                         corrections?.applied(onEvent: onEvent)
@@ -122,7 +121,7 @@ enum AgentLoop {
                     if superseded(action) { continue }
                     // Even a new tree can reassign e1 to a different control. A
                     // proposal in this reply cannot have seen that observation.
-                    if inspectionChanged && requiresPriorInspection(action) {
+                    if let chat, chat.turn == inspectedTurn, requiresPriorInspection(action) {
                         onEvent(.result(action.name, status: .skipped))
                         discardTurn()
                         let result = ActionResult("Action not executed. Replan with the latest inspection.", failed: true)
@@ -256,8 +255,8 @@ enum AgentLoop {
                     // A failure may be recoverable, but only a new model turn
                     // can take that observation (or a new image) into account.
                     if result.failed || result.image != nil || settings.liveVision { discardTurn() }
-                    if chat?.hasPendingCalls == true, action == .getUITree || isDesktopAction(action) {
-                        inspectionChanged = true
+                    if action == .getUITree || isDesktopAction(action) {
+                        inspectedTurn = chat?.turn
                     }
                     planner.observe(result)
                 }

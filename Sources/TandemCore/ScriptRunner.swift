@@ -27,8 +27,7 @@ enum ScriptRunner {
         do {
             try process.run()
             try Task.checkCancellation()
-            try input.fileHandleForWriting.write(contentsOf: Data(source.utf8))
-            try input.fileHandleForWriting.close()
+            try send(source, to: input)
             while process.isRunning { try await Task.sleep(for: .milliseconds(40)) }
             let data = try output.fileHandleForReading.readToEnd() ?? Data()
             return ActionResult(String(decoding: data, as: UTF8.self), failed: process.terminationStatus != 0)
@@ -37,6 +36,15 @@ enum ScriptRunner {
             try Task.checkCancellation()
             return ActionResult("Script helper failed. Run swift build or rebuild the app bundle.", failed: true)
         }
+    }
+
+    /// The helper can die before it reads, e.g. if its bundle was replaced. Get an
+    /// error from the write instead of a SIGPIPE that would terminate the whole app.
+    static func send(_ source: String, to input: Pipe) throws {
+        let writer = input.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else { throw POSIXError(.EPIPE) }
+        try writer.write(contentsOf: Data(source.utf8))
+        try writer.close()
     }
 
     /// A cancelled task cannot use Task.sleep to wait for termination. Reap

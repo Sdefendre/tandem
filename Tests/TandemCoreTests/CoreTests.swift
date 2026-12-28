@@ -57,6 +57,32 @@ struct CoreTests {
         #expect(capped.count == 1)
         #expect(capped.map { $0.request.count + $0.report.count }.reduce(0, +) <= ConversationContext.maximumCharacters)
     }
+
+    @Test func longLatestReportIsShortenedInsteadOfDroppingTheConversation() throws {
+        let stale = ConversationTurn(request: "stale", report: "old")
+        let long = ConversationTurn(request: "Summarize this", report: "Start " + String(repeating: "x", count: 3_000))
+        let kept = ConversationContext.bounded([stale, long])
+        let turn = try #require(kept.first)
+        #expect(kept.count == 1)
+        #expect(turn.request == long.request)
+        #expect(turn.report.hasPrefix("Start x") && turn.report.hasSuffix("…"))
+        #expect(turn.request.count + turn.report.count == ConversationContext.maximumCharacters)
+        // Only the newest turn is shortened. Older turns stay complete or are left out.
+        let recent = ConversationTurn(request: "next", report: "short")
+        #expect(ConversationContext.bounded([long, recent]) == [recent])
+        #expect(ConversationContext.bounded(kept) == kept)
+        // A key straddling the cut must not leave a fragment too short to recognize.
+        let secret = "ghp_" + String(repeating: "A", count: 36)
+        let split = ConversationTurn(request: "ab", report: String(repeating: "x ", count: 1_239) + secret + String(repeating: " y", count: 200))
+        let safe = try #require(ConversationContext.bounded([split]).first)
+        #expect(!safe.report.contains("ghp_"))
+        // Nor may the stored turn's own limit. Masking an earlier secret can pull that fragment into view.
+        let pem = "-----BEGIN PRIVATE KEY-----\n" + String(repeating: "k", count: 2_000) + "\n-----END PRIVATE KEY-----\n"
+        let clipped = pem + String(repeating: "x ", count: (3_990 - pem.count) / 2) + secret
+        let masked = try #require(ConversationContext.bounded([ConversationTurn(request: "ab", report: clipped)]).first)
+        #expect(!masked.report.contains("ghp_") && masked.report.contains("x x"))
+    }
+
     @Test @MainActor func guideKeepsActionHistorySeparate() throws {
         var settings = Settings()
         let act = try #require(ConversationScope(settings: settings))

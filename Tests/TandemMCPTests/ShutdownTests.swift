@@ -50,6 +50,15 @@ struct ShutdownTests {
         }
     }
 
+    @Test func helperThatClosesItsInputDoesNotKillTheApp() async {
+        // Without F_SETNOSIGPIPE, the write terminates this child with SIGPIPE.
+        await #expect(processExitsWith: .success) {
+            let input = Pipe()
+            try input.fileHandleForReading.close()
+            #expect(throws: (any Error).self) { try ScriptRunner.send("return 1", to: input) }
+        }
+    }
+
     @Test(arguments: [false, true])
     func waitsForHelperExitOnEOFOrCancellation(cancelServer: Bool) async throws {
         let executor = HelperExecutor()

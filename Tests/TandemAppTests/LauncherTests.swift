@@ -80,6 +80,13 @@ struct LauncherTests {
         #expect(QuickMath.evaluate("32 f to c") == "0 c")
         #expect(QuickMath.evaluate("convert 5 miles to km") == "8.04672 km")
         #expect(QuickMath.evaluate("45 kg to km") == nil)
+        // Never round a large whole result without saying so, or show a negative zero.
+        #expect(QuickMath.evaluate("999999 * 9999999") == "9999989000001")
+        #expect(QuickMath.evaluate("9999999999999 + 1") == "10000000000000")
+        #expect(QuickMath.evaluate("1234567890123.5 + 1") == "1234567890124.5")
+        #expect(QuickMath.evaluate("-0 * 5") == "0")
+        #expect(QuickMath.evaluate("0.1 + 0.2") == "0.3")
+        #expect(QuickMath.evaluate("10 / 3") == "3.33333333333")
         #expect(QuickMath.evaluate("2+3 and open Mail") == nil)
         let launcher = Launcher(defaults: defaults)
         guard case .folder("downloads") = await launcher.match("Open my downloads.", settings: AgentSettings())

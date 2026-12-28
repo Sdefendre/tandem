@@ -31,9 +31,8 @@ struct CLI {
             case "--vision": settings.vision = true
             case "--tools":
                 guard settings.allowedTools == nil, let value = args.popFirst() else { say(usage); return 2 }
-                let names = value.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-                guard !names.contains("") else { say(usage); return 2 }
-                settings.allowedTools = Set(names)
+                guard let names = toolNames(value) else { return 2 }
+                settings.allowedTools = names
             case "--help": say(usage); return 0
             default: say(usage); return 2
             }
@@ -70,6 +69,16 @@ struct CLI {
             source.activate()
             return source
         }
+    }
+
+    /// A misspelled name would otherwise silently disable the tool it was meant to allow.
+    private static func toolNames(_ value: String) -> Set<String>? {
+        let names = Set(value.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        guard names.isSubset(of: Tool.all.map(\.name)) else {
+            say("Unknown or empty name in --tools. Run tandem --list-tools for the available names.")
+            return nil
+        }
+        return names
     }
 
     static func say(_ string: String) {
@@ -228,7 +237,9 @@ struct CLI {
             case "--live-threshold": config.liveOptions.threshold = Int(value) ?? 0
             case "--live-quality": config.liveOptions.jpegQuality = Double(value) ?? -1
             case "--instructions" where !benchmark: config.instructions = value
-            case "--tools": config.allowedTools = Set(value.split(separator: ",").map(String.init))
+            case "--tools":
+                guard let names = toolNames(value) else { exit(2) }
+                config.allowedTools = names
             case "--key-env":
                 guard let raw = getenv(value), raw.pointee != 0 else { say("Key variable is unset."); exit(2) }
                 key = String(cString: raw)
