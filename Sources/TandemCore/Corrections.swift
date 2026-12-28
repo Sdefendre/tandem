@@ -26,9 +26,14 @@ public final class Corrections {
     package func add(_ text: String, pointer: PointerContext?, local: String? = nil) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-        let clipped = String(text.prefix(1_000))
+        let clipped = Self.clip(text)
         items.append(Item(text: clipped, state: .queued, pointer: clipped == text ? pointer : nil,
-                          local: local.map { String($0.prefix(1_000)) }))
+                          local: local.map(Self.clip)))
+    }
+
+    /// Redact before the cut, so a key that crosses the limit can't leave an unrecognized fragment.
+    package static func clip(_ text: String) -> String {
+        text.count > 1_000 ? String(SecretRedactor.redact(text).prefix(1_000)) : text
     }
 
     package func savePartial(_ text: String) {

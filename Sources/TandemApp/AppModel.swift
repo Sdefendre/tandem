@@ -537,7 +537,7 @@ final class AppModel {
     private func acceptCorrection(_ text: String, pointer: PointerContext?, local: String?) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.contains(where: { $0.isLetter || $0.isNumber }) else { return }
-        guard isRunning else { return offerAsFollowUp([String(trimmed.prefix(1_000))]) }
+        guard isRunning else { return offerAsFollowUp([Corrections.clip(trimmed)]) }
         guard !isStopping else { return }
         corrections.add(trimmed, pointer: pointer, local: local)
         // Queue first. The suspended loop must distinguish this dismissal from
