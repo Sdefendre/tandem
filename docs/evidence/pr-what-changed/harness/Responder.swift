@@ -1,5 +1,5 @@
 // Evidence harness, not part of the package. Built by render.sh against this branch.
-import CoreGraphics
+import Foundation
 @testable import TandemCore
 
 /// A one-field form standing in for the desktop. Typing fills the focused field; Tab clears Name and
@@ -19,10 +19,18 @@ import CoreGraphics
     }
 
     func forget() {}
-    func settle() async throws {}
+    func openApplication(_ name: String, selectedApplication: URL?) async throws -> ActionResult {
+        ActionResult("Unsupported in fixture.", failed: true)
+    }
+    func focus(of pid: pid_t) -> FocusLookup { .unavailable }
+    func reportsFocus(_ id: String, in window: WindowID) -> Bool { false }
+    func frame(of id: String, matching info: UIAttributes) -> CGRect? { nil }
+    var scrollFrame: CGRect? { nil }
+    private(set) var now = ContinuousClock.now
+    func sleep(until deadline: ContinuousClock.Instant) async throws { now = max(now, deadline) }
 
     func dispatch(_ action: Action, pid: pid_t, window: WindowID?, inspected: [String: UIAttributes]?,
-                  highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
+                  reviewedFocus: String?, highlight: @MainActor (CGPoint, String) -> Void) async throws -> String? {
         if case .typeText(let text) = action { nodes[0].value += text }
         if case .keyCombo("tab") = action {
             nodes[0].value = ""

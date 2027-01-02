@@ -20,6 +20,15 @@ struct VisionBenchmarkTests {
                             "fresh_capture_ms": 7, "jpeg_bytes": 3, "vlm_ms": 25.2, "prompt_tokens": 51])
     }
 
+    @Test func booleanUsageDoesNotSkewMedians() throws {
+        let samples = try ["true", "false", "0", "12"].map { value in
+            let reply = Data(#"{"choices":[{"message":{"content":"answer"}}],"usage":{"prompt_tokens":\#(value)}}"#.utf8)
+            return try VisionBenchmark.metrics(frame: frame, response: reply, elapsed: 10)
+        }
+        #expect(samples.compactMap { $0["prompt_tokens"] } == [0, 12])
+        #expect(VisionBenchmark.medians(samples)["prompt_tokens"] == 6)
+    }
+
     @Test func missingUsageAndFailedAnswersDoNotBecomeZeroSamples() throws {
         let reply = Data(#"{"choices":[{"message":{"content":"Test app, Cancel"}}]}"#.utf8)
         let metrics = try VisionBenchmark.metrics(frame: frame, response: reply, elapsed: 10)

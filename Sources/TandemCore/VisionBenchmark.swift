@@ -99,7 +99,8 @@ public enum VisionBenchmark {
                       "fresh_capture_ms": frame.freshCaptureMS,
                       "width": Double(frame.size.width), "height": Double(frame.size.height),
                       "jpeg_bytes": Double(frame.jpeg.count), "vlm_ms": elapsed]
-        if let usage = json["usage"] as? [String: Any], let tokens = usage["prompt_tokens"] as? Int, tokens >= 0 {
+        if let usage = json["usage"] as? [String: Any], let raw = usage["prompt_tokens"] as? NSNumber,
+           CFGetTypeID(raw) != CFBooleanGetTypeID(), let tokens = raw as? Int, tokens >= 0 {
             result["prompt_tokens"] = Double(tokens)
         }
         return result
