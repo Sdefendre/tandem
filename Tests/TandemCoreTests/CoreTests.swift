@@ -272,3 +272,11 @@ struct CoreTests {
     #expect(!review.unicodeScalars.contains { $0.properties.generalCategory == .format })
     #expect(Action.reveal("a\u{1B}b") == "a⟨U+1B⟩b")
 }
+
+@Test func restoredReportsAreRedactedBeforeTruncation() throws {
+    let report = String(repeating: "x ", count: 1244) + "ghp_" + String(repeating: "A", count: 36)
+    let encoded = try JSONEncoder().encode(["request": "a", "report": report])
+    let turn = try JSONDecoder().decode(ConversationTurn.self, from: encoded)
+    #expect(turn == ConversationTurn(request: "a", report: report))
+    #expect(!ConversationContext.bounded([turn])[0].report.contains("ghp_"))
+}

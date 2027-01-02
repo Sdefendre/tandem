@@ -177,8 +177,7 @@ enum SecretRedactor {
         func accept(_ first: Int, _ last: Int) {
             let range = NSUnionRange(groups[first], groups[last])
             let digits = string.substring(with: range).filter(\.isNumber)
-            let network = "3456".contains(digits.prefix(1)) || (2221...2720).contains(Int(digits.prefix(4)) ?? 0)
-            if network, luhn(digits) { ranges.append(range) }
+            if validCard(digits) { ranges.append(range) }
         }
         for first in groups.indices {
             let lengths = groups[first...].prefix(5).map(\.length)
@@ -194,6 +193,11 @@ enum SecretRedactor {
             }
         }
         return ranges
+    }
+
+    private static func validCard(_ digits: String) -> Bool {
+        let network = "3456".contains(digits.prefix(1)) || (2221...2720).contains(Int(digits.prefix(4)) ?? 0)
+        return network && luhn(digits)
     }
 
     static func luhn(_ digits: String) -> Bool {
@@ -241,10 +245,33 @@ enum SecretRedactor {
 
         func scanSiblings(_ siblings: [Int]) {
             scan(siblings, rule: card)
+            scanNumericFields(siblings)
             if siblings.contains(where: { fragments[$0].contains(".") }) {
                 scan(siblings, rule: splitJWT)
             }
             scanShortTokens(siblings)
+        }
+
+        // Separate controls may split a card at arbitrary positions. Inspect at most
+        // five whole numeric fields, stopping at the first valid card before any counters.
+        func scanNumericFields(_ siblings: [Int]) {
+            for first in siblings.indices.dropLast() {
+                var digits = ""
+                for last in first..<min(first + 5, siblings.count) {
+                    let field = fragments[siblings[last]]
+                    guard !field.isEmpty, digits.utf8.count + field.utf8.count <= 19,
+                          field.utf8.allSatisfy({ (48...57).contains($0) }) else { break }
+                    digits += field
+                    guard digits.utf8.count >= 13, validCard(digits) else { continue }
+                    if last > first {
+                        for index in siblings[first...last] {
+                            let range = NSRange(location: 0, length: fragments[index].utf8.count)
+                            found[index].append(Match(range: range, label: "CARD"))
+                        }
+                    }
+                    break
+                }
+            }
         }
 
         func scan(_ indices: [Int], rule: Rule) {

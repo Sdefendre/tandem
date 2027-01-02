@@ -7,6 +7,12 @@ public struct ConversationTurn: Codable, Sendable, Equatable {
     public let request: String
     public let report: String
 
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(request: fields.decode(String.self, forKey: .request),
+                      report: fields.decode(String.self, forKey: .report))
+    }
+
     public init(request: String, report: String) {
         self.request = String(request.prefix(4_000))
         // Redact before any cut, so no later limit can leave part of a secret unrecognized.
