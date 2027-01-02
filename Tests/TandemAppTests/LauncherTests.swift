@@ -96,6 +96,14 @@ struct LauncherTests {
         else { Issue.record("Missing folder command"); return }
         guard case .answer("22") = await launcher.match("What\u{2019}s 18 plus 4?", settings: AgentSettings())
         else { Issue.record("Curly apostrophe missed the local answer"); return }
+        // Voice dictation ends commands with a typographic ellipsis. It is punctuation,
+        // not part of the command, so the launcher shortcuts must still match.
+        guard case .show(false) = await launcher.match("show launcher\u{2026}", settings: AgentSettings())
+        else { Issue.record("Ellipsis missed the launcher shortcut"); return }
+        guard case .show(true) = await launcher.match("open clipboard history\u{2026}", settings: AgentSettings())
+        else { Issue.record("Ellipsis missed the clipboard shortcut"); return }
+        guard case .unavailable = await launcher.match("Paste the last thing I copied\u{2026}", settings: AgentSettings())
+        else { Issue.record("Ellipsis missed the clipboard recall command"); return }
     }
 
     @Test func routineValidationAndRejection() async throws {
