@@ -467,6 +467,11 @@ private struct ScreenNode {
                                 children: zip(fields, frames).map { ScreenNode(info: $0, frame: $1) }).scan()
         #expect(SecretRedactor.cover(screen.boxes) == frames, "\(label)")
     }
+    // The next label can complete a token by itself. The value behind it is still masked.
+    let decoy = tree([UIAttributes(role: "AXTextField", title: "First", value: String(Fake.github.prefix(30))),
+                      UIAttributes(role: "AXTextField", title: "Second",
+                                   value: String(Fake.github.dropFirst(30)))]).masked.dropFirst()
+    #expect(decoy.map(\.value) == ["[REDACTED_API_KEY]", "[REDACTED_API_KEY]"])
     // Ordinary labeled fields stay readable.
     let plain = [UIAttributes(role: "AXTextField", title: "Name", value: "Ada"),
                  UIAttributes(role: "AXTextField", title: "Year", value: "2026"),

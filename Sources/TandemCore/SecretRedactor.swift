@@ -192,11 +192,20 @@ enum SecretRedactor {
             scan(indices, rule: privateKey)
         }
         for siblings in Dictionary(grouping: indices, by: { parents[$0] }).values where siblings.count > 1 {
-            scanSiblings(siblings)
             // A field's own label would otherwise separate its value from the value before it.
+            // Both passes start from the same matches, so a label that happens to complete a
+            // token cannot stop the second pass from finding the rest in the next value.
+            let before = siblings.map { found[$0] }
+            scanSiblings(siblings)
             guard !labels.isEmpty, siblings.contains(where: labels.contains) else { continue }
             let values = siblings.filter { !labels.contains($0) }
-            if values.count > 1 { scanSiblings(values) }
+            guard values.count > 1 else { continue }
+            let labeled = siblings.map { found[$0] }
+            for (index, matches) in zip(siblings, before) { found[index] = matches }
+            scanSiblings(values)
+            for (index, (start, matches)) in zip(siblings, zip(before, labeled)) {
+                found[index] += matches.dropFirst(start.count)
+            }
         }
         return found.map(merge)
 
