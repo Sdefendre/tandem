@@ -706,3 +706,15 @@ private struct ScreenNode {
     let assigned = try runHelper(words + "return s & \"cc=\(grouped(Fake.card, [4, 4, 4, 4]))\"")
     #expect(!assigned.contains("4111"))
 }
+
+@Test func cardsAcrossUnevenNumericFields() {
+    for sizes in [[8, 8], [4, 12], [6, 4, 6], [12, 4]] {
+        let pieces = grouped(Fake.card, sizes).components(separatedBy: " ")
+        let fields = pieces.enumerated().map { box($0.element, x: CGFloat($0.offset) * 10, parent: 1) }
+        #expect(SecretRedactor.cover(fields) == fields.map(\.frame))
+        let matches = SecretRedactor.matches(in: pieces, parents: Array(repeating: 1, count: pieces.count))
+        for (piece, hits) in zip(pieces, matches) {
+            #expect(SecretRedactor.mask(piece, hits) == "[REDACTED_CARD]")
+        }
+    }
+}
