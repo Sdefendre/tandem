@@ -394,6 +394,42 @@ struct StreamingPlannerTests {
         #expect(desktop.dispatched == (first == "key_combo" ? [.keyCombo("tab")] : []))
     }
 
+    // Later calls in the same reply were planned for the proposed target.
+    @Test(arguments: [true, false], [true, false])
+    func overriddenTargetDiscardsTheRestOfTheReply(streaming: Bool, overrides: Bool) async throws {
+        var settings = Settings()
+        settings.streaming = streaming
+        let desktop = FormDesktop()
+        let reply = UIAttributes(role: "AXButton", title: "Reply")
+        desktop.windows[1] = [reply, reply]
+        let executor = MacExecutor(desktop: desktop)
+        _ = try await executor.execute(.getUITree)
+        executor.chooseTarget = { overrides ? $0.last?.id : $0.first?.id }
+        var requests = 0
+        let chat = try planner(settings) { stub in
+            requests += 1
+            do {
+                if requests == 1 {
+                    try send([call(0, "press", #"{"id":"e2"}"#), call(1, "key_combo", #"{"keys":"down"}"#)],
+                             streaming: streaming, to: stub)
+                } else {
+                    let messages = stub.body["messages"] as? [[String: Any]] ?? []
+                    #expect(messages.last?["tool_call_id"] as? String == (overrides ? "c0" : "c1"))
+                    let observed = messages.last?["content"] as? String ?? ""
+                    #expect(observed.contains("User selected e3 instead of e2") == overrides)
+                    try send([call(0, "done", #"{"message":"Replied."}"#)], streaming: streaming, to: stub)
+                }
+            } catch { Issue.record(error) }
+        }
+        var results = [String]()
+        let ok = await AgentLoop.run(planner: chat, executor: executor, settings: settings, onEvent: {
+            if case .result(let name, let status, _) = $0 { results.append("\(name) \(status.rawValue)") }
+        }, confirm: { _, _, _ in true })
+        #expect(ok && requests == 2)
+        #expect(desktop.dispatched == (overrides ? [.press("e3")] : [.press("e2"), .keyCombo("down")]))
+        #expect(results == ["press ok", overrides ? "key_combo skipped" : "key_combo ok"])
+    }
+
     @Test func stepLimitCountsEachCallAndReportsTheRemainderOnce() async throws {
         let fixture = Fixture([])
         fixture.settings.maxSteps = 1
