@@ -121,6 +121,8 @@ final class AppModel {
     @ObservationIgnored private var monitors: [Any] = []
     @ObservationIgnored private var recorder: Any?
     @ObservationIgnored private var panelStorage: FloatingPanel?
+    /// Kept on the model so a foreground keystroke can be locked out before any panel exists.
+    @ObservationIgnored private var keyboardAllowed = true
     @ObservationIgnored var keyboardPanelOverride: (any KeyboardPanel)?
     private var activeKeyboardPanel: (any KeyboardPanel)? { keyboardPanelOverride ?? panelStorage }
     @ObservationIgnored let annotations = AnnotationOverlay()
@@ -155,6 +157,8 @@ final class AppModel {
     var panel: FloatingPanel {
         if let panelStorage { return panelStorage }
         let created = FloatingPanel(rootView: PanelView(model: self))
+        // A lock taken while the panel did not exist yet still applies to the new one.
+        created.allowsKey = keyboardAllowed
         annotations.taskPanel = created
         panelStorage = created
         return created
@@ -516,6 +520,7 @@ final class AppModel {
         acting = false
         isRunning = false
         isStopping = false
+        keyboardAllowed = true
         panelStorage?.allowsKey = true
         let unapplied = corrections.drain()
         if reviseAfterStopping {
@@ -990,6 +995,7 @@ final class AppModel {
             arrowMonitor = nil
             arrowApp = nil
             arrowFeedback = ""
+            keyboardAllowed = true
             panelStorage?.allowsKey = true
             append(.stopped, "Voice Arrows stopped")
         }
@@ -1077,13 +1083,16 @@ final class AppModel {
 // A review can open the first panel after a run starts. Resolve it when the
 // executor needs the keyboard so a reply alone never constructs a window.
 extension AppModel: KeyboardPanel {
-    private var dispatchPanel: any KeyboardPanel { activeKeyboardPanel ?? panel }
-
+    /// The keyboard lock must work before any panel exists. Asking the lazy `panel`
+    /// getter here would build a hidden window during planning, which #81 set out to avoid.
     var allowsKey: Bool {
-        get { dispatchPanel.allowsKey }
-        set { dispatchPanel.allowsKey = newValue }
+        get { activeKeyboardPanel?.allowsKey ?? true }
+        set {
+            keyboardAllowed = newValue
+            activeKeyboardPanel?.allowsKey = newValue
+        }
     }
 
-    var isKeyWindow: Bool { dispatchPanel.isKeyWindow }
-    func releaseKeyboard(to pid: pid_t) { dispatchPanel.releaseKeyboard(to: pid) }
+    var isKeyWindow: Bool { activeKeyboardPanel?.isKeyWindow ?? false }
+    func releaseKeyboard(to pid: pid_t) { activeKeyboardPanel?.releaseKeyboard(to: pid) }
 }
