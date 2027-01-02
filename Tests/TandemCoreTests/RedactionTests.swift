@@ -398,6 +398,35 @@ private struct ScreenNode {
     #expect(SecretRedactor.cover(screen.boxes) == [target, target])
 }
 
+@Test func secureFieldsAreBlackedOutEvenThoughTheirTextIsNeverRead() {
+    let secret = CGRect(x: 10, y: 20, width: 200, height: 24)
+    let button = CGRect(x: 10, y: 60, width: 80, height: 24)
+    // A secure field reports its role and bounds but withholds its value, so there is no
+    // recognized secret to black out. The control itself still has to be covered.
+    let secure = UIAttributes(role: "AXTextField", secure: true)
+    let root = ScreenNode(info: UIAttributes(role: "AXWindow", title: "Sign In"), frame: nil, children: [
+        ScreenNode(info: secure, frame: secret),
+        ScreenNode(info: UIAttributes(role: "AXButton", title: "Sign In"), frame: button)
+    ])
+    let screen = root.scan()
+    #expect(!screen.refused)
+    #expect(screen.fallbackFrames == [secret])
+    #expect(screen.boxes.allSatisfy { $0.frame != secret })
+    // A secure control with no readable frame must refuse the capture, not guess.
+    let unbounded = ScreenNode(info: UIAttributes(role: "AXWindow", title: "Sign In"), frame: nil, children: [
+        ScreenNode(info: secure, frame: nil)
+    ])
+    #expect(unbounded.scan().refused)
+    // The secure flag also reaches a container whose own role is not a text field.
+    let subrole = UIAttributes(role: "AXGroup", secure: true)
+    let nested = ScreenNode(info: UIAttributes(role: "AXWindow", title: "Sign In"), frame: nil, children: [
+        ScreenNode(info: subrole, frame: secret, children: [
+            ScreenNode(info: UIAttributes(role: "AXStaticText", value: "hunter2"), frame: secret)
+        ])
+    ])
+    #expect(nested.scan().fallbackFrames == [secret])
+}
+
 @Test func longSplitJWTsAreCovered() {
     // The second dot lies well past 1,024 characters.
     let header = "eyJ" + String(repeating: "a", count: 400)
