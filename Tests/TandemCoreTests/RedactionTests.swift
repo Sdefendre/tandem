@@ -440,6 +440,40 @@ private struct ScreenNode {
                        "[REDACTED_JWT]", "[REDACTED_JWT]", "[REDACTED_JWT]", "[REDACTED_JWT]", "Cancel"])
 }
 
+@Test func splitSecretsAreMaskedAcrossLabeledFields() {
+    struct Node { var info: UIAttributes; var children = [Node]() }
+    func tree(_ fields: [UIAttributes]) -> UITree<Node> {
+        let root = Node(info: UIAttributes(role: "AXWindow", title: "Checkout"), children: fields.map { Node(info: $0) })
+        return UITree(root: root, attributes: \.info, children: \.children)
+    }
+    func labeled(_ pieces: [String]) -> [UIAttributes] {
+        pieces.enumerated().map { UIAttributes(role: "AXTextField", title: "Part \($0.offset + 1)", value: $0.element) }
+    }
+    let half = Fake.github.count / 2
+    let cases: [([String], String)] = [
+        (grouped(Fake.card, [4, 4, 4, 4]).components(separatedBy: " "), "CARD"),
+        ([String(Fake.github.prefix(half)), String(Fake.github.dropFirst(half))], "API_KEY"),
+        ([String(Fake.ssn.prefix(6)), String(Fake.ssn.dropFirst(6))], "SSN"),
+        ([String(Fake.jwt.prefix(30)), String(Fake.jwt.dropFirst(30))], "JWT")
+    ]
+    for (pieces, label) in cases {
+        let fields = labeled(pieces)
+        let masked = tree(fields).masked.dropFirst()
+        #expect(masked.map(\.title) == fields.map(\.title), "\(label)")
+        #expect(masked.map(\.value) == pieces.map { _ in "[REDACTED_\(label)]" }, "\(label)")
+
+        let frames = fields.indices.map { CGRect(x: $0 * 100, y: 0, width: 80, height: 20) }
+        let screen = ScreenNode(info: UIAttributes(role: "AXWindow", title: "Checkout"), frame: nil,
+                                children: zip(fields, frames).map { ScreenNode(info: $0, frame: $1) }).scan()
+        #expect(SecretRedactor.cover(screen.boxes) == frames, "\(label)")
+    }
+    // Ordinary labeled fields stay readable.
+    let plain = [UIAttributes(role: "AXTextField", title: "Name", value: "Ada"),
+                 UIAttributes(role: "AXTextField", title: "Year", value: "2026"),
+                 UIAttributes(role: "AXCheckBox", title: "Remember me", value: "1")]
+    #expect(Array(tree(plain).masked.dropFirst()) == plain)
+}
+
 @Test func failedAXReadsAreTreatedAsIncomplete() {
     #expect(AXReader.isComplete(.success))
     #expect(AXReader.isComplete(.attributeUnsupported))
