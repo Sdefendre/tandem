@@ -35,3 +35,34 @@ for input in Sources/{TandemApp,TandemCore,TandemScript}/Sample.swift Package.sw
     expect_failure 1 "newer than $product" debug --skip-build
 done
 echo '11 guard cases passed'
+
+# Exercise publication with disposable binaries, without signing or opening apps.
+touch .build/debug/{TandemApp,TandemScript}
+mkdir bin
+cat >bin/codesign <<'STUB'
+#!/bin/bash
+if [[ "$1" == --verify && "$4" == "$TANDEM_OUTPUT_DIR/Tandem.app" ]]; then
+    exit "${FAIL_EXISTING_SIGNATURE:-0}"
+fi
+STUB
+chmod +x bin/codesign
+export PATH="$temp/bin:$PATH" TANDEM_SIGN_IDENTITY=- TANDEM_REPLACE_ADHOC=0
+target="$TANDEM_OUTPUT_DIR/Tandem.app"
+lock="$TANDEM_OUTPUT_DIR/.Tandem.app.lock"
+mkdir -p "$lock"
+if scripts/bundle-app.sh debug --skip-build >log 2>&1; then exit 1; fi
+grep -Fq 'Cannot acquire' log
+[[ ! -e "$target" ]]
+rmdir "$lock"
+scripts/bundle-app.sh debug --skip-build
+scripts/bundle-app.sh debug --skip-build | grep -F '(unchanged)'
+if FAIL_EXISTING_SIGNATURE=1 scripts/bundle-app.sh debug --skip-build >log 2>&1; then exit 1; fi
+grep -Fq 'Keeping' log
+for name in TandemApp TandemScript; do
+    chmod -x "$target/Contents/MacOS/$name"
+    if scripts/bundle-app.sh debug --skip-build >log 2>&1; then exit 1; fi
+    grep -Fq 'Keeping' log
+    TANDEM_REPLACE_ADHOC=1 scripts/bundle-app.sh debug --skip-build
+    [[ -x "$target/Contents/MacOS/$name" && ! -e "$target/Tandem.app" && ! -e "$lock" ]]
+done
+echo 'Publication guards passed'
