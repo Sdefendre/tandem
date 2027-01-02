@@ -586,6 +586,11 @@ private struct ScreenNode {
         #expect(SecretRedactor.redact(prefix + Fake.github + " end") == prefix + "[REDACTED_API_KEY] end", "\(prefix)")
         #expect(SecretRedactor.redact(prefix + Fake.jwt + " end") == prefix + "[REDACTED_JWT] end", "\(prefix)")
     }
+    // A later card in the same run must not hide a split card after an escape.
+    let parts = ["%20" + String(spaced.prefix(9)), String(spaced.dropFirst(10)) + " " + spaced]
+    let matches = SecretRedactor.matches(in: parts, parents: [1, 1])
+    let output = zip(parts, matches).map { SecretRedactor.mask($0, $1) }
+    #expect(output == ["%20[REDACTED_CARD]", "[REDACTED_CARD] [REDACTED_CARD]"])
     // Digits that merely follow other digits, or an escaped letter or digit, are unchanged.
     for prefix in ["9", "t%61", #"t\u0061"#, "%31"] {
         for text in [prefix + Fake.ssn, prefix + spaced] {

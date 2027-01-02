@@ -166,7 +166,8 @@ enum SecretRedactor {
         if skipped > 0, let head = groups.first, head.length > skipped {
             groups = Array(groups.prefix(5))
             groups[0] = NSRange(location: head.location + skipped, length: head.length - skipped)
-            ranges += cards(in: string, groups: groups)
+            // The scan across sibling fields expects candidates in ascending order.
+            ranges = (ranges + cards(in: string, groups: groups)).sorted { $0.location < $1.location }
         }
         return ranges
     }
