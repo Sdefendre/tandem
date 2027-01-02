@@ -311,7 +311,14 @@ final class MacExecutor: Executor {
         case .openApp(let name):
             forget()
             guard !name.contains("/"), !name.isEmpty else { return failure("Expected an app name.") }
-            return try await desktop.openApplication(name, selectedApplication: selectedApplication)
+            if let selected = selectedApplication {
+                let url = selected.url
+                guard url.resolvingSymlinksInPath() == url, let bundle = Bundle(url: url),
+                      bundle.bundleIdentifier == selected.bundleID,
+                      let executable = bundle.executableURL, FileManager.default.isExecutableFile(atPath: executable.path)
+                else { return failure("The selected app changed. Choose it again in the launcher.") }
+            }
+            return try await desktop.openApplication(name, selectedApplication: selectedApplication?.url)
         case .runAppleScript(let script):
             forget()
             return try await ScriptRunner.run(script)
@@ -556,7 +563,7 @@ final class MacExecutor: Executor {
     }
 
     // Set only by the native launcher for a single local action. Never taken from a tool argument.
-    var selectedApplication: URL?
+    var selectedApplication: (url: URL, bundleID: String)?
 }
 
 /// The real desktop: NSWorkspace, Accessibility and posted input events.
@@ -771,13 +778,17 @@ public enum Agent {
                                onEvent: @escaping Trail, confirm: @escaping Approval) async -> Bool {
         let executor = MacExecutor()
         switch action {
-        case .openApp where bundle != nil: executor.selectedApplication = bundle
+        case .openApp:
+            guard let bundle, let id = Bundle(url: bundle)?.bundleIdentifier else { return false }
+            executor.selectedApplication = (bundle, id)
         case .openFolder where bundle == nil: break
         default: return false
         }
         let success = await AgentLoop.run(planner: LocalFastPathPlanner(action), executor: executor,
                                           settings: settings, onEvent: onEvent, confirm: confirm)
-        if success, case .openApp(let name) = action { LocalCommandRouter.shared.rememberLaunch(name) }
+        if success, case .openApp(let name) = action, let selected = executor.selectedApplication {
+            LocalCommandRouter.shared.rememberLaunch(name, url: selected.url, bundleID: selected.bundleID)
+        }
         return success
     }
 
@@ -838,6 +849,8 @@ public enum Agent {
                         decision: DecisionRouter? = nil, localGoal: String? = nil, choose: ChooseTarget? = nil,
                         corrections: Corrections? = nil) async throws -> (any Planner, any Executor) {
         executor.highlight = highlight
+        // Corrections may reuse this executor for a different action.
+        executor.selectedApplication = nil
         let localText = localGoal ?? goal
         // Local shortcuts have no conversation to revise. If one was
         // superseded, prepare the normal chat planner and fold the queue.
@@ -853,6 +866,7 @@ public enum Agent {
                     route = try await local.route(phrase, settings: settings, choose: choose)
                 }
                 if let route {
+                    executor.selectedApplication = route.selectedApplication
                     if let window = route.window { executor.adopt(window) }
                     return (LocalFastPathPlanner(route.action, routedByGemini: !matchedLocally), executor)
                 }

@@ -203,11 +203,13 @@ final class Launcher {
         if ["show launcher", "open launcher", "show clipboard history", "open clipboard history"].contains(text) {
             return .show(clips: text.hasSuffix("history"))
         }
-        if let routine = routines.first(where: {
-            let name = Self.key($0.name)
-            return text == "start " + name || text == "run " + name || text == "run routine " + name
-        }) { return .routine(routine) }
-        if text.hasPrefix("run routine ") { return .unavailable("No matching routine. Check Launcher settings.") }
+        if let prefix = ["run routine ", "run ", "start "].first(where: text.hasPrefix) {
+            let name = text.dropFirst(prefix.count)
+            if let routine = routines.first(where: { Self.key($0.name) == name }) {
+                return .routine(routine)
+            }
+            if prefix == "run routine " { return .unavailable("No matching routine. Check Launcher settings.") }
+        }
         guard let name = LocalLaunchRouter.requestedName(request), !name.isEmpty else { return nil }
         if ["desktop", "downloads", "documents", "home"].contains(name) { return .folder(name) }
         guard settings.permits("open_app"), name.count <= 80,

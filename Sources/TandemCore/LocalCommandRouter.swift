@@ -10,11 +10,13 @@ final class LocalCommandRouter {
     static let shared = LocalCommandRouter()
 
     enum Command: Equatable {
+        case selectedApplication(String, URL, String)
         case scroll(ScrollDirection, Int), keys(String), open(String), press(String), again, littleMore
     }
 
     struct Route {
         let action: Action
+        var selectedApplication: (url: URL, bundleID: String)?
         /// The snapshot a `.press` ID refers to; the executor must act on exactly this tree.
         var window: AXLiveCache.Snapshot?
     }
@@ -42,7 +44,9 @@ final class LocalCommandRouter {
     }
 
     func resetHistory() { last = nil }
-    func rememberLaunch(_ name: String) { last = .open(name) }
+    func rememberLaunch(_ name: String, url: URL, bundleID: String) {
+        last = .selectedApplication(name, url, bundleID)
+    }
 
     func routeLaunch(_ goal: String, settings: Settings) -> Action? {
         guard case .openApp(let name)? = LocalLaunchRouter.permittedAction(for: goal, settings: settings)
@@ -69,6 +73,8 @@ final class LocalCommandRouter {
         let route: Route? = switch command {
         case .scroll(let direction, let amount): Route(action: .scroll(direction: direction, amount: amount))
         case .keys(let keys): Route(action: .keyCombo(keys))
+        case .selectedApplication(let name, let url, let bundleID):
+            Route(action: .openApp(name), selectedApplication: (url, bundleID))
         case .open(let name):
             settings.permits("open_app") ? resolveApp(name).map { Route(action: .openApp($0)) } : nil
         case .press(let label): settings.permits("press") ? try await press(label, choose: choose) : nil
