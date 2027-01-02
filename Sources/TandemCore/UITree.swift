@@ -80,8 +80,9 @@ struct UITree<Node> {
         showTruncationMarker = renderText && truncated
         // Redact before formatting and truncating, including secrets split across sibling elements
         // or across one element's title and value.
-        var fragments = [String](), parents = [Int](), owners = [Int]()
+        var fragments = [String](), parents = [Int](), owners = [Int](), labels = Set<Int>()
         for (index, entry) in shown.enumerated() {
+            if !entry.info.title.isEmpty, !entry.info.value.isEmpty { labels.insert(fragments.count) }
             for field in [entry.info.title, entry.info.value] where !field.isEmpty {
                 fragments.append(field)
                 parents.append(entry.parent)
@@ -89,7 +90,7 @@ struct UITree<Node> {
             }
         }
         var fields = Array(repeating: [String](), count: shown.count)
-        for (offset, found) in SecretRedactor.matches(in: fragments, parents: parents).enumerated() {
+        for (offset, found) in SecretRedactor.matches(in: fragments, parents: parents, labels: labels).enumerated() {
             fields[owners[offset]].append(SecretRedactor.mask(fragments[offset], found))
         }
         for (index, entry) in shown.enumerated() {
@@ -271,6 +272,7 @@ enum AXReader {
                 for field in fields {
                     result.boxes.append(.init(text: field, frame: rect, parent: parent, window: window))
                 }
+                if fields.count == 2 { result.boxes[result.boxes.count - 2].isLabel = true }
             }
             let remaining = depth < depthLimit ? limit - visited : 0
             let kids = children(node, remaining)

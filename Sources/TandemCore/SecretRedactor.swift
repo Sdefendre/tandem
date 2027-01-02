@@ -181,7 +181,8 @@ enum SecretRedactor {
 
     /// One window in document order. Keep the UTF-16 ranges used by Foundation so a match can
     /// be mapped back to both the UI tree fields and their on-screen frames.
-    static func matches(in fragments: [String], parents: [Int]) -> [[Match]] {
+    /// `labels` holds the index of each title that precedes its own element's value.
+    static func matches(in fragments: [String], parents: [Int], labels: Set<Int> = []) -> [[Match]] {
         var found = fragments.map { matches(in: $0) }
         let indices = fragments.indices.filter { !fragments[$0].isEmpty }
         guard indices.count > 1 else { return found }
@@ -191,13 +192,30 @@ enum SecretRedactor {
             scan(indices, rule: privateKey)
         }
         for siblings in Dictionary(grouping: indices, by: { parents[$0] }).values where siblings.count > 1 {
+            // A field's own label would otherwise separate its value from the value before it.
+            // Both passes start from the same matches, so a label that happens to complete a
+            // token cannot stop the second pass from finding the rest in the next value.
+            let before = siblings.map { found[$0] }
+            scanSiblings(siblings)
+            guard !labels.isEmpty, siblings.contains(where: labels.contains) else { continue }
+            let values = siblings.filter { !labels.contains($0) }
+            guard values.count > 1 else { continue }
+            let labeled = siblings.map { found[$0] }
+            for (index, matches) in zip(siblings, before) { found[index] = matches }
+            scanSiblings(values)
+            for (index, (start, matches)) in zip(siblings, zip(before, labeled)) {
+                found[index] += matches.dropFirst(start.count)
+            }
+        }
+        return found.map(merge)
+
+        func scanSiblings(_ siblings: [Int]) {
             scan(siblings, rule: card)
             if siblings.contains(where: { fragments[$0].contains(".") }) {
                 scan(siblings, rule: splitJWT)
             }
             scanShortTokens(siblings)
         }
-        return found.map(merge)
 
         func scan(_ indices: [Int], rule: Rule) {
             var text = ""
@@ -293,13 +311,17 @@ enum SecretRedactor {
         var frame: CGRect
         var parent: Int
         var window = 0
+        /// The title of an element whose value follows in the next box.
+        var isLabel = false
     }
 
     /// Frames to cover, or nil when a box holding a secret has no known position.
     static func cover(_ boxes: [TextBox]) -> [CGRect]? {
         var covered = Array(repeating: false, count: boxes.count)
         for window in Dictionary(grouping: boxes.indices, by: { boxes[$0].window }).values {
-            let found = matches(in: window.map { boxes[$0].text }, parents: window.map { boxes[$0].parent })
+            let labels = Set(window.indices.filter { boxes[window[$0]].isLabel })
+            let found = matches(in: window.map { boxes[$0].text }, parents: window.map { boxes[$0].parent },
+                                labels: labels)
             for (index, hits) in zip(window, found) where !hits.isEmpty { covered[index] = true }
         }
         let frames = boxes.indices.compactMap { covered[$0] ? boxes[$0].frame : nil }
