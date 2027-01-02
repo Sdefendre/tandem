@@ -11,7 +11,7 @@ enum ScriptRunner {
         return try await run(source, using: process)
     }
 
-    static func run(_ source: String, using process: Process) async throws -> ActionResult {
+    static func run(_ source: String, using process: Process, timeout: Duration = .seconds(120)) async throws -> ActionResult {
         guard source.utf8.count <= Tool.maxArgumentBytes else {
             return ActionResult("Cannot run script.", failed: true)
         }
@@ -25,10 +25,18 @@ enum ScriptRunner {
         process.standardError = FileHandle.nullDevice
         try Task.checkCancellation()
         do {
+            let deadline = ContinuousClock.now.advanced(by: timeout)
             try process.run()
             try Task.checkCancellation()
             try send(source, to: input)
-            while process.isRunning { try await Task.sleep(for: .milliseconds(40)) }
+            while process.isRunning {
+                if ContinuousClock.now >= deadline {
+                    await stop(process, exited: exited)
+                    try Task.checkCancellation()
+                    return ActionResult("Script timed out. Check the target before retrying.", failed: true)
+                }
+                try await Task.sleep(for: .milliseconds(40))
+            }
             let data = try output.fileHandleForReading.readToEnd() ?? Data()
             return ActionResult(String(decoding: data, as: UTF8.self), failed: process.terminationStatus != 0)
         } catch {
