@@ -610,6 +610,34 @@ private struct ScreenNode {
     #expect(SecretRedactor.redact(escapedWords) == escapedWords)
 }
 
+@Test func numbersAndKeysAfterEveryEscapeFormAreFound() {
+    let spaced = grouped(Fake.card, [4, 4, 4, 4])
+    let dashed = grouped(Fake.card, [4, 4, 4, 4], "-")
+    // The trailing digits of these escapes used to join the number that follows.
+    for prefix in ["q=pay%20", "q=%22", "q=%28", "q=%C2%A0", #"a\u0022"#, #"a\u0026"#, #"a\u00a0"#, #"a\u3000"#] {
+        for card in [Fake.card, spaced, dashed, Fake.amex] {
+            #expect(SecretRedactor.redact(prefix + card + " end") == prefix + "[REDACTED_CARD] end", "\(prefix)")
+        }
+        #expect(SecretRedactor.redact(prefix + Fake.ssn + " end") == prefix + "[REDACTED_SSN] end", "\(prefix)")
+    }
+    // Percent-encoded UTF-8 is a boundary, as the same character is raw or \u-escaped.
+    for prefix in ["%C2%A0", "%c2%a0", "%E2%80%9C"] {
+        #expect(SecretRedactor.redact(prefix + Fake.github + " end") == prefix + "[REDACTED_API_KEY] end", "\(prefix)")
+        #expect(SecretRedactor.redact(prefix + Fake.jwt + " end") == prefix + "[REDACTED_JWT] end", "\(prefix)")
+    }
+    // A later card in the same run must not hide a split card after an escape.
+    let parts = ["%20" + String(spaced.prefix(9)), String(spaced.dropFirst(10)) + " " + spaced]
+    let matches = SecretRedactor.matches(in: parts, parents: [1, 1])
+    let output = zip(parts, matches).map { SecretRedactor.mask($0, $1) }
+    #expect(output == ["%20[REDACTED_CARD]", "[REDACTED_CARD] [REDACTED_CARD]"])
+    // Digits that merely follow other digits, or an escaped letter or digit, are unchanged.
+    for prefix in ["9", "t%61", #"t\u0061"#, "%31"] {
+        for text in [prefix + Fake.ssn, prefix + spaced] {
+            #expect(SecretRedactor.redact(text) == text, "\(text)")
+        }
+    }
+}
+
 @Test func largeTreesBlackOutIncompleteSubtreesInsteadOfRefusing() {
     let toolbar = ScreenNode(info: UIAttributes(role: "AXToolbar", title: "Tools"),
                              frame: CGRect(x: 0, y: 0, width: 400, height: 30))
