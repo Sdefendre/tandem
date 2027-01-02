@@ -145,3 +145,38 @@ struct ChatStreamTests {
         }
     }
 }
+
+@Test func nullFinishCannotSealASnapshot() throws {
+    let body = #"{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"list_apps","arguments":"{}"}}]},"finish_reason":null}]}"#
+    for buffered in [true, false] {
+        var stream = ChatStream()
+        #expect(throws: AgentError.invalidResponse) { try stream.consume(Data(body.utf8), buffered: buffered) }
+        #expect(!stream.finished)
+        #expect(try stream.takeReady() == nil)
+    }
+}
+
+@Test func issuedArgumentsCanOnlyGainJSONWhitespace() throws {
+    var stream = ChatStream()
+    _ = try stream.consume(#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"list_apps","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"clear_annotations","arguments":"{}"}}]}}]}"#)
+    #expect(try stream.takeReady()?.action == .listApps)
+    for fragment in ["x", "\u{a0}"] {
+        let update = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\#(fragment)"}}]}}]}"#
+        #expect(throws: AgentError.invalidResponse) { try stream.consume(update) }
+    }
+    _ = try stream.consume(#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \r\n\t"}}]},"finish_reason":"tool_calls"}]}"#)
+    #expect(try stream.takeReady()?.action == .clearAnnotations)
+}
+
+@Test func assistantTextHasAnAggregateUTF8Budget() throws {
+    let full = String(repeating: "é", count: ChatStream.maximumTextBytes / 2)
+    var stream = ChatStream()
+    _ = try stream.consume(#"{"choices":[{"delta":{"content":"\#(full)"}}]}"#)
+    for payload in [
+        #"{"choices":[{"delta":{"content":"!"}}]}"#,
+        #"{"choices":[{"message":{"role":"assistant","content":"\#(full)!"},"finish_reason":"stop"}]}"#
+    ] {
+        #expect(throws: AgentError.invalidResponse) { try stream.consume(payload) }
+        #expect(!stream.finished && stream.text == full)
+    }
+}

@@ -24,6 +24,19 @@ struct ChatStream {
             let index: Int?
             let delta, message: Delta?
             let finish_reason: String?
+            let unfinishedSnapshot: Bool
+
+            enum CodingKeys: CodingKey { case index, delta, message, finish_reason }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                index = try fields.decodeIfPresent(Int.self, forKey: .index)
+                delta = try fields.decodeIfPresent(Delta.self, forKey: .delta)
+                message = try fields.decodeIfPresent(Delta.self, forKey: .message)
+                finish_reason = try fields.decodeIfPresent(String.self, forKey: .finish_reason)
+                // A missing reason is allowed for providers returning a complete message.
+                unfinishedSnapshot = message != nil && fields.contains(.finish_reason) && finish_reason == nil
+            }
         }
 
         struct Delta: Decodable {
@@ -42,6 +55,7 @@ struct ChatStream {
         }
     }
 
+    static let maximumTextBytes = 1 << 20
     private var calls = [Int: Call]()
     private(set) var issued = 0
     private(set) var finished = false
@@ -85,7 +99,7 @@ struct ChatStream {
         guard !finished, !data.hasTrailingJSONComma, let chunk = try? JSONDecoder().decode(Chunk.self, from: data)
         else { throw buffered ? AgentError.invalidResponse : AgentError.invalidStream }
         if chunk.choices.isEmpty && !buffered { return nil } // e.g. Azure prompt filters
-        guard chunk.choices.count == 1, let choice = chunk.choices.first, choice.index ?? 0 == 0,
+        guard chunk.choices.count == 1, let choice = chunk.choices.first, choice.index ?? 0 == 0, !choice.unfinishedSnapshot,
               choice.message == nil || (choice.delta?.tool_calls == nil && choice.delta?.content == nil &&
                   (choice.delta?.role ?? "assistant") == "assistant") else { throw AgentError.invalidResponse }
         let snapshot = choice.message != nil
@@ -113,7 +127,12 @@ struct ChatStream {
             call.arguments += part.function?.arguments ?? ""
             guard call.arguments.utf8.count <= Tool.maxArgumentBytes, call.id.utf8.count <= 1024,
                   call.name.utf8.count <= 128 else { throw AgentError.invalidCall }
-            guard index >= issued || call == calls[index] else { throw AgentError.invalidResponse }
+            if index < issued {
+                guard let old = calls[index], call.id == old.id, call.name == old.name,
+                      call.arguments.utf8.starts(with: old.arguments.utf8),
+                      call.arguments.utf8.dropFirst(old.arguments.utf8.count).allSatisfy({ [9, 10, 13, 32].contains($0) })
+                else { throw AgentError.invalidResponse }
+            }
             candidate[index] = call
         }
         if snapshot {
@@ -143,9 +162,13 @@ struct ChatStream {
             // Run the actions, then ask for a report based on their results.
             if let last, last > 0, candidate[last]?.name == "done" { candidate[last] = nil }
         }
+        let fragment = body?.content
+        let retained = snapshot && fragment != nil ? 0 : text.utf8.count
+        guard (fragment?.utf8.count ?? 0) <= Self.maximumTextBytes - retained else {
+            throw AgentError.invalidResponse
+        }
         calls = candidate
         finished = terminal
-        let fragment = body?.content
         if snapshot {
             if let fragment { text = fragment }
             return nil
