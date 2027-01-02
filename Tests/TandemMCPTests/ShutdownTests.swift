@@ -25,6 +25,16 @@ private final class HelperExecutor: Executor {
 
 @MainActor
 struct ShutdownTests {
+    @Test func stalledHelperTimesOutAndIsReaped() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["10"]
+        let result = try await ScriptRunner.run("", using: process, timeout: .milliseconds(80))
+        #expect(result.failed)
+        #expect(result.text.contains("timed out"))
+        #expect(!process.isRunning)
+    }
+
     @Test func eofForcesExitWhenMainActorIsBlocked() async {
         await #expect(processExitsWith: .exitCode(EXIT_FAILURE)) {
             let pair = InMemoryTransport.makePair()
