@@ -70,6 +70,24 @@ struct LocalCommandRouterTests {
         #expect(await local.route("again")?.action == .openApp("Calendar"))
     }
 
+    @Test func repeatingASelectionNeverResolvesAnotherCopyByName() async throws {
+        let local = router(apps: ["Notes"])
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".app")
+        local.rememberLaunch("Notes", url: url, bundleID: "fixture.notes")
+        let executor = MacExecutor()
+        let (planner, _) = try await Agent.prepare(goal: "again", settings: Settings(),
+            providerKey: { nil }, context: [], executor: executor, highlight: { _, _ in },
+            onEvent: { _ in }, local: local)
+        let action = try await planner.next()
+        #expect(action == .openApp("Notes"))
+        try #require(executor.selectedApplication?.url == url)
+        let failed = try await executor.execute(action)
+        #expect(failed.failed && failed.text.contains("Choose it again"))
+        _ = try await Agent.prepare(goal: "open Safari", settings: Settings(), providerKey: { nil },
+            context: [], executor: executor, highlight: { _, _ in }, onEvent: { _ in }, local: local)
+        #expect(executor.selectedApplication == nil)
+    }
+
     @Test func resetClearsBothRepeatForms() async {
         let local = router()
         _ = await local.route("scroll down")

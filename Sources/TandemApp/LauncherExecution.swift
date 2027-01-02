@@ -16,6 +16,8 @@ extension Launcher {
     /// can request saved destinations or clipboard content.
     func run(_ command: QuickAction, settings: AgentSettings, target: pid_t?,
              capture: (pid_t) -> (any ClipDestination)? = { ClipTarget(pid: $0) },
+             superseded: () -> Bool = { false },
+             openFolder: (String) -> Bool = { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: $0) },
              choose: ChooseTarget, review: @escaping Review, event: @escaping Trail) async -> Bool {
         func stop(_ reason: String) -> Bool {
             event(.stopped(Task.isCancelled ? "Stopped." : reason))
@@ -86,6 +88,7 @@ extension Launcher {
                 return stop("A destination changed. Review the routine in Launcher settings.")
             }
             for step in routine.steps {
+                guard !superseded() else { return stop("Routine interrupted. Remaining steps skipped.") }
                 guard !Task.isCancelled, Destination.read(step.url, allowFolder: true) == step else {
                     return stop("A destination changed. Remaining steps skipped.")
                 }
@@ -99,7 +102,7 @@ extension Launcher {
                     opened(step)
                 } else {
                     event(.call(.openFolder(step.name)))
-                    let ok = NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: step.id)
+                    let ok = openFolder(step.id)
                     event(.result("open_folder", status: ok ? .ok : .failed))
                     guard ok else { return stop("Finder did not accept the folder. Remaining steps skipped.") }
                 }

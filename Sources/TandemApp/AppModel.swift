@@ -372,6 +372,10 @@ final class AppModel {
                 }
                 let state = LauncherRunState()
                 let success = await launcher.run(local, settings: settings, target: target?.processIdentifier,
+                    superseded: {
+                        state.superseded = !self.corrections.pending.isEmpty
+                        return state.superseded
+                    },
                     choose: { items in
                         let choice = await self.chooseTarget(items)
                         state.superseded = !self.corrections.pending.isEmpty

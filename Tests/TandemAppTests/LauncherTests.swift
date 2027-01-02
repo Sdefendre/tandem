@@ -106,6 +106,29 @@ struct LauncherTests {
         else { Issue.record("Ellipsis missed the clipboard recall command"); return }
     }
 
+    @Test func explicitRoutineNameTakesPrecedence() async {
+        let launcher = Launcher(defaults: defaults, apps: apps)
+        #expect(launcher.save(Routine(name: "Routine Coding", steps: [apps[0]])))
+        #expect(launcher.save(Routine(name: "Coding", steps: [apps[1]])))
+        guard case .routine(let selected) = await launcher.match("Run routine coding", settings: AgentSettings())
+        else { Issue.record("Missing routine"); return }
+        #expect(selected.name == "Coding")
+    }
+
+    @Test func correctionInterruptsAnApprovedRoutine() async throws {
+        let launcher = Launcher(defaults: defaults, apps: [])
+        let temp = FileManager.default.temporaryDirectory
+        let folder = try #require(Destination.read(temp, allowFolder: true))
+        let routine = Routine(name: "Folders", steps: [folder, folder])
+        #expect(launcher.save(routine))
+        var opened = [String]()
+        let success = await launcher.run(.routine(routine), settings: AgentSettings(), target: nil,
+            superseded: { !opened.isEmpty }, openFolder: { opened.append($0); return true },
+            choose: { _ in nil }, review: { _, _, _ in true }, event: { _ in })
+        #expect(!success)
+        #expect(opened == [folder.id])
+    }
+
     @Test func routineValidationAndRejection() async throws {
         let launcher = Launcher(defaults: defaults, apps: apps)
         var draft = Routine(name: " Coding ", steps: [apps[3], apps[1]])
