@@ -170,6 +170,17 @@ struct IdaUXTests {
             #expect(TargetChoice.number("Two.", count: options.count) == 2)
             #expect(TargetChoice.number("3", count: options.count) == 3)
             #expect(TargetChoice.number("4", count: options.count) == nil)
+            // Spelled-out ordinals answer the same prompt as cardinals.
+            #expect(TargetChoice.number("second", count: options.count) == 2)
+            #expect(TargetChoice.number("The third.", count: options.count) == 3)
+            #expect(TargetChoice.number("the second one", count: options.count) == 2)
+            #expect(TargetChoice.number("second one", count: options.count) == 2)
+            #expect(TargetChoice.number("fifth", count: options.count) == nil)
+            // A fractional answer must not truncate to a valid choice.
+            for answer in ["two point five", "2.5", "one and a half", "second one and a half"] {
+                #expect(TargetChoice.number(answer, count: options.count) == nil, "\(answer)")
+            }
+            #expect(!TargetChoice.isNumberAttempt("two point five"), "A fraction is not a choice")
             return options[1].id
         }
         #expect(route?.action == .press("e3"))
