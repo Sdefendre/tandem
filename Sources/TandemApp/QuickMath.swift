@@ -10,17 +10,26 @@ enum QuickMath {
             break
         }
         let expression = /(-?\d+(?:\.\d+)?) *(plus|minus|times|multiplied by|divided by|[+×*÷\/−-]) *(-?\d+(?:\.\d+)?)/
-        if let match = input.wholeMatch(of: expression), let a = Double(match.1), let b = Double(match.3) {
-            let result: Double
+        if let match = input.wholeMatch(of: expression) {
+            // Decimal(string:) may silently round beyond its 38 significant digits.
+            func operand(_ text: Substring) -> Decimal? {
+                let digits = text.filter { $0.isNumber }.drop(while: { $0 == "0" })
+                guard digits.count <= 38 else { return nil }
+                return Decimal(string: String(text), locale: Locale(identifier: "en_US_POSIX"))
+            }
+            guard var a = operand(match.1), var b = operand(match.3) else { return "Result out of range." }
+            var result = Decimal()
+            let status: Decimal.CalculationError
             switch match.2 {
-            case "+", "plus": result = a + b
-            case "-", "−", "minus": result = a - b
-            case "*", "×", "times", "multiplied by": result = a * b
+            case "+", "plus": status = NSDecimalAdd(&result, &a, &b, .plain)
+            case "-", "−", "minus": status = NSDecimalSubtract(&result, &a, &b, .plain)
+            case "*", "×", "times", "multiplied by": status = NSDecimalMultiply(&result, &a, &b, .plain)
             default:
                 guard b != 0 else { return "Cannot divide by zero." }
-                result = a / b
+                let quotient = NSDecimalNumber(decimal: a).doubleValue / NSDecimalNumber(decimal: b).doubleValue
+                return format(quotient)
             }
-            return result.isFinite ? format(result) : "Result out of range."
+            return status == .noError ? result.description : "Result out of range."
         }
         guard let match = input.wholeMatch(of: /(-?\d+(?:\.\d+)?) *([a-z]+) (?:to|in) ([a-z]+)/),
               let value = Double(match.1),
