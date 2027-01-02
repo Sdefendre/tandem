@@ -182,8 +182,10 @@ final class LocalCommandRouter {
 
     // MARK: Resolution
 
+    /// `singleRequest` straightens apostrophes, so labels such as AppKit's "Don’t Save" need the same.
     static func normalized(_ label: String) -> String {
-        label.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        label.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
     /// The canonical name of a running or installed app, matched case-insensitively.
