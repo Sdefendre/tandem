@@ -318,6 +318,33 @@ struct CorrectionFlowTests {
         #expect(desk.sent == (keepsFocus ? [] : actions))
     }
 
+    /// Planning and early keystrokes must not build the panel window. PR #81 removed the
+    /// eager panel from the planning path; resolving the lazy getter here put it back.
+    @Test func keyboardLockBeforeThePanelExistsBuildsNoWindow() async throws {
+        #expect(app.annotations.taskPanel == nil)
+        let keyboard: any KeyboardPanel = app
+        #expect(keyboard.allowsKey, "No panel means nothing is holding the keyboard")
+        #expect(!keyboard.isKeyWindow)
+        let wasAllowed = keyboard.allowsKey
+        keyboard.allowsKey = false
+        keyboard.releaseKeyboard(to: 1)
+        #expect(app.annotations.taskPanel == nil, "The lock must not construct a hidden panel")
+        keyboard.allowsKey = wasAllowed
+        #expect(app.annotations.taskPanel == nil)
+
+        // The lock still reaches a real panel once one exists.
+        let panel = FixtureKeyboardPanel()
+        panel.keepsFocus = false
+        app.keyboardPanelOverride = panel
+        panel.isKeyWindow = true
+        keyboard.allowsKey = false
+        #expect(!panel.allowsKey)
+        keyboard.releaseKeyboard(to: 7)
+        #expect(panel.releasedTo == 7)
+        keyboard.allowsKey = wasAllowed
+        #expect(panel.allowsKey)
+    }
+
     @Test func incompleteSpeechDoesNotStartPlanning() async throws {
         defer { app.stop(); provider.stop() }
         let source = SpokenCorrection()
