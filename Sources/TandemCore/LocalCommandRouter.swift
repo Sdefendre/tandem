@@ -135,7 +135,9 @@ final class LocalCommandRouter {
     static func singleRequest(_ goal: String) -> String? {
         var text = goal.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let edges = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".!?"))
+        // Dictation and macOS text replacement end sentences with a typographic ellipsis.
+        // It is never part of a control label or app name, so trim it at the edges.
+        let edges = CharacterSet.whitespaces.union(CharacterSet(charactersIn: ".!?\u{2026}"))
         var previous = ""
         while text != previous {
             previous = text

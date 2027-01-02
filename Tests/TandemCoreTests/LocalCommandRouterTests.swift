@@ -183,6 +183,10 @@ struct LocalCommandRouterTests {
         #expect(await local.route("can you zoom in please")?.action == .keyCombo("cmd+="))
         #expect(await local.route("Could you please go back?")?.action == .keyCombo("cmd+["))
         #expect(await local.route("would you  undo, please.")?.action == .keyCombo("cmd+z"))
+        // Voice dictation and macOS text replacement end sentences with a typographic
+        // ellipsis. Treating it as a label character silently disabled every local shortcut.
+        #expect(await local.route("Scroll down\u{2026}")?.action == .scroll(direction: .down, amount: 5))
+        #expect(await local.route("open Safari\u{2026}")?.action == .openApp("Safari"))
     }
 
     @Test func negationsAndCompoundsAreRejected() async {

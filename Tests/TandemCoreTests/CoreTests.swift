@@ -13,6 +13,11 @@ struct CoreTests {
         }
         #expect(LocalLaunchRouter.action(for: "open up Calendar") == .openApp("Calendar"))
         #expect(LocalLaunchRouter.action(for: "open Voice Memos") == .openApp("Voice Memos"))
+        // A typographic ellipsis is punctuation, not part of an app name. Voice input and
+        // macOS text replacement both produce it, and it used to hide the local shortcut.
+        for request in ["Open Safari\u{2026}", "open safari\u{2026}", "Open Safari \u{2026}"] {
+            #expect(LocalLaunchRouter.action(for: request) == .openApp("Safari"))
+        }
         #expect(Agent.handlesLocally("Open Calendar", settings: Settings()))
         var restricted = Settings()
         restricted.allowedTools = ["get_ui_tree"]

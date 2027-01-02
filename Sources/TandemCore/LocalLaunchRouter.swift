@@ -42,7 +42,7 @@ package enum LocalLaunchRouter {
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "?!,."))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "?!,.\u{2026}"))
 
         // Exact utterance shapes only. In particular, this rejects "open Calendar
         // and Mail", file paths, URLs, and an app name followed by any argument.

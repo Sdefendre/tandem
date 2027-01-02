@@ -197,7 +197,7 @@ final class Launcher {
     /// Matching happens before provider lookup. Partial matches always need an explicit selection.
     func match(_ request: String, settings: AgentSettings) async -> QuickAction? {
         var text = Self.key(request)
-        while let last = text.last, "?!., ".contains(last) { text.removeLast() }
+        while let last = text.last, "?!., \u{2026}".contains(last) { text.removeLast() }
         if let result = QuickMath.evaluate(text) { return .answer(result) }
         if let position = ClipHistory.position(text) { return clips.command(position) }
         if ["show launcher", "open launcher", "show clipboard history", "open clipboard history"].contains(text) {
