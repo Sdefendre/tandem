@@ -27,10 +27,10 @@ sed -i '' -e 's/private func record(_ event: AgentEvent)/func record(_ event: Ag
 grep -q '^    func record(_ event: AgentEvent)' "$work/app/AppModel.swift"
 grep -q '^    var trail:' "$work/app/AppModel.swift"
 
-swiftc -swift-version 6 -parse-as-library -enable-testing -module-name TandemCore \
+swiftc -j 2 -swift-version 6 -package-name Tandem -parse-as-library -enable-testing -module-name TandemCore \
     -emit-module -emit-module-path "$work/TandemCore.swiftmodule" \
     -emit-library -static -o "$work/libTandemCore.a" "$root"/Sources/TandemCore/*.swift
-swiftc -swift-version 6 -parse-as-library -module-name TandemApp -I "$work" -L "$work" -lTandemCore \
+swiftc -j 2 -swift-version 6 -package-name Tandem -parse-as-library -module-name TandemApp -I "$work" -L "$work" -lTandemCore \
     "$work"/app/*.swift "$here/PanelEvidence.swift" "$responder" -o "$work/render"
 "$work/render" "$label" "$out"
 echo "Wrote $out"
