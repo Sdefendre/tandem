@@ -15,8 +15,10 @@ enum SecretRedactor {
     // or after a URL percent-escape ("%3D") or JSON unicode escape ("\u0022", "\u000A") for a
     // non-alphanumeric character. So "KEY_sk-…", "…\nsk-…", "%3Dsk-…" and "\u0022sk-…" match,
     // while "task-…", "ask-…", "t%61sk-…" and "t\u0061sk-…" do not.
-    private static let start = #"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|(?<=%"# + nonAlnumHex
-        + #")|(?<=\\u"# + nonAlnumUnicode + #"))"#
+    // Percent escapes for UTF-8 bytes (80–FF, as in "%C2%A0") count like their \u form.
+    private static let nonAlnumByte = "(?:" + nonAlnumHex + "|[89A-Fa-f][0-9A-Fa-f])"
+    private static let escapedStart = #"(?<=%"# + nonAlnumByte + #")|(?<=\\u"# + nonAlnumUnicode + ")"
+    private static let start = #"(?:(?<![A-Za-z0-9])|(?<=\\[nrtbf])|"# + escapedStart + ")"
     private typealias Rule = (label: String, regex: NSRegularExpression)
     private static let key = #"PRIVATE KEY(?: BLOCK)?-----"#
     private static let privateKey: Rule = ("PRIVATE_KEY", try! NSRegularExpression(
@@ -31,7 +33,7 @@ enum SecretRedactor {
     private static let ssnBody = #"(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}"#
     private static let apiKey: Rule = ("API_KEY", try! NSRegularExpression(pattern: start + apiKeyBody))
     private static let ssn: Rule = ("SSN", try! NSRegularExpression(
-        pattern: #"(?<![\d-])"# + ssnBody + #"(?![\d-])"#))
+        pattern: #"(?:(?<![\d-])|"# + escapedStart + ")" + ssnBody + #"(?![\d-])"#))
     private static let shortTokenCandidate = try! NSRegularExpression(pattern: apiKeyBody + "|" + ssnBody)
     private static let card: Rule = ("CARD", try! NSRegularExpression(
         pattern: #"(?<![0-9])[0-9](?:[ \-   ]?[0-9]){12,}+(?![0-9])"#))
@@ -135,6 +137,21 @@ enum SecretRedactor {
     // Mastercard 2221–2720, which rules out runs of years) and Luhn-valid. Each start looks at no
     // more than five groups, so a long run of numbers is scanned in linear time.
     private static let separators: Set<unichar> = [0x20, 0x2D, 0xA0, 0x2009, 0x202F]
+    private static let escape = try! NSRegularExpression(
+        pattern: "(?:%" + nonAlnumByte + #"|\\u"# + nonAlnumUnicode + ")")
+
+    /// How many leading digits of a run belong to an escape such as "%20" or "\u0022".
+    private static func escapeDigits(in string: NSString, run: NSRange) -> Int {
+        let from = max(0, run.location - 5), to = min(NSMaxRange(run), run.location + 4)
+        guard from < run.location else { return 0 }
+        let window = string.substring(with: NSRange(location: from, length: to - from))
+        let offset = run.location - from
+        for match in escape.matches(in: window, range: NSRange(location: 0, length: to - from)) {
+            let end = NSMaxRange(match.range)
+            if match.range.location < offset, end > offset { return end - offset }
+        }
+        return 0
+    }
 
     private static func cards(in string: NSString, run: NSRange) -> [NSRange] {
         var groups = [NSRange]()
@@ -143,6 +160,18 @@ enum SecretRedactor {
             if index > start { groups.append(NSRange(location: start, length: index - start)) }
             start = index + 1
         }
+        var ranges = cards(in: string, groups: groups)
+        // "%204111…" is one run. Also read it without the escape's own digits.
+        let skipped = escapeDigits(in: string, run: run)
+        if skipped > 0, let head = groups.first, head.length > skipped {
+            groups = Array(groups.prefix(5))
+            groups[0] = NSRange(location: head.location + skipped, length: head.length - skipped)
+            ranges += cards(in: string, groups: groups)
+        }
+        return ranges
+    }
+
+    private static func cards(in string: NSString, groups: [NSRange]) -> [NSRange] {
         var ranges = [NSRange]()
         func accept(_ first: Int, _ last: Int) {
             let range = NSUnionRange(groups[first], groups[last])
