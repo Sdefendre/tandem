@@ -10,6 +10,9 @@ struct Destination: Codable, Hashable, Identifiable, Sendable {
     var id: String { url.path }
     var tool: String { bundleID == nil ? "open_folder" : "open_app" }
 
+    /// System apps whose bundles declare a package type other than APPL.
+    private static let systemPackageTypes = ["com.apple.finder": "FNDR", "com.apple.Passwords": "XPC!"]
+
     static func read(_ location: URL, allowFolder: Bool = false) -> Self? {
         let url = location.standardizedFileURL.resolvingSymlinksInPath()
         guard url.isFileURL, let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
@@ -17,7 +20,8 @@ struct Destination: Codable, Hashable, Identifiable, Sendable {
         if url.pathExtension.lowercased() == "app" {
             guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier,
                   let executable = bundle.executableURL, FileManager.default.isExecutableFile(atPath: executable.path),
-                  bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL"
+                  let type = bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String,
+                  type == "APPL" || (type == systemPackageTypes[id] && url.path.hasPrefix("/System/"))
             else { return nil }
             let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
                 ?? url.deletingPathExtension().lastPathComponent
@@ -29,7 +33,10 @@ struct Destination: Codable, Hashable, Identifiable, Sendable {
 
     static func scan(extra: [URL]) -> [Self] {
         let manager = FileManager.default
-        var urls = extra + [URL(filePath: "/System/Library/CoreServices/Finder.app")]
+        // Finder lives outside these folders. The enumerator skips Safari because
+        // macOS marks its link in /Applications hidden.
+        var urls = extra + [URL(filePath: "/System/Library/CoreServices/Finder.app"),
+                            URL(filePath: "/Applications/Safari.app")]
         for root in [URL(filePath: "/Applications"), URL(filePath: "/System/Applications"),
                      manager.homeDirectoryForCurrentUser.appending(path: "Applications"),
                      URL(filePath: "/System/Library/CoreServices/Applications")] {
