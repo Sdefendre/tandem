@@ -73,8 +73,18 @@ codesign --force --sign "$identity" "$app/Contents/MacOS/TandemScript"
 codesign --force --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 target="$destination/Tandem.app"
+# Serialize inspection, backup and replacement. Otherwise a concurrent mv
+# can succeed by moving a staged app *inside* a just-published Tandem.app.
+lock="$destination/.Tandem.app.lock"
+if ! mkdir "$lock"; then
+    echo "Cannot acquire $lock. Check for another packaging process." >&2
+    exit 1
+fi
+trap 'rmdir "$lock"; rm -rf "$stage"' EXIT
 if [[ -e "$target" ]]; then
-    if diff -qr "$target" "$app" >/dev/null; then
+    if [[ -x "$target/Contents/MacOS/TandemApp" && -x "$target/Contents/MacOS/TandemScript" ]] &&
+        diff -qr "$target" "$app" >/dev/null &&
+        codesign --verify --deep --strict "$target"; then
         echo "$target (unchanged)"
         exit 0
     fi
