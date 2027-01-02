@@ -160,7 +160,7 @@ final class MacExecutor: Executor {
         desktop.forget()
     }
 
-    private func invalidateInspection() {
+    func invalidateInspection() {
         forget()
         owner = nil
         window = nil
@@ -862,6 +862,9 @@ public enum Agent {
             }
         }
         try Task.checkCancellation()
+        // A superseded local press leaves behind the tree it read privately.
+        // The model never saw those IDs and must inspect the window itself.
+        executor.invalidateInspection()
         guard let apiKey = providerKey() else { throw AgentError.providerSetup }
         let providerText = ProviderEndpoint(settings.baseURL)?.isLoopback == true ? localText : goal
         do {
