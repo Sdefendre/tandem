@@ -26,27 +26,38 @@ package struct TargetChoice: Identifiable, Sendable {
         let padding = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
         var words = text.lowercased().trimmingCharacters(in: padding)
         if words.hasPrefix("number ") { words.removeFirst(7) }
+        if words.hasPrefix("the ") { words.removeFirst(4) }
         if words.hasSuffix(" please") { words.removeLast(7) }
         return words.trimmingCharacters(in: padding)
     }
 
-    /// Retry out-of-range answers, but let a new instruction like "first open Notes" through.
-    package static func isNumberAttempt(_ text: String) -> Bool {
-        let words = numberWords(text)
-        if Int(words) != nil { return true }
+    /// Spelled-out ordinals, as in "the second one". NumberFormatter only reads cardinals.
+    private static let ordinals = [
+        "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+        "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10
+    ]
+
+    /// The cardinal or ordinal value of a whole answer, before it is range-checked.
+    private static func value(of words: String) -> Int? {
+        if let value = Int(words) { return value }
+        if let value = ordinals[words] { return value }
         let whole = NSRange(location: 0, length: words.utf16.count)
         var parsed = whole
         var value: AnyObject?
         try? formatter.getObjectValue(&value, for: words, range: &parsed)
-        return value is NSNumber && parsed == whole
+        guard let number = value as? NSNumber, parsed == whole else { return nil }
+        return number.intValue
+    }
+
+    /// Retry out-of-range answers, but let a new instruction like "first open Notes" through.
+    package static func isNumberAttempt(_ text: String) -> Bool {
+        value(of: numberWords(text)) != nil
     }
 
     package static func number(_ text: String, count: Int) -> Int? {
         guard count > 0 else { return nil }
-        let words = numberWords(text)
-        return (1...count).first {
-            String($0) == words || formatter.string(from: NSNumber(value: $0)) == words
-        }
+        guard let value = value(of: numberWords(text)), (1...count).contains(value) else { return nil }
+        return value
     }
 }
 

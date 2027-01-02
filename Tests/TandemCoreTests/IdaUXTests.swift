@@ -170,6 +170,10 @@ struct IdaUXTests {
             #expect(TargetChoice.number("Two.", count: options.count) == 2)
             #expect(TargetChoice.number("3", count: options.count) == 3)
             #expect(TargetChoice.number("4", count: options.count) == nil)
+            // Spelled-out ordinals answer the same prompt as cardinals.
+            #expect(TargetChoice.number("second", count: options.count) == 2)
+            #expect(TargetChoice.number("The third.", count: options.count) == 3)
+            #expect(TargetChoice.number("fifth", count: options.count) == nil)
             return options[1].id
         }
         #expect(route?.action == .press("e3"))
