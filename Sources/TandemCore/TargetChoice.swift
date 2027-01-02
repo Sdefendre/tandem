@@ -27,6 +27,9 @@ package struct TargetChoice: Identifiable, Sendable {
         var words = text.lowercased().trimmingCharacters(in: padding)
         if words.hasPrefix("number ") { words.removeFirst(7) }
         if words.hasPrefix("the ") { words.removeFirst(4) }
+        // "the second one", "one please". Only a trailing filler word, never a leading one,
+        // so "one and a half" and "second one and a half" still fail below.
+        if words.hasSuffix(" one") { words.removeLast(4) }
         if words.hasSuffix(" please") { words.removeLast(7) }
         return words.trimmingCharacters(in: padding)
     }
@@ -38,6 +41,8 @@ package struct TargetChoice: Identifiable, Sendable {
     ]
 
     /// The cardinal or ordinal value of a whole answer, before it is range-checked.
+    /// Only whole numbers count: the spell-out formatter also reads "two point five",
+    /// and truncating that would silently pick the second item.
     private static func value(of words: String) -> Int? {
         if let value = Int(words) { return value }
         if let value = ordinals[words] { return value }
@@ -45,8 +50,10 @@ package struct TargetChoice: Identifiable, Sendable {
         var parsed = whole
         var value: AnyObject?
         try? formatter.getObjectValue(&value, for: words, range: &parsed)
-        guard let number = value as? NSNumber, parsed == whole else { return nil }
-        return number.intValue
+        guard let number = value as? NSNumber, parsed == whole,
+              number.doubleValue.rounded() == number.doubleValue,
+              let value = Int(exactly: number.doubleValue) else { return nil }
+        return value
     }
 
     /// Retry out-of-range answers, but let a new instruction like "first open Notes" through.
