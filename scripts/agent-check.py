@@ -2,6 +2,8 @@
 """Run one Tandem Swift check. Cooperating calls share a per-checkout lock."""
 import argparse
 import fcntl
+import os
+import tempfile
 from pathlib import Path
 import re
 import subprocess
@@ -37,8 +39,10 @@ def run(args):
     return (status if status >= 0 else 128 - status), missing and not unrelated
 
 
-def check(args):
+def check(args, *, resolved=False):
     command = [args.command]
+    if resolved:
+        command.append("--force-resolved-versions")
     if args.filter is not None:
         command.extend(["--filter", args.filter])
     command.extend(["-j", "2"])
@@ -65,9 +69,23 @@ def check(args):
                           "-Xswiftc", str(library)])[0]
 
 
+def verify():
+    # Never inherit a live desktop probe, evidence path or signing override.
+    for key in list(os.environ):
+        if key.startswith("TANDEM_"):
+            del os.environ[key]
+    for command in ("build", "test"):
+        status = check(argparse.Namespace(command=command, filter=None), resolved=True)
+        if status:
+            return status
+    with tempfile.TemporaryDirectory() as output:
+        return subprocess.call(["scripts/bundle-app.sh", "debug", "--skip-build"], cwd=ROOT,
+                               env={**os.environ, "TANDEM_OUTPUT_DIR": output})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("build", "test"))
+    parser.add_argument("command", choices=("build", "test", "verify"))
     parser.add_argument("--filter", help="Swift test name or regular expression")
     args = parser.parse_args()
     if args.command != "test" and args.filter is not None:
@@ -82,7 +100,7 @@ def main():
             print("Tandem checkout busy. Wait for the other check or use another worktree.",
                   file=sys.stderr)
             return 75
-        return check(args)
+        return verify() if args.command == "verify" else check(args)
 
 
 if __name__ == "__main__":

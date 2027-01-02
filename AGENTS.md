@@ -12,6 +12,8 @@ swift test -j 4
 TANDEM_OUTPUT_DIR="$(mktemp -d)" scripts/bundle-app.sh debug
 ```
 
+For the same sequence under one checkout lock, run `python3 scripts/agent-check.py verify`. This uses the resolved dependency versions, clears inherited `TANDEM_*` overrides and removes the temporary debug bundle on exit.
+
 One focused suite while editing. Combine filters in one invocation so SwiftPM plans once.
 
 ```sh
