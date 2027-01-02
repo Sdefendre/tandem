@@ -228,9 +228,11 @@ enum AgentLoop {
                     }
                     // The planner recorded its original tool call. Explain any override
                     // in that call's result, after applying the disclosure policy.
+                    var overridden = false
                     switch (proposed, action) {
                     case (.press(let original), .press(let selected)) where original != selected,
                          (.setValue(let original, _), .setValue(let selected, _)) where original != selected:
+                        overridden = true
                         let note = "User selected \(selected) instead of \(original) for this \(action.name)."
                         result = ActionResult(note + "\n" + result.text, failed: result.failed, change: result.change)
                     default: break
@@ -254,7 +256,8 @@ enum AgentLoop {
                     }
                     // A failure may be recoverable, but only a new model turn
                     // can take that observation (or a new image) into account.
-                    if result.failed || result.image != nil || settings.liveVision { discardTurn() }
+                    // The same holds when the user picked a different target.
+                    if result.failed || overridden || result.image != nil || settings.liveVision { discardTurn() }
                     if action == .getUITree || isDesktopAction(action) {
                         inspectedTurn = chat?.turn
                     }
