@@ -42,6 +42,11 @@ struct IdaUXTests {
             #expect(nearby.correct(text) == text)
         }
         #expect(Action.press("e3").confirmTitle(control: "   ") == "Press e3")
+        for invalid in ["-1", "-2 please", ".2", "number .2 please", "−1", "+2", "1.5"] {
+            #expect(TargetChoice.number(invalid, count: 2) == nil)
+            #expect(TargetChoice.isNumberAttempt(invalid))
+        }
+        #expect(TargetChoice.number("2.", count: 2) == 2)
         #expect(TargetChoice.number("number 2", count: 2) == 2)
         #expect(TargetChoice.number("2 please", count: 2) == 2)
     }

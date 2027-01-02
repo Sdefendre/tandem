@@ -24,16 +24,25 @@ package struct TargetChoice: Identifiable, Sendable {
 
     private static func numberWords(_ text: String) -> String {
         let padding = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-        var words = text.lowercased().trimmingCharacters(in: padding)
+        // A leading sign or decimal separator changes the answer. Only strip
+        // sentence punctuation unconditionally at the end ("Two.", "2!").
+        func trim(_ input: String) -> String {
+            let leading = padding.subtracting(CharacterSet(charactersIn: "-.,"))
+            guard let start = input.rangeOfCharacter(from: leading.inverted)?.lowerBound,
+                  let end = input.rangeOfCharacter(from: padding.inverted, options: .backwards)?.upperBound,
+                  start < end else { return "" }
+            return String(input[start..<end])
+        }
+        var words = trim(text.lowercased())
         if words.hasPrefix("number ") { words.removeFirst(7) }
         if words.hasSuffix(" please") { words.removeLast(7) }
-        return words.trimmingCharacters(in: padding)
+        return trim(words)
     }
 
     /// Retry out-of-range answers, but let a new instruction like "first open Notes" through.
     package static func isNumberAttempt(_ text: String) -> Bool {
         let words = numberWords(text)
-        if Int(words) != nil { return true }
+        if words.wholeMatch(of: /[+−-]? *(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)/) != nil { return true }
         let whole = NSRange(location: 0, length: words.utf16.count)
         var parsed = whole
         var value: AnyObject?
