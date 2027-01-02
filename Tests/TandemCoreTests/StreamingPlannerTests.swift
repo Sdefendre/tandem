@@ -1059,12 +1059,28 @@ struct StreamingPlannerTests {
         }
     }
 
+    @Test func oversizedJSONIsRejectedBeforeEOF() async throws {
+        for streaming in [false, true] {
+            var settings = Settings()
+            settings.streaming = streaming
+            let chat = try planner(settings) { stub in
+                stub.start(type: "application/json")
+                stub.send(String(repeating: " ", count: ChatTransport.maximumResponseBytes + 1))
+                // No EOF. The reader must stop on its own.
+            }
+            await #expect(throws: AgentError.invalidResponse) { try await chat.next() }
+        }
+    }
+
     @Test func thinkingFallbackIsBoundedAndOnlyForRelevantRejections() async throws {
         for streaming in [true, false] {
             for (base, status, message, attempts) in [
                 ("https://api.deepseek.com", 400, "Thinking is unsupported", 2),
                 ("https://api.deepseek.com", 400, "Missing reasoning_content in assistant history", 1),
                 ("https://api.deepseek.com", 400, "context length exceeded", 1),
+                ("https://api.deepseek.com", 400, "Context length exceeded including reasoning tokens", 1),
+                ("https://api.deepseek.com", 400, "Context length exceeded including thinking tokens", 1),
+                ("https://api.deepseek.com", 400, "Invalid parameter: thinking.type", 2),
                 ("https://api.deepseek.com", 400, String(repeating: "x", count: 8192) + " thinking", 1),
                 ("https://api.deepseek.com", 429, "Thinking quota exceeded", 1),
                 ("http://localhost:11434/v1", 400, "Thinking is unsupported", 1)

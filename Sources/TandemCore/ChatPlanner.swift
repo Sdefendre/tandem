@@ -38,6 +38,21 @@ final class ChatTransport {
         try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
+    // Allow room for escaped arguments and metadata, but never collect an
+    // unbounded JSON response when the provider ignores streaming.
+    nonisolated static let maximumResponseBytes = 4 << 20
+
+    nonisolated static func readBody(_ bytes: URLSession.AsyncBytes) async throws -> Data {
+        defer { bytes.task.cancel() }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < maximumResponseBytes else { throw AgentError.invalidResponse }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        return data
+    }
+
     func send(_ body: [String: Any]) async throws -> Data {
         try Task.checkCancellation()
         var request = URLRequest(url: endpoint)
@@ -45,9 +60,11 @@ final class ChatTransport {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !apiKey.isEmpty { request.setValue("Bearer " + apiKey, forHTTPHeaderField: "Authorization") }
         request.httpBody = try Self.encode(body)
-        let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
+        let (bytes, response) = try await session.bytes(for: request, delegate: RefuseRedirects())
+        defer { bytes.task.cancel() }
         try Task.checkCancellation()
         try checkProviderResponse(response)
+        let data = try await Self.readBody(bytes)
         guard apiKey.isEmpty || data.range(of: Data(apiKey.utf8)) == nil else { throw AgentError.invalidResponse }
         return data
     }
@@ -398,16 +415,6 @@ final class ChatPlanner: LivePlanner {
     }
 
     private func send(_ request: URLRequest) async throws -> Action {
-        if !streaming {
-            let (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
-            try Task.checkCancellation()
-            if let http = response as? HTTPURLResponse, http.statusCode == 400, thinkingControl != nil {
-                return try await retryAfterRejection(http.statusCode, body: data.prefix(Self.rejectionLimit))
-            }
-            try checkProviderResponse(response)
-            return try consume(data)
-        }
-
         let (bytes, response) = try await session.bytes(for: request, delegate: RefuseRedirects())
         guard let http = response as? HTTPURLResponse, !Task.isCancelled else {
             bytes.task.cancel()
@@ -418,11 +425,9 @@ final class ChatPlanner: LivePlanner {
             let body = try await rejectionBody(http.statusCode, bytes: bytes)
             return try await retryAfterRejection(http.statusCode, body: body)
         }
-        guard response.mimeType == "text/event-stream" else {
+        guard streaming, response.mimeType == "text/event-stream" else {
             // Some providers ignore stream: true. Use their answer without replaying the request.
-            var data = Data()
-            for try await byte in bytes { data.append(byte) }
-            try Task.checkCancellation()
+            let data = try await ChatTransport.readBody(bytes)
             streaming = false
             return try consume(data)
         }
@@ -458,7 +463,7 @@ final class ChatPlanner: LivePlanner {
         let message = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         // Match dotted parameters like reasoning.enabled, but not reasoning_content.
         if status == 400, thinkingControl != nil,
-           message.contains(/(?i)\b(thinking|reasoning)\b/.wordBoundaryKind(.simple)) {
+           rejectsThinkingControl(message) {
             thinkingControl = nil
         } else if streaming && rejectsStreaming(message) {
             streaming = false
@@ -466,6 +471,15 @@ final class ChatPlanner: LivePlanner {
             throw AgentError.http(status)
         }
         return try await send(makeRequest())
+    }
+
+    private func rejectsThinkingControl(_ message: String) -> Bool {
+        let words = message.lowercased().split { !$0.isLetter && $0 != "_" && $0 != "." }.joined(separator: " ")
+        let field = thinkingControl == .deepSeek ? #"thinking(?:\.type)?"# : #"reasoning(?:\.enabled)?"#
+        let rejection = #"(?:unsupported|unknown|invalid|unrecognized)"#
+        let pattern = #"\b(?:"# + rejection + #" (?:(?:parameter|field) )?"# + field
+            + "|" + field + #" (?:is )?(?:unsupported|invalid|not supported|not allowed))\b"#
+        return words.range(of: pattern, options: .regularExpression) != nil
     }
 
     private func rejectsStreaming(_ message: String) -> Bool {
