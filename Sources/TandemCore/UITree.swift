@@ -264,7 +264,9 @@ enum AXReader {
             let id = visited
             let read = attributes(node)
             guard read.ok else { blackout(node); return }
-            guard !read.info.secure else { return }
+            // A secure field never gives up its text, but its pixels are still in the
+            // capture. Black out the whole control rather than only its (unreadable) value.
+            guard !read.info.secure else { blackout(node); return }
             let fields = [read.info.title, read.info.value].filter { !$0.isEmpty }
             if !fields.isEmpty {
                 let rect = frame(node) ?? .null

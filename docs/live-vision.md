@@ -4,7 +4,7 @@ Live vision is an opt-in, read-only feature for macOS 15 or newer. It sends sele
 
 In the menu-bar app, open Settings and turn on **Live local window vision**. It enables the in-app screenshot option, still requires macOS Screen Recording access, only accepts a loopback provider, and exposes frame rate, maximum edge, and change-threshold controls. Tandem can guide you to an observed control in this mode. It cannot click, type, launch apps, or otherwise change your Mac.
 
-The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. The stream queues only the time of the selected frame and the selection latency. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
+The stream signals when a frame is needed. Tandem takes a fresh window image between two Accessibility reads and masks sensitive or unreadable regions from both reads before encoding the JPEG. A standard secure text field is masked whole, because its pixels can be visible even though its text is never read. The stream queues only the time of the selected frame and the selection latency. Screen and Accessibility reads are not atomic. Rapid changes and text unavailable to Accessibility can still expose private content.
 
 Tandem smooths the masked image by half a pixel to help the local model [read sharp text at native resolution](research/live-digits-2026-12-27.md). It then fills the masks with black again before encoding. The image keeps its original capture dimensions.
 
