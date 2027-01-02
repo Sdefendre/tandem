@@ -22,7 +22,7 @@ When a change affects setup, controls, permissions or defaults, update the [READ
 
 ## Verify a change
 
-From the repository root, run the same checks as CI.
+From the repository root, run the same checks as CI. [AGENTS.md](AGENTS.md) has the command map and the boundaries for automated changes.
 
 ```sh
 swift build
